@@ -9,8 +9,9 @@ use std::f64::consts::FRAC_PI_2;
 use vale_terrain::{
     ChannelShape, CoarseHeights, ErodeBrush, ErodeGrid, ErodeStep, Erosion, FineErosion, FlowMap,
     Heightmap, HotspotLine, HotspotWindows, IslandErosion, Limits, MarginPlan, OuterFlow,
-    ParticleBrush, Rain, RangeLine, RangeSpec, RockMap, RunWater, Stamp, TrenchLine, WINDOW_CELLS,
-    Window, WindowHeights, erode_hotspot, erode_islands, erode_margin, erode_range, erode_trench,
+    ParticleBrush, Rain, RangeLine, RangeSpec, RockMap, RunWater, Stamp, Strata, TrenchLine,
+    WINDOW_CELLS, Window, WindowHeights, erode_hotspot, erode_islands, erode_margin, erode_range,
+    erode_trench,
 };
 
 use super::math::V3;
@@ -142,12 +143,17 @@ fn within_reach(mut window: Window) -> Window {
 const RIDGE_CELLS: f64 = 6.0;
 
 /// The window of the cells of a range stroke around `center`. It is the
-/// window of the brush, with smaller cells for close ridges.
-pub fn range_window(center: V3, spec: &RangeSpec, face_size: usize) -> Window {
+/// window of the brush, with smaller cells for close ridges. A stroke that
+/// lays rock layers has cells of half the width.
+pub fn range_window(center: V3, spec: &RangeSpec, face_size: usize, lays: bool) -> Window {
     let radius = spec
         .radius
         .min(BRUSH_RADIUS_CELLS / RIDGE_CELLS * spec.spacing);
-    brush_window(center, radius, face_size)
+    if lays {
+        stroke_window(center, radius, face_size)
+    } else {
+        brush_window(center, radius, face_size)
+    }
 }
 
 /// Whether a brush at `center` is too near to the side of the window of its
@@ -369,6 +375,36 @@ enum Job {
     Step(u64, Vec<ErodeBrush>, f64, Lift, StepSettings),
     /// The fine pass of the stroke.
     Fine(u64, StepSettings),
+    /// The rock from before an uplift or a range stroke.
+    Strata(u64, Box<Strata>),
+    /// The stroke raises its rock.
+    Raise(u64, Rise),
+    /// The rock after the stroke, for this ground.
+    Rock(u64, Box<Heightmap>),
+}
+
+/// What raises the rock of a stroke.
+pub enum Rise {
+    /// The next stamps of an uplift.
+    Stamps(Vec<Stamp>),
+    /// The range at the distances along the line.
+    Range(Arc<RangeLine>, Range<f64>),
+}
+
+impl Rise {
+    fn raise(self, strata: &mut Strata) {
+        let _span = tracing::info_span!("strata.raise").entered();
+        match self {
+            Rise::Stamps(stamps) => strata.uplift(&stamps),
+            Rise::Range(line, u) => strata.range(&line, u),
+        }
+    }
+}
+
+/// The rock after a stroke, for the ground `after`.
+fn last_rock(strata: Strata, after: &Heightmap) -> RockMap {
+    let _span = tracing::info_span!("strata.finish").entered();
+    strata.finish(after)
 }
 
 /// The settings of one step that do not change in a stroke.
@@ -385,8 +421,21 @@ struct StepSettings {
     particles: Option<ParticleBrush>,
     /// The GPU that runs the particles. `None`: the CPU.
     water: Option<Arc<dyn RunWater>>,
-    /// The rock layers of a request with no lift. `None`: they are off.
+    /// The rock layers that the steps read. `None`: they are off.
     rock: Option<RockMap>,
+}
+
+impl StepSettings {
+    /// Gives a request with a lift the raised rock of its stroke.
+    fn raised(self, lift: &Lift, strata: Option<&Strata>) -> StepSettings {
+        match lift {
+            Lift::None => self,
+            _ => StepSettings {
+                rock: strata.map(|strata| strata.rock().clone()),
+                ..self
+            },
+        }
+    }
 }
 
 /// What a request does to the cells before its steps.
@@ -424,6 +473,8 @@ enum Done {
     Step(u64, Arc<ErodeStep>, bool),
     /// The end of a request with no more steps.
     End(u64),
+    /// The rock after the stroke.
+    Rock(u64, RockMap),
 }
 
 pub struct Eroder {
@@ -452,6 +503,10 @@ pub struct Eroder {
     particles: Option<ParticleBrush>,
     /// The rock layers of each later request with no lift.
     rock: Option<RockMap>,
+    /// The rock of a stroke that began in the sync mode.
+    strata: Option<Strata>,
+    /// The rock after the stroke, before `poll_rock` takes it.
+    last_rock: Option<RockMap>,
     pub(super) particle_gpu: ParticleGpu,
 }
 
@@ -460,11 +515,10 @@ const UPLIFT_STEPS: usize = 4;
 
 /// Without a lift, lowers the cells under the brushes one time. With an
 /// uplift, raises those cells and then lowers them `UPLIFT_STEPS` times.
-/// Only a step with no lift reads the rock layers.
 /// The cells and the step keep `limits`, and the step has `rain`, `channel`,
 /// and the flow noise of `branching`. Only a step with no lift and with a
 /// rate has the deposition of `settings`. A range keeps the limits of its
-/// line, and it has no flow noise. A margin and a hotspot track set their own
+/// line. A margin and a hotspot track set their own
 /// limits.
 #[tracing::instrument(name = "erode.step", skip_all, fields(rate = rate))]
 fn step(
@@ -493,18 +547,13 @@ fn step(
     erosion.set_rain(settings.rain);
     erosion.set_channel(settings.channel);
     let (seed, branching) = settings.branching;
-    let branching = if matches!(lift, Lift::Range(..)) {
-        0.0
-    } else {
-        branching
-    };
     erosion.set_branching(seed, branching);
     let deposition = match lift {
         Lift::None if rate > 0.0 => settings.deposition,
         _ => 0.0,
     };
     erosion.set_deposition(deposition);
-    erosion.set_rock(settings.rock.filter(|_| matches!(lift, Lift::None)));
+    erosion.set_rock(settings.rock);
     match lift {
         Lift::None if let Some(particles) = &settings.particles => {
             erosion.set_water_device(settings.water);
@@ -601,6 +650,7 @@ impl Work {
 /// The erosion keeps the heights of its stroke from one step to the next.
 fn work(jobs: mpsc::Receiver<Job>, done: mpsc::Sender<Done>) {
     let mut work: Option<(u64, Work)> = None;
+    let mut strata: Option<(u64, Strata)> = None;
     for job in jobs {
         match job {
             Job::Begin(stroke, ground, map) => {
@@ -621,6 +671,8 @@ fn work(jobs: mpsc::Receiver<Job>, done: mpsc::Sender<Done>) {
                 let Some((_, work)) = work.as_mut().filter(|(id, _)| *id == stroke) else {
                     continue;
                 };
+                let rock = strata.as_ref().filter(|(id, _)| *id == stroke);
+                let settings = settings.raised(&lift, rock.map(|(_, strata)| strata));
                 let step = work.step(&brushes, rate, lift, settings);
                 if done.send(Done::Step(stroke, Arc::new(step), true)).is_err() {
                     return;
@@ -633,6 +685,21 @@ fn work(jobs: mpsc::Receiver<Job>, done: mpsc::Sender<Done>) {
                     });
                 }
                 if done.send(Done::End(stroke)).is_err() {
+                    return;
+                }
+            }
+            Job::Strata(stroke, new) => strata = Some((stroke, *new)),
+            Job::Raise(stroke, rise) => {
+                if let Some((_, strata)) = strata.as_mut().filter(|(id, _)| *id == stroke) {
+                    rise.raise(strata);
+                }
+            }
+            Job::Rock(stroke, after) => {
+                let Some((_, strata)) = strata.take().filter(|(id, _)| *id == stroke) else {
+                    continue;
+                };
+                let rock = last_rock(strata, &after);
+                if done.send(Done::Rock(stroke, rock)).is_err() {
                     return;
                 }
             }
@@ -657,6 +724,8 @@ impl Eroder {
             deposition: 0.0,
             particles: None,
             rock: None,
+            strata: None,
+            last_rock: None,
             particle_gpu: ParticleGpu::default(),
         }
     }
@@ -718,6 +787,48 @@ impl Eroder {
         self.stroke += 1;
         self.waiting = 0;
         self.work = None;
+        self.strata = None;
+        self.last_rock = None;
+    }
+
+    /// Gives the stroke the rock from before it. The later requests of the
+    /// stroke with a lift read the rock with the uplift of `raise`. Call it
+    /// after `begin`, or after `cancel` for a stroke with no steps.
+    pub fn begin_strata(&mut self, strata: Strata) {
+        if self.sync {
+            self.strata = Some(strata);
+        } else {
+            self.send(Job::Strata(self.stroke, Box::new(strata)));
+        }
+    }
+
+    /// Raises the rock of the stroke. Call it before the request with the
+    /// same uplift.
+    pub fn raise(&mut self, rise: Rise) {
+        match &mut self.strata {
+            Some(strata) => rise.raise(strata),
+            None => self.send(Job::Raise(self.stroke, rise)),
+        }
+    }
+
+    /// Asks for the rock after the stroke. `after` has the ground of the
+    /// stroke with its erosion. Call it one time, after the last step.
+    pub fn request_rock(&mut self, after: Heightmap) {
+        self.waiting += 1;
+        match self.strata.take() {
+            Some(strata) => {
+                let rock = last_rock(strata, &after);
+                let _ = self.done.send(Done::Rock(self.stroke, rock));
+            }
+            None => self.send(Job::Rock(self.stroke, Box::new(after))),
+        }
+    }
+
+    /// The rock of `request_rock`, after it arrived.
+    pub fn poll_rock(&mut self) -> Option<RockMap> {
+        // The rock follows the last step of the stroke.
+        let _ = self.poll();
+        self.last_rock.take()
     }
 
     /// Starts a stroke on this ground. A step of the stroke before it does
@@ -771,6 +882,7 @@ impl Eroder {
         let settings = self.settings(limits);
         match &mut self.work {
             Some(work) => {
+                let settings = settings.raised(&lift, self.strata.as_ref());
                 let step = work.step(&brushes, rate, lift, settings);
                 let _ = self
                     .done
@@ -818,7 +930,7 @@ impl Eroder {
     /// The oldest step of the stroke that arrived after the last poll.
     pub fn poll(&mut self) -> Option<Arc<ErodeStep>> {
         while let Ok(done) = self.results.try_recv() {
-            let (Done::Step(stroke, ..) | Done::End(stroke)) = done;
+            let (Done::Step(stroke, ..) | Done::End(stroke) | Done::Rock(stroke, _)) = done;
             if stroke != self.stroke || self.waiting == 0 {
                 continue;
             }
@@ -828,6 +940,10 @@ impl Eroder {
                     return Some(step);
                 }
                 Done::End(_) => self.waiting -= 1,
+                Done::Rock(_, rock) => {
+                    self.waiting -= 1;
+                    self.last_rock = Some(rock);
+                }
             }
         }
         None
@@ -1021,7 +1137,7 @@ mod tests {
     }
 
     #[test]
-    fn a_step_reads_the_rock_only_with_no_lift() {
+    fn a_step_with_a_lift_does_not_read_the_rock_of_the_map() {
         let map = hill();
         let rock = layers(&map);
         let window = particle_window(brush(true)[0].center, 0.1, N, 6371.0);
@@ -1049,6 +1165,73 @@ mod tests {
             assert!(step(&rock, none) != step(&None, none));
             assert!(step(&rock, raise) == step(&None, raise));
         }
+    }
+
+    /// The rock of a stroke that keeps the rock layers of the hill.
+    fn strata(map: &Heightmap) -> Strata {
+        let mut map = map.snapshot();
+        map.set_rock(layers(&map));
+        let shape = vale_terrain::StrataShape::Dome(1500.0);
+        Strata::new(map, shape, 0.1, 1, false).unwrap()
+    }
+
+    fn rise(lift: &Lift) -> Rise {
+        let Lift::Raise(stamp) = lift else {
+            unreachable!()
+        };
+        Rise::Stamps(vec![**stamp])
+    }
+
+    #[test]
+    fn an_uplift_reads_the_raised_rock_of_its_stroke() {
+        let map = hill();
+        let drops = |rock: bool| {
+            let mut eroder = Eroder::new(true);
+            eroder.begin(global(&map));
+            let lift = uplift(2000.0);
+            if rock {
+                eroder.begin_strata(strata(&map));
+                eroder.raise(rise(&lift));
+            }
+            eroder.request(brush(true), 1.0, lift, Limits::default());
+            eroder.poll().unwrap().drops().to_vec()
+        };
+        assert!(drops(true) != drops(false));
+    }
+
+    #[test]
+    fn the_worker_gives_the_rock_after_the_stroke() {
+        let map = hill();
+        let mut both = [true, false].map(|sync| {
+            let mut eroder = Eroder::new(sync);
+            eroder.begin(global(&map));
+            eroder.begin_strata(strata(&map));
+            let lift = uplift(2000.0);
+            eroder.raise(rise(&lift));
+            eroder.request(brush(true), 1.0, lift, Limits::default());
+            let step = wait(&mut eroder);
+            let mut after = map.snapshot();
+            after.erode(&step);
+            eroder.request_rock(after);
+            let start = std::time::Instant::now();
+            loop {
+                if let Some(rock) = eroder.poll_rock() {
+                    assert!(!eroder.pending());
+                    break Some(rock);
+                }
+                assert!(start.elapsed() < Duration::from_secs(60));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let [a, b] = both.each_mut().map(Option::take);
+        assert!(a.is_some() && a == b);
+        // The rock of a stroke that stopped does not arrive.
+        let mut eroder = Eroder::new(true);
+        eroder.begin(global(&map));
+        eroder.begin_strata(strata(&map));
+        eroder.request_rock(map.snapshot());
+        eroder.cancel();
+        assert!(eroder.poll_rock().is_none());
     }
 
     #[test]

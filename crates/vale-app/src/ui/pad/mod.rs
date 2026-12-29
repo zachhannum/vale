@@ -3639,6 +3639,19 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         row(ui, controls, state, Slider::Spacing);
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
+    if state.globe.lays_rock() {
+        let lay = &mut state.globe.brush.lay_layers;
+        let active = usize::from(*lay);
+        if let Some(index) = widgets::choice_row(
+            ui,
+            controls,
+            panels::ROCK,
+            &panels::ROCK_CHOICES,
+            Some(active),
+        ) {
+            *lay = index == 1;
+        }
+    }
     if mode == Mode::Folds {
         let brush = &mut state.globe.brush;
         // A height in meters as a value of the layer.

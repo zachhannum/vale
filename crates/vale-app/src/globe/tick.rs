@@ -6,12 +6,13 @@ use vale_globe::compile;
 use vale_globe::gpu::{Changes, Event, Op};
 use vale_globe::math::V3;
 use vale_store::Uuid;
-use vale_terrain::{FACES, Mode, ROCK_LIFT_KM};
+use vale_terrain::{FACES, Mode, ROCK_LIFT_KM, Strata};
 
 use super::brush::{Sample, Stroke, set_world};
 use super::{
     Active, Basining, BrushLine, Eroding, FRACTURE_REACH, Folding, Globe, Held, HeldSpec, Input,
-    Islanding, Mountaining, Ridging, SeaStroke, Tool, Uplifting, brush, builds_area, line_of,
+    Islanding, Layering, Mountaining, Ridging, SeaStroke, Tool, Uplifting, brush, builds_area,
+    line_of,
 };
 
 /// A random seed for the new rock layers of a stroke.
@@ -63,6 +64,7 @@ impl Globe {
         self.basin();
         self.island_chain();
         self.folds();
+        self.take_rock();
         self.island_area();
         self.send_stamps(now, in_flight);
         if let Some(active) = &mut self.stroke
@@ -167,10 +169,11 @@ impl Globe {
                         if let Some(rock) = self.stroke_rock() {
                             self.map.set_rock(Some(rock));
                         }
-                        self.request_rivers();
-                        let _span = tracing::info_span!("heightmap.end_stroke").entered();
-                        self.edits += u64::from(self.map.end_stroke());
-                        self.stroke = None;
+                        // The rock of an uplift or a range stroke comes from
+                        // its worker.
+                        if !self.ask_rock() {
+                            self.end_read_stroke();
+                        }
                     }
                 }
             }
@@ -388,6 +391,7 @@ impl Globe {
                         sampled: None,
                         erode,
                         uplift,
+                        layering: None,
                         ridge: None,
                         basin,
                         island: None,
@@ -413,6 +417,16 @@ impl Globe {
                             let (km, seed, n) =
                                 (self.world_km, self.world_seed, self.map.face_size());
                             active.ridge = line_of(&self.brush, km, seed, n, sample.radius);
+                            active.layering = self.brush.strata_shape().and_then(|shape| {
+                                let lays = self.brush.lay_layers;
+                                let map = self.map.snapshot();
+                                let strata = Strata::new(map, shape, sample.radius, seed, lays)?;
+                                Some(Layering {
+                                    strata: Some(strata),
+                                    lays,
+                                    stamps: Vec::new(),
+                                })
+                            });
                             if self.brush.mode == Mode::IslandChain {
                                 let island =
                                     Islanding::new(&self.brush, km, seed, n, sample.radius);
@@ -531,6 +545,8 @@ impl Globe {
                             }
                             if let Some(uplift) = &mut active.uplift {
                                 uplift.stamps.extend(stamps);
+                            } else if let Some(layering) = &mut active.layering {
+                                layering.stamps.extend(stamps);
                             }
                         }
                     }
@@ -620,6 +636,8 @@ impl Globe {
                         }
                         if let Some(uplift) = &mut active.uplift {
                             uplift.stamps.extend(stamps);
+                        } else if let Some(layering) = &mut active.layering {
+                            layering.stamps.extend(stamps);
                         }
                     }
                 }

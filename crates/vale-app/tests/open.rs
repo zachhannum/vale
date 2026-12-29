@@ -14,7 +14,7 @@ use vale_store::{RasterId, TILE_SIZE};
 use vale_terrain::math::normalize;
 use vale_terrain::{
     Elevation, Erosion, FACES, Heightmap, Limits, Mode, RangeLine, RangeMode, RangeSpec, RockMap,
-    TexelRect, Window, WindowHeights, erode_range,
+    RockRule, TexelRect, Window, WindowHeights, erode_range,
 };
 
 /// Texels along one side of a face of the height layer.
@@ -124,7 +124,7 @@ fn rock_world(cell: usize) -> PathBuf {
     };
     part(map, &|_| 0.0);
     for k in 1..=PARTS + 1 {
-        map.begin_stroke_with(Mode::Uplift.rock_rule(), k, 0.003);
+        map.begin_stroke_with(RockRule::New, k, 0.003);
         match k <= PARTS {
             true => part(map, &|d| raised(d, k)),
             false => part(map, &|_| 1.0),
@@ -158,7 +158,7 @@ fn belt(map: &mut Heightmap) {
         line.push(normalize([1.0, 0.74 * t, 0.05 * (9.0 * t).sin()]), 1.0);
     }
     let all = 0.0..line.length();
-    map.begin_stroke_with(Mode::Range.rock_rule(), 1, 0.003);
+    map.begin_stroke_with(RockRule::New, 1, 0.003);
     let window = Window::centered([1.0, 0.0, 0.0], FACE, 8, 512);
     let mut erosion = Erosion::window_alone(&WindowHeights::new(map, window));
     map.range(&line.plan_between(all.clone()));
@@ -269,7 +269,7 @@ fn manual_rock_of_a_whole_world() {
     print_rock(rock);
     let before = rock.clone();
     let map = &mut state.globe.map;
-    map.begin_stroke_with(Mode::Uplift.rock_rule(), 99, 0.003);
+    map.begin_stroke_with(RockRule::New, 99, 0.003);
     let mut tiles = 0;
     for (face, rect) in before.tiles().into_iter().map(|(face, column, row)| {
         let (x0, y0) = (column * TILE_SIZE, row * TILE_SIZE);
@@ -365,7 +365,7 @@ fn small_world(path: &Path) -> Vec<(RasterId, Heightmap)> {
         state.set_raster_rivers(id, true);
         let map = state.globe.raster_map_mut(id).expect("the brush layer");
         let side = face_size / 10;
-        map.begin_stroke_with(Mode::Uplift.rock_rule(), 1, 0.003);
+        map.begin_stroke_with(RockRule::New, 1, 0.003);
         for (face, x0, y0) in [
             (1, face_size / 30, face_size / 4),
             (4, face_size * 6 / 7, 5),

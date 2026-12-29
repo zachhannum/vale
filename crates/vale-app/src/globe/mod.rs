@@ -12,7 +12,7 @@ use vale_terrain::{
     AbyssalStroke, Bands, BasinLine, BasinSpec, ChannelMap, ChannelWindow, Elevation, ErodeBrush,
     ErodeStep, FACES, Heightmap, HotspotLine, IslandLine, LinePlan, MarginPlan, MarginStroke, Mode,
     ParticleSettings, PenPlace, PlateauStroke, Pyramid, Rain, RangeLine, Ridge, RidgeLine, RockMap,
-    ScarpStroke, SeamountStroke, Stamp, TexelRect, Trench, TrenchLine, Window,
+    ScarpStroke, SeamountStroke, Stamp, Strata, TexelRect, Trench, TrenchLine, Window,
 };
 
 pub mod area;
@@ -512,6 +512,17 @@ struct Uplifting {
     asked: Vec<Stamp>,
     /// The window of the cells of the stroke, after its first request.
     window: Option<Window>,
+}
+
+/// The rock of an uplift or a range stroke on rock layers. The erosion worker
+/// raises it with the ground, and gives the rock after the stroke.
+struct Layering {
+    /// The rock from before the stroke, until the worker has it.
+    strata: Option<Strata>,
+    /// The stroke lays layers.
+    lays: bool,
+    /// The stamps of an uplift stroke with no erosion.
+    stamps: Vec<Stamp>,
 }
 
 /// The line of an ocean ridge, range, hotspot track, or trench stroke.
@@ -1532,6 +1543,8 @@ struct Active {
     erode: Option<Eroding>,
     /// `Some`: the stroke is an uplift stroke with erosion.
     uplift: Option<Uplifting>,
+    /// `Some`: the stroke is an uplift or a range stroke on rock layers.
+    layering: Option<Layering>,
     /// `Some`: the stroke is an ocean ridge, range, hotspot track, or trench
     /// stroke.
     ridge: Option<Ridging>,

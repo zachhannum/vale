@@ -110,14 +110,108 @@ fn check_rule(before: &Heightmap, after: &Heightmap, rule: RockRule) -> (usize, 
 #[ignore = "gpu"]
 fn a_stroke_changes_the_rock_by_the_rule_of_its_mode() {
     let _gpu = one_gpu_test();
-    for mode in [Mode::Raise, Mode::Paint, Mode::Uplift] {
+    // A range or an uplift that keeps the rock moves it with the ground.
+    for (mode, rule) in [
+        (Mode::Raise, RockRule::Move),
+        (Mode::Paint, RockRule::Surface),
+        (Mode::Uplift, RockRule::Move),
+        (Mode::Range, RockRule::Move),
+    ] {
         let mut h = rock_harness(mode);
         h.state_mut().globe.brush.erosion = 0.0;
+        h.state_mut().globe.brush.lay_layers = false;
         let before = h.state().globe.map.snapshot();
         pen_stroke_on_the_equator(&mut h);
         let map = &h.state().globe.map;
-        let (down, up) = check_rule(&before, map, mode.rock_rule());
+        let (down, up) = check_rule(&before, map, rule);
         assert!(down + up > 5, "{mode:?}: {down} down, {up} up");
+    }
+}
+
+/// A harness with an island of plain rock. `rock`: the rock layers are on.
+fn plain_harness(mode: Mode, rock: bool) -> Harness<'static, AppState> {
+    let mut h = gpu_harness();
+    let state = h.state_mut();
+    if rock {
+        let id = state.selected_raster().unwrap();
+        assert_eq!(state.set_rock_detail(id, Some(1)), Ok(true));
+    }
+    let map = &mut state.globe.map;
+    map.begin_stroke();
+    set_island(map);
+    assert!(map.end_stroke());
+    let globe = &mut state.globe;
+    globe.view = GlobeView::centered(0.0, 0.0);
+    globe.tool = Tool::Brush;
+    globe.brush.mode = mode;
+    h.run_steps(2);
+    h
+}
+
+fn all_levels(h: &Harness<'static, AppState>) -> Vec<Vec<u16>> {
+    let map = &h.state().globe.map;
+    let n = map.face_size();
+    let whole = vale_terrain::TexelRect {
+        x0: 0,
+        y0: 0,
+        x1: n,
+        y1: n,
+    };
+    let face = |face| {
+        let mut levels = Vec::new();
+        map.read_rect(face, whole, &mut levels);
+        levels
+    };
+    (0..6).map(face).collect()
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_mountain_stroke_that_keeps_plain_rock_has_the_ground_of_no_rock_layers() {
+    let _gpu = one_gpu_test();
+    for mode in [Mode::Uplift, Mode::Range] {
+        let [on, off] = [true, false].map(|rock| {
+            let mut h = plain_harness(mode, rock);
+            h.state_mut().globe.brush.lay_layers = false;
+            pen_stroke_on_the_equator(&mut h);
+            h
+        });
+        assert!(rock(&on).is_empty(), "{mode:?}");
+        assert!(all_levels(&on) == all_levels(&off), "{mode:?}");
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_mountain_stroke_lays_its_layers_and_one_undo_puts_back_the_ground_and_the_rock() {
+    let _gpu = one_gpu_test();
+    for mode in [Mode::Uplift, Mode::Range] {
+        for erosion in [0.0, 0.5] {
+            for layers in [false, true] {
+                let mut h = if layers {
+                    rock_harness(mode)
+                } else {
+                    plain_harness(mode, true)
+                };
+                let brush = &mut h.state_mut().globe.brush;
+                assert!(brush.lay_layers);
+                brush.erosion = erosion;
+                let (ground, old) = (all_levels(&h), rock(&h));
+                pen_stroke_on_the_equator(&mut h);
+                let case = format!("{mode:?}, erosion {erosion}, layers {layers}");
+                let new = rock(&h);
+                assert!(all_levels(&h) != ground && new != old, "{case}");
+                // The layers of each place are as thick as the ground.
+                let columns = columns(&h.state().globe.map);
+                assert!(columns.iter().any(|(layers, _)| layers.len() > 1), "{case}");
+                columns.into_iter().map(types).for_each(drop);
+                let map = &mut h.state_mut().globe.map;
+                assert!(map.undo(), "{case}");
+                assert!(all_levels(&h) == ground && rock(&h) == old, "{case}");
+                assert!(h.state_mut().globe.map.redo(), "{case}");
+                assert!(rock(&h) == new, "{case}");
+            }
+        }
     }
 }
 

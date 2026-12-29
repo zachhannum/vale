@@ -1591,6 +1591,30 @@ fn the_particles_switch_of_the_basin_mode_hides_the_settings_of_the_stream_power
 }
 
 #[test]
+fn the_uplift_and_range_modes_have_the_rock_choice_on_rock_layers() {
+    for board in [(1133.0, 744.0), BOARDS[0]] {
+        for mode in ["Uplift", panels::RANGE] {
+            let mut h = pad(board);
+            choose_mode(&mut h, mode);
+            tap(&mut h, "Brush settings");
+            assert!(row_of(&h, panels::ROCK_CHOICES[0]).is_none());
+            let id = h.state().selected_raster().unwrap();
+            assert_eq!(h.state_mut().set_rock_detail(id, Some(4)), Ok(true));
+            h.run_steps(3);
+            assert!(h.state().globe.brush.lay_layers);
+            for (choice, lays) in panels::ROCK_CHOICES.into_iter().zip([false, true]) {
+                scroll_brush_to(&mut h, choice);
+                tap(&mut h, choice);
+                h.run_steps(3);
+                assert_eq!(h.state().globe.brush.lay_layers, lays, "{choice}");
+            }
+            check_controls(&h, "the rock choice");
+            screenshot::save(&mut h, &format!("pad-rock-choice-{mode}-{}", board.1));
+        }
+    }
+}
+
+#[test]
 fn the_terrain_cell_has_the_folds_mode_and_its_settings() {
     for board in [(1133.0, 744.0), BOARDS[0]] {
         let mut h = pad(board);

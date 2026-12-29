@@ -604,6 +604,11 @@ impl Globe {
         visible && self.map.rock().is_some()
     }
 
+    /// True if the brush has the setting of its rock layers.
+    pub fn lays_rock(&self) -> bool {
+        self.map.rock().is_some() && self.brush.strata_shape().is_some()
+    }
+
     /// True if the view shows the rock overlay.
     pub fn rock_overlay(&self) -> bool {
         self.has_rock() && self.preview.rock

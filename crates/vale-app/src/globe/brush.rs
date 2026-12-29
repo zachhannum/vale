@@ -18,9 +18,9 @@ use vale_terrain::{
     Momentum, MountainArea, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE,
     ParticleSettings, Plateau, Rain, RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS,
     SCARP_WIDTH_KM, SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp,
-    StampPlan, TILT_ANGLE, TILT_ANGLE_RANGE, TILT_DIRECTION, TILT_EROSION, TILT_HEIGHT_M,
-    TILT_HEIGHT_RANGE, TRENCH_DIP_DEG, TRENCH_LINE_RADIUS, Taper, TaperCurve, TiltArea, Trench,
-    TrenchMargin, TrenchSide, talus_levels,
+    StampPlan, StrataShape, TILT_ANGLE, TILT_ANGLE_RANGE, TILT_DIRECTION, TILT_EROSION,
+    TILT_HEIGHT_M, TILT_HEIGHT_RANGE, TRENCH_DIP_DEG, TRENCH_LINE_RADIUS, Taper, TaperCurve,
+    TiltArea, Trench, TrenchMargin, TrenchSide, talus_levels,
 };
 
 use super::PARTICLE_STEP_MYR;
@@ -485,6 +485,8 @@ pub struct BrushSettings {
     pub tilt_erosion: f64,
     /// The tilt mode erodes with particles of water.
     pub tilt_particles: bool,
+    /// The uplift and range modes lay rock layers. If not, they keep the rock.
+    pub lay_layers: bool,
     /// The height of the top of the plateau mode above the floor when the
     /// plateau forms, in meters.
     pub plateau_height_m: f64,
@@ -650,6 +652,7 @@ impl Default for BrushSettings {
             tilt_height_m: TILT_HEIGHT_M,
             tilt_erosion: TILT_EROSION,
             tilt_particles: false,
+            lay_layers: true,
             plateau_height_m: PLATEAU_HEIGHT_M,
             plateau_age_myr: PLATEAU_AGE_MYR,
             trench_depth_m: 2000.0,
@@ -1181,6 +1184,16 @@ impl BrushSettings {
     /// a radius of `world_km`.
     pub fn channel_shape(&self, world_km: f64) -> ChannelShape {
         ChannelShape::new(self.channel_km, self.floodplain_km, world_km)
+    }
+
+    /// The shape of the rock layers of the uplift and range modes. `None`: a
+    /// stroke of the mode does not set the rock of its uplift.
+    pub fn strata_shape(&self) -> Option<StrataShape> {
+        match self.mode {
+            Mode::Uplift => Some(StrataShape::Dome(self.strength_m)),
+            Mode::Range => Some(StrataShape::Belt),
+            _ => None,
+        }
     }
 
     /// Whether the mode erodes with particles of water.
