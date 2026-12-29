@@ -23,7 +23,8 @@ pub(crate) struct TiltPlace {
 }
 
 impl RockMap {
-    /// This map with the tilt of a stroke in the tiles of `keys`. `ground`
+    /// This map with the tilt of a stroke in the tiles of `keys`. `hardness` has
+    /// the hardness of each new layer by its number. `ground`
     /// gives the `cell_ground` of a tile before the stroke and after it. The
     /// layers from before the stroke lie between 0 m and `high`, and the new
     /// layers are above and below them. Where `place` is `None`, the stroke
@@ -31,14 +32,14 @@ impl RockMap {
     pub(crate) fn tilted(
         &self,
         keys: &[Key],
-        beds: &[Bed],
+        hardness: &[f64],
         high: u16,
         ground: impl Fn(Key) -> [Vec<u16>; 2] + Sync,
         place: impl Fn(usize, usize, usize, u16) -> Option<TiltPlace> + Sync,
     ) -> RockMap {
         let mut types = (*self.types).clone();
-        let kinds: Vec<u8> = (beds.iter())
-            .map(|bed| add_types(&mut types, [(bed.hardness * 20.0).round() / 20.0])[0])
+        let kinds: Vec<u8> = (hardness.iter())
+            .map(|hardness| add_types(&mut types, [(hardness * 20.0).round() / 20.0])[0])
             .collect();
         let mut new = RockMap {
             types: Arc::new(types),
