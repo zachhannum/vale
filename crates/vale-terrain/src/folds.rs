@@ -15,7 +15,7 @@ use crate::heightmap::{
 use crate::math::{V3, add, angle, normalize, scale};
 use crate::par;
 use crate::rain::Rain;
-use crate::rock::{FoldPlace, ROCK_CELLS, RockMap, texel_at, texel_past};
+use crate::rock::{FoldPlace, LayerSet, ROCK_CELLS, RockMap, texel_at, texel_past};
 
 mod axis;
 mod shape;
@@ -427,19 +427,26 @@ struct Request {
 }
 
 /// The mean of the ground around each cell of a window, in meters.
-struct MeanGround {
+pub(crate) struct MeanGround {
     window: Window,
     meters: Vec<f32>,
 }
 
 impl MeanGround {
     fn new(map: &Heightmap, center: V3, unit_texels: f64) -> MeanGround {
+        let room = 0.5 * REQUEST + REACH + WARP_ROOM + 2.0 * BLEND;
+        MeanGround::around(map, center, MEAN * unit_texels, room * unit_texels)
+    }
+
+    /// The mean out to `room` texels from a direction. Each of the 3 box
+    /// filters has the half width `half`, in texels.
+    pub(crate) fn around(map: &Heightmap, center: V3, half: f64, room: f64) -> MeanGround {
         let mut cell = 1;
-        while (2 * cell) as f64 <= MEAN * unit_texels / 8.0 {
+        while (2 * cell) as f64 <= half / 8.0 {
             cell *= 2;
         }
-        let half = (MEAN * unit_texels / cell as f64).round().max(1.0) as usize;
-        let room = (0.5 * REQUEST + REACH + WARP_ROOM + 2.0 * BLEND) * unit_texels / cell as f64;
+        let half = (half / cell as f64).round().max(1.0) as usize;
+        let room = room / cell as f64;
         let cells = 2 * (room.ceil() as usize + 3 * half + 2);
         let window = clamped_window(center, map.face_size(), cell, cells);
         let cells = window.cells;
@@ -474,7 +481,7 @@ impl MeanGround {
         MeanGround { window, meters }
     }
 
-    fn at(&self, dir: V3) -> f64 {
+    pub(crate) fn at(&self, dir: V3) -> f64 {
         let last = self.window.cells - 1;
         let Some((u, v)) = self.window.place(dir) else {
             return 0.0;
@@ -628,7 +635,7 @@ impl FoldsStroke {
             .find(|&cell| cell as f64 <= CELL * unit_texels)
             .unwrap_or(ROCK_CELLS[0]);
         FoldsStroke {
-            rock: old_rock.for_folds(cell),
+            rock: old_rock.for_layers(cell, &LayerSet::folds()),
             old_rock,
             spec,
             unit,
@@ -892,7 +899,7 @@ impl FoldsStroke {
     /// layers.
     pub fn rock(&self) -> Option<RockMap> {
         let old = self.before.rock()?;
-        let mut new = old.for_folds(old.cell_size());
+        let mut new = old.for_layers(old.cell_size(), &LayerSet::folds());
         let folded = self.blocks.iter().map(|block| tile_of(block.key));
         // The erosion reaches a short distance past the folds.
         let near = |(face, column, row): (usize, usize, usize)| {
@@ -915,6 +922,7 @@ impl FoldsStroke {
         let header = new.untouched();
         new.set_folds(
             old,
+            &LayerSet::folds(),
             &keys,
             |key| {
                 let ground = |map: &Heightmap| map.rock_ground(&header, key);
@@ -1367,6 +1375,7 @@ impl FoldsStroke {
         let header = rock.untouched();
         rock.set_folds(
             &self.old_rock,
+            &LayerSet::folds(),
             &keys,
             |key| (self.before.rock_ground(&header, key), None),
             |face, x, y| self.fold_place(face, x, y),

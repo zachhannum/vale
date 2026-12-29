@@ -1,13 +1,19 @@
-//! How a stroke of the folds brush bends the rock layers.
+//! How a stroke lays a set of rock layers, and bends the layers that are there.
 
 use super::column::LEAST_M;
 use super::source::add_types;
 use super::*;
 
-/// The layers that a stroke lays in plain rock, from the top down: the depth
-/// of the bottom in meters, and the hardness. The last layer has no bottom.
-/// Hard layers and soft layers alternate.
-const LAYERS: [(f64, f64); 8] = [
+/// The layers that a stroke lays in plain rock, from the top down.
+#[derive(Clone, Debug)]
+pub(crate) struct LayerSet {
+    /// The depth of the bottom of each layer in meters, and its hardness. The
+    /// last layer has no bottom. With no layers, the stroke keeps the rock.
+    pub layers: Vec<(f64, f64)>,
+}
+
+/// The layers of a folds stroke. Hard layers and soft layers alternate.
+const FOLDS_LAYERS: [(f64, f64); 8] = [
     (260.0, 0.05),
     (600.0, 0.95),
     (1150.0, 0.15),
@@ -18,7 +24,21 @@ const LAYERS: [(f64, f64); 8] = [
     (f64::MAX, 1.0),
 ];
 
-/// The first of `LAYERS` that comes in below layers from before the stroke.
+impl LayerSet {
+    /// The set of the folds brush.
+    pub fn folds() -> LayerSet {
+        LayerSet {
+            layers: FOLDS_LAYERS.to_vec(),
+        }
+    }
+
+    /// The set of a stroke that lays no layers.
+    pub fn none() -> LayerSet {
+        LayerSet { layers: Vec::new() }
+    }
+}
+
+/// The first layer of a set that comes in below layers from before the stroke.
 const BELOW: usize = 1;
 
 /// The hardness of hard rock in a crack, and near the edge of the belt.
@@ -52,30 +72,41 @@ pub(crate) struct FoldPlace {
 }
 
 /// The types of a stroke in the table of the rock.
-#[derive(Clone, Copy)]
 struct Kinds {
-    layers: [u8; LAYERS.len()],
-    weak: [u8; LAYERS.len()],
+    layers: Vec<u8>,
+    weak: Vec<u8>,
     cracked: u8,
 }
 
 impl Kinds {
-    fn add(types: &mut BTreeMap<u8, f64>) -> Kinds {
+    fn add(types: &mut BTreeMap<u8, f64>, set: &LayerSet) -> Kinds {
+        if set.layers.is_empty() {
+            return Kinds {
+                layers: Vec::new(),
+                weak: Vec::new(),
+                cracked: PLAIN,
+            };
+        }
         let [soft, hard] = add_types(types, [WEAK_SOFT, WEAK_HARD]);
+        let layers = set.layers.iter();
         Kinds {
-            layers: add_types(types, LAYERS.map(|layer| layer.1)),
-            weak: LAYERS.map(|layer| if layer.1 > HARD { hard } else { soft }),
+            layers: (layers.clone())
+                .map(|layer| add_types(types, [layer.1])[0])
+                .collect(),
+            weak: layers
+                .map(|layer| if layer.1 > HARD { hard } else { soft })
+                .collect(),
             cracked: hard,
         }
     }
 }
 
 impl RockMap {
-    /// This map with the types of a folds stroke too. With cells of another
-    /// size, the rock is plain.
-    pub(crate) fn for_folds(&self, cell: usize) -> RockMap {
+    /// This map with the types of a set too. With cells of another size, the
+    /// rock is plain.
+    pub(crate) fn for_layers(&self, cell: usize, set: &LayerSet) -> RockMap {
         let mut types = (*self.types).clone();
-        Kinds::add(&mut types);
+        Kinds::add(&mut types, set);
         let header = RockMap {
             cell,
             types: Arc::new(types),
@@ -85,18 +116,19 @@ impl RockMap {
     }
 
     /// Sets tiles to the rock of `old` with the folds of a stroke. This map
-    /// comes from `for_folds`, and its cells can have another size than those
+    /// comes from `for_layers` with `set`, and its cells can have another size than those
     /// of `old`. `ground` gives the `cell_ground` of a tile before the stroke
     /// and after it, or `None` while the stroke is at work. `place` gives the fold
     /// at a texel, or `None` where the stroke has no fold.
     pub(crate) fn set_folds(
         &mut self,
         old: &RockMap,
+        set: &LayerSet,
         keys: &[Key],
         ground: impl Fn(Key) -> (Vec<u16>, Option<Vec<u16>>) + Sync,
         place: impl Fn(usize, usize, usize) -> Option<FoldPlace> + Sync,
     ) {
-        let kinds = Kinds::add(&mut (*self.types).clone());
+        let kinds = Kinds::add(&mut (*self.types).clone(), set);
         self.edit(keys, |map, key| {
             let (before, after) = ground(key);
             let tile = old.read(key);
@@ -114,7 +146,7 @@ impl RockMap {
                 let [x, y] = [key.1, key.2].map(|k| k * TILE_SIZE);
                 let place = place(key.0, x + texel[0], y + texel[1]);
                 if let Some(place) = place {
-                    map.fold(&mut column, before[at], place, &kinds);
+                    map.fold(&mut column, before[at], place, set, &kinds);
                 }
                 if let Some(after) = &after {
                     column.end_fold(before[at], after[at], place.is_some());
@@ -127,9 +159,17 @@ impl RockMap {
 
     /// Folds the rock of a cell with the ground `ground`. The rock can then be
     /// higher or lower than the ground.
-    fn fold(&self, column: &mut Column, ground: u16, place: FoldPlace, kinds: &Kinds) {
+    fn fold(
+        &self,
+        column: &mut Column,
+        ground: u16,
+        place: FoldPlace,
+        set: &LayerSet,
+        kinds: &Kinds,
+    ) {
         let plain = column.pieces.iter().all(|p| p.0 == PLAIN);
-        let own = plain && place.part >= LEAST_PART;
+        let lays = !set.layers.is_empty() && place.part >= LEAST_PART;
+        let own = plain && lays;
         let layers = if place.part < FULL_PART {
             &kinds.weak
         } else {
@@ -137,16 +177,16 @@ impl RockMap {
         };
         if own {
             column.pieces.clear();
-            add_layers(column, layers, 0, f64::from(place.top));
+            add_layers(column, set, layers, 0, f64::from(place.top));
         } else if !plain {
             column.fit(ground);
             let up = place.up.round();
             let deep = (column.pieces.last()).is_some_and(|p| p.0 == PLAIN && p.1 >= THICK_PLAIN_M);
-            if up >= 0.0 && deep && place.part >= LEAST_PART {
+            if up >= 0.0 && (deep && lays || set.layers.is_empty()) {
                 // The new layers fill this rock below.
                 column.add_bottom(PLAIN, up as u16);
             } else if up >= 0.0 {
-                add_layers(column, &kinds.layers, BELOW, f64::from(up));
+                add_layers(column, set, &kinds.layers, BELOW, f64::from(up));
             } else {
                 let top = column.pieces[0].0;
                 column.take_bottom(-up as u32);
@@ -154,8 +194,8 @@ impl RockMap {
                     column.add_top(top, 1);
                 }
             }
-            if place.part >= LEAST_PART {
-                fill_plain(column, layers, f64::from(place.top));
+            if lays {
+                fill_plain(column, set, layers, f64::from(place.top));
             }
         }
         if place.crack >= 0.5 && (own || !plain) {
@@ -173,13 +213,13 @@ impl RockMap {
 /// older layers. The top of the first new layer is at the elevation `top`, as
 /// in a cell with only plain rock, so the new layers go on around the older
 /// ones.
-fn fill_plain(column: &mut Column, kinds: &[u8], top: f64) {
+fn fill_plain(column: &mut Column, set: &LayerSet, kinds: &[u8], top: f64) {
     let old = std::mem::take(&mut column.pieces);
     let mut above: u32 = old.iter().map(|p| u32::from(p.1)).sum();
     for (kind, thickness) in old {
         let end = above - u32::from(thickness);
         if kind == PLAIN && thickness >= THICK_PLAIN_M {
-            for (&kind, layer) in kinds.iter().zip(&LAYERS) {
+            for (&kind, layer) in kinds.iter().zip(&set.layers) {
                 let bottom = (top - layer.0)
                     .round()
                     .clamp(f64::from(end), f64::from(above)) as u32;
@@ -195,8 +235,12 @@ fn fill_plain(column: &mut Column, kinds: &[u8], top: f64) {
 
 /// Adds the layers from number `first` on at the bottom, from an elevation
 /// down to 0 m. The top of the first one is at the elevation.
-fn add_layers(column: &mut Column, kinds: &[u8], first: usize, elevation: f64) {
-    let start = if first == 0 { 0.0 } else { LAYERS[first - 1].0 };
+fn add_layers(column: &mut Column, set: &LayerSet, kinds: &[u8], first: usize, elevation: f64) {
+    let start = if first == 0 {
+        0.0
+    } else {
+        set.layers[first - 1].0
+    };
     let mut above = elevation.round();
     if above < 1.0 {
         // Only the top layer reaches the ground.
@@ -205,7 +249,7 @@ fn add_layers(column: &mut Column, kinds: &[u8], first: usize, elevation: f64) {
         }
         return;
     }
-    for (&kind, layer) in kinds.iter().zip(&LAYERS).skip(first) {
+    for (&kind, layer) in kinds.iter().zip(&set.layers).skip(first) {
         let bottom = (elevation - (layer.0 - start)).round().max(0.0);
         column.add_bottom(kind, (above - bottom).min(f64::from(u16::MAX)) as u16);
         above = bottom;
@@ -241,8 +285,9 @@ mod tests {
     /// The column of a cell after a fold that lifts it by 1000 m. The ground
     /// is the sum of the pieces.
     fn folded(pieces: &[(u8, u16)]) -> (Vec<(u8, u16)>, Kinds) {
-        let mut map = RockMap::new(512, 1).for_folds(1);
-        let kinds = Kinds::add(&mut (*map.types).clone());
+        let set = LayerSet::folds();
+        let mut map = RockMap::new(512, 1).for_layers(1, &set);
+        let kinds = Kinds::add(&mut (*map.types).clone(), &set);
         Arc::make_mut(&mut map.types).insert(OLD, 0.5);
         let ground = pieces.iter().map(|p| p.1).sum();
         let mut column = Column {
@@ -254,7 +299,7 @@ mod tests {
             part: 1.0,
             crack: 0.0,
         };
-        map.fold(&mut column, ground, place, &kinds);
+        map.fold(&mut column, ground, place, &set, &kinds);
         let sum: u16 = column.pieces.iter().map(|p| p.1).sum();
         assert_eq!(sum, ground + 1000);
         (column.pieces, kinds)
@@ -263,7 +308,9 @@ mod tests {
     #[test]
     fn thick_plain_rock_gets_new_layers_around_the_older_ones() {
         let (pieces, kinds) = folded(&[(PLAIN, 700), (OLD, 200), (PLAIN, 600)]);
-        let [a, b, c, d, e, ..] = kinds.layers;
+        let [a, b, c, d, e, ..] = kinds.layers[..] else {
+            panic!("the set of the folds has 8 layers");
+        };
         // The new layers have the elevations of a cell with plain rock.
         let expected = [
             (a, 260),

@@ -296,6 +296,23 @@ impl RangePlan {
         parts.fold(0.0, f64::max)
     }
 
+    /// The nearest ridge at a place on the line: the distance from its crest
+    /// in ridge spacings, and the effect of its piece along the line, from 0
+    /// to 1.
+    pub(crate) fn sheet(&self, u: f64, across: f64) -> (f64, f64) {
+        let pieces = self.pieces(u, across).map(|(k, j)| {
+            let (center, along) = self.crest(k, j, u);
+            ((across - center) / self.range.spacing, along)
+        });
+        let near = |(v, along): (f64, f64)| v.abs() + 0.8 * (1.0 - along);
+        (pieces.min_by(|&a, &b| near(a).total_cmp(&near(b)))).unwrap_or((0.0, 0.0))
+    }
+
+    /// The part of the height near an end of the line, from 0 at the end to 1.
+    pub(crate) fn taper(&self, at: LinePoint) -> f64 {
+        smoothstep(0.0, TAPER * self.range.radius, at.end)
+    }
+
     /// The new level of a texel with the level `start` from before the
     /// stroke, at a place on the line.
     pub(crate) fn level(&self, start: u16, at: LinePoint) -> u16 {
@@ -305,7 +322,7 @@ impl RangePlan {
         if envelope <= 0.0 {
             return start;
         }
-        let taper = smoothstep(0.0, TAPER * spec.radius, at.end);
+        let taper = self.taper(at);
         let ridges = BASE + (1.0 - BASE) * self.ridge_part(at.u, at.across);
         let change = spec.height * at.flow * taper * envelope * ridges;
         let old = f64::from(start);

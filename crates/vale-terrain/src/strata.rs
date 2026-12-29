@@ -1,0 +1,297 @@
+//! The rock of a stroke of the uplift brush and of the range brush.
+//!
+//! The stroke lays a set of layers on the mean of the ground, and the uplift
+//! bends it. The erosion of the stroke reads the bent layers and cuts them.
+//! An uplift makes a dome: rings of hard ridges and soft valleys around an
+//! older core. A range makes a core of old hard rock, and beside it sheets of
+//! younger layers that tilt toward the core, with one hard edge along each
+//! ridge. Layers from before the stroke only go up with the ground.
+
+use std::collections::HashMap;
+use std::f64::consts::FRAC_PI_2;
+
+use crate::folds::MeanGround;
+use crate::heightmap::{Heightmap, TILE_SIZE, hash, noise3, noise3x};
+use crate::line::{LinePlace, smoothstep, unit};
+use crate::math::{V3, scale};
+use crate::range::RangePlan;
+use crate::rock::{FoldPlace, LayerSet, RockMap, texel_past};
+
+type Key = (usize, usize, usize);
+
+/// The half width of the filters of the mean ground, in brush radii.
+const MEAN: f64 = 0.2;
+
+/// How far the middle of a dome lifts its layers, for one pass of the brush
+/// at its full strength, in meters. It is more than the ground rises, because
+/// the rock above a real dome wore away while it rose.
+const DOME_M: f64 = 3500.0;
+/// Noise changes the lift of a dome by about this part, so its rings are not
+/// even. The features have a size of 0.45 brush radii and smaller.
+const DOME_NOISE: f64 = 0.3;
+
+/// A stroke lays no layers where the ground rises less than the first number
+/// of meters, and it lays full layers from the second one on.
+const DOME_EDGE_M: [f64; 2] = [5.0, 60.0];
+
+/// The lift of the core of a range above the ground, in meters.
+const CORE_M: f64 = 3600.0;
+/// The core is full out to the first part of the width, and it ends at the
+/// second one. Noise moves both by at most `CORE_SHIFT`.
+const CORE: [f64; 2] = [0.2, 0.52];
+const CORE_SHIFT: f64 = 0.12;
+
+/// The lift of the layers at the outer edge of a sheet, in meters. At the
+/// inner edge it is 0.
+const SHEET_M: f64 = 1150.0;
+/// The change of the lift of a sheet along the range, in meters.
+const WAVE_M: f64 = 260.0;
+/// The sheets fade out if the ridges have less than this distance, in texels.
+const SHEET_TEXELS: [f64; 2] = [4.0, 9.0];
+
+const SALT: u32 = 0x5d21_90e3;
+
+/// The shape that a stroke gives its layers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StrataShape {
+    /// The dome of an uplift. The number is the rise of the ground of one pass
+    /// of the brush with no erosion, in meters.
+    Dome(f64),
+    /// The core and the sheets of a range.
+    Belt,
+}
+
+/// The rock of an open stroke.
+pub struct Strata {
+    before: Heightmap,
+    old: RockMap,
+    set: LayerSet,
+    /// The rock with the uplift so far and with no erosion.
+    rock: RockMap,
+    means: HashMap<Key, MeanGround>,
+    shape: StrataShape,
+    /// The brush radius in texels.
+    radius: f64,
+    seed: u32,
+}
+
+/// A set of a stroke: layers with the mean thickness in meters and the mean
+/// hardness, from the top down. The seed changes both.
+fn set(layers: &[(f64, f64)], seed: u32) -> LayerSet {
+    let mut depth = 0.0;
+    let last = layers.len() - 1;
+    let layers = layers.iter().enumerate().map(|(k, &(thick, hard))| {
+        let rnd = |part: u32| unit(hash(k as u32, part, 77, seed ^ SALT));
+        depth += thick * (0.7 + 0.6 * rnd(0));
+        let hard = (hard + 0.16 * (rnd(1) - 0.5)).clamp(0.0, 1.0);
+        let bottom = if k == last { f64::MAX } else { depth };
+        // Few hardnesses keep the table of the types short.
+        (bottom, (hard * 20.0).round() / 20.0)
+    });
+    LayerSet {
+        layers: layers.collect(),
+    }
+}
+
+impl Strata {
+    /// Starts a stroke on the ground `before`. With `lay` false, the stroke
+    /// lays no layers. `None`: the ground has no rock layers.
+    pub fn new(
+        before: Heightmap,
+        shape: StrataShape,
+        radius: f64,
+        seed: u32,
+        lay: bool,
+    ) -> Option<Strata> {
+        let old = before.rock()?.clone();
+        let set = match shape {
+            _ if !lay => LayerSet::none(),
+            StrataShape::Dome(_) => set(
+                &[
+                    (420.0, 0.08),
+                    (330.0, 0.95),
+                    (620.0, 0.05),
+                    (420.0, 0.9),
+                    (520.0, 0.1),
+                    (0.0, 0.48),
+                ],
+                seed,
+            ),
+            StrataShape::Belt => set(
+                &[
+                    (380.0, 0.08),
+                    (400.0, 0.92),
+                    (620.0, 0.08),
+                    (420.0, 0.92),
+                    (480.0, 0.12),
+                    (0.0, 0.62),
+                ],
+                seed,
+            ),
+        };
+        Some(Strata {
+            rock: old.for_layers(old.cell_size(), &set),
+            radius: radius / FRAC_PI_2 * before.face_size() as f64,
+            before,
+            old,
+            set,
+            means: HashMap::new(),
+            shape,
+            seed,
+        })
+    }
+
+    /// The rock that the erosion reads.
+    pub fn rock(&self) -> &RockMap {
+        &self.rock
+    }
+
+    /// Makes the mean ground of some tiles.
+    fn add_means(&mut self, keys: &[Key]) {
+        if self.set.layers.is_empty() {
+            return;
+        }
+        for &key in keys {
+            let (before, radius) = (&self.before, self.radius);
+            self.means.entry(key).or_insert_with(|| {
+                let n = before.face_size();
+                let middle = |k: usize| (k * TILE_SIZE + TILE_SIZE / 2).min(n - 1);
+                let center = before.texel_dir(key.0, middle(key.1), middle(key.2));
+                let room = TILE_SIZE as f64 / 2.0 + 8.0;
+                MeanGround::around(before, center, MEAN * radius, room)
+            });
+        }
+    }
+
+    /// Bends the rock of some tiles by the uplift so far. `raised` is the
+    /// ground with all the uplift and with no erosion. A range needs its plan.
+    pub fn raise(&mut self, raised: &Heightmap, plan: Option<&RangePlan>, keys: &[Key]) {
+        self.add_means(keys);
+        let mut rock = self.rock.clone();
+        let header = rock.untouched();
+        rock.set_folds(
+            &self.old,
+            &self.set,
+            keys,
+            |key| (self.before.rock_ground(&header, key), None),
+            |face, x, y| self.place(raised, plan, face, x, y),
+        );
+        self.rock = rock;
+    }
+
+    /// The rock after the stroke, for the ground `after`.
+    pub fn finish(
+        mut self,
+        raised: &Heightmap,
+        plan: Option<&RangePlan>,
+        after: &Heightmap,
+    ) -> RockMap {
+        let n = after.face_size();
+        // The erosion can reach a short distance past the uplift.
+        let mut keys: Vec<Key> = (raised.changed())
+            .map(|index| raised.tile_key(index))
+            .flat_map(|(face, column, row)| {
+                let place = |k: usize, step: i64| {
+                    (k * TILE_SIZE) as i64 + step * TILE_SIZE as i64 + TILE_SIZE as i64 / 2
+                };
+                (0..9i64).map(move |k| {
+                    let (x, y) = (place(column, k % 3 - 1), place(row, k / 3 - 1));
+                    let (face, x, y) = texel_past(n, face, x, y);
+                    (face, x / TILE_SIZE, y / TILE_SIZE)
+                })
+            })
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        self.add_means(&keys);
+        let mut rock = self.old.for_layers(self.old.cell_size(), &self.set);
+        let header = rock.untouched();
+        rock.set_folds(
+            &self.old,
+            &self.set,
+            &keys,
+            |key| {
+                let ground = |map: &Heightmap| map.rock_ground(&header, key);
+                (ground(&self.before), Some(ground(after)))
+            },
+            |face, x, y| self.place(raised, plan, face, x, y),
+        );
+        rock
+    }
+
+    /// The bend of the layers at a texel. `None`: the ground did not rise.
+    fn place(
+        &self,
+        raised: &Heightmap,
+        plan: Option<&RangePlan>,
+        face: usize,
+        x: usize,
+        y: usize,
+    ) -> Option<FoldPlace> {
+        let [old, new] = [&self.before, raised].map(|map| map.get(face, x as i64, y as i64));
+        if new <= old {
+            return None;
+        }
+        let up = f64::from(new - old) * self.before.elevation().meters_per_level();
+        let mut place = FoldPlace {
+            top: 0.0,
+            up: up as f32,
+            part: 0.0,
+            crack: 0.0,
+        };
+        if self.set.layers.is_empty() {
+            return Some(place);
+        }
+        let dir = self.before.texel_dir(face, x, y);
+        let mean = self.means.get(&(face, x / TILE_SIZE, y / TILE_SIZE))?;
+        let (lift, part) = match self.shape {
+            StrataShape::Dome(full) => {
+                let gain = (DOME_M / full.max(1.0)).max(1.0);
+                let size = 0.45 * self.radius * FRAC_PI_2 / self.before.face_size() as f64;
+                let rough = self.fractal(dir, size, 0x2f);
+                let lift = gain * up * (1.0 + DOME_NOISE * rough);
+                (lift, smoothstep(DOME_EDGE_M[0], DOME_EDGE_M[1], up))
+            }
+            StrataShape::Belt => {
+                let (lift, part) = self.belt(plan?, dir)?;
+                (up + lift, part)
+            }
+        };
+        place.top = (mean.at(dir) + lift) as f32;
+        place.part = part as f32;
+        Some(place)
+    }
+
+    /// Noise from about -1 to 1 with features of `size` radians and smaller.
+    fn fractal(&self, dir: V3, size: f64, salt: u32) -> f64 {
+        let octave = |k: u32| {
+            let part = f64::from(1 << k);
+            noise3x(scale(dir, part / size), self.seed ^ (salt + k)) / part
+        };
+        (0..4).map(octave).sum()
+    }
+
+    /// The lift of the layers of a range above its ground in meters, and the
+    /// part of the layers.
+    fn belt(&self, plan: &RangePlan, dir: V3) -> Option<(f64, f64)> {
+        let LinePlace::On(at) = plan.place(dir) else {
+            return None;
+        };
+        let spacing = plan.range.spacing;
+        let d = plan.distance(at);
+        let ends = plan.taper(at) * at.flow;
+        let part = smoothstep(0.0, 0.12, RangePlan::envelope(d) * ends);
+        let noise = |size: f64, salt: u32| noise3(scale(dir, 1.0 / size), self.seed ^ salt);
+        let [a, b, _] = noise(0.6 * plan.range.radius, 0x71);
+        let shift = CORE_SHIFT * a;
+        let core = 1.0 - smoothstep(CORE[0] + shift, CORE[1] + shift, d);
+        // The sheets are at the sides of the core.
+        let (v, along) = plan.sheet(at.u, at.across);
+        let t = (0.5 - v * at.across.signum()).clamp(0.0, 1.0);
+        let texels = spacing / FRAC_PI_2 * self.before.face_size() as f64;
+        let fine = smoothstep(SHEET_TEXELS[0], SHEET_TEXELS[1], texels);
+        let [wave, ..] = noise(1.7 * spacing, 0x1b);
+        let sheet = fine * along * SHEET_M * (1.0 - t) + WAVE_M * (0.6 * wave + 0.4 * b);
+        Some((ends * (CORE_M * core + sheet).max(0.0), part))
+    }
+}
