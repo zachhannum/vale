@@ -43,6 +43,7 @@ pub mod mask;
 pub mod merge;
 pub mod mountains;
 mod paint;
+mod particle_gpu;
 pub mod polygon;
 mod rasters;
 pub mod region;

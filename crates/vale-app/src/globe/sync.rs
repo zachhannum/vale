@@ -20,6 +20,17 @@ impl Globe {
     /// With `sync`, a change of the heightmap waits for its rivers, and an
     /// erode stroke waits for each step. Without it, worker threads compute
     /// them.
+    /// Whether the GPU runs the particles of the erode brush. With false, the
+    /// CPU runs them. `None`: the device cannot run them.
+    pub fn particles_on_gpu(&self) -> Option<bool> {
+        let gpu = &self.eroder.particle_gpu;
+        gpu.supported().then_some(!gpu.off)
+    }
+
+    pub fn set_particles_on_gpu(&mut self, on: bool) {
+        self.eroder.particle_gpu.off = !on;
+    }
+
     pub fn set_rivers_sync(&mut self, sync: bool) {
         self.rivers.set_sync(sync);
         let layers = self.layers.iter_mut();

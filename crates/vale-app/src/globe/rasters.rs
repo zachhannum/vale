@@ -991,6 +991,7 @@ impl Globe {
     pub fn attach_view(&mut self, render_state: &egui_wgpu::RenderState, flat: bool) {
         self.format = Some(render_state.target_format);
         gpu::start(render_state, &self.link, flat);
+        self.eroder.particle_gpu.attach(render_state);
         let info = render_state.adapter.get_info();
         self.stats.adapter = format!("{} ({:?})", info.name, info.backend);
         let limit = render_state.device.limits().max_texture_dimension_2d as usize;

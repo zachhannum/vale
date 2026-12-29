@@ -9,11 +9,12 @@ use std::f64::consts::FRAC_PI_2;
 use vale_terrain::{
     ChannelShape, CoarseHeights, ErodeBrush, ErodeGrid, ErodeStep, Erosion, FineErosion, FlowMap,
     Heightmap, HotspotLine, HotspotWindows, IslandErosion, Limits, MarginPlan, OuterFlow,
-    ParticleBrush, Rain, RangeLine, RangeSpec, RockMap, Stamp, TrenchLine, WINDOW_CELLS, Window,
-    WindowHeights, erode_hotspot, erode_islands, erode_margin, erode_range, erode_trench,
+    ParticleBrush, Rain, RangeLine, RangeSpec, RockMap, RunWater, Stamp, TrenchLine, WINDOW_CELLS,
+    Window, WindowHeights, erode_hotspot, erode_islands, erode_margin, erode_range, erode_trench,
 };
 
 use super::math::V3;
+use super::particle_gpu::ParticleGpu;
 
 /// The radius of a range brush is this number of cells of its window or more,
 /// if the texels of the heightmap are small enough. With fewer cells, the
@@ -382,6 +383,8 @@ struct StepSettings {
     deposition: f64,
     /// `Some`: a request with no lift erodes with particles.
     particles: Option<ParticleBrush>,
+    /// The GPU that runs the particles. `None`: the CPU.
+    water: Option<Arc<dyn RunWater>>,
     /// The rock layers of a request with no lift. `None`: they are off.
     rock: Option<RockMap>,
 }
@@ -449,6 +452,7 @@ pub struct Eroder {
     particles: Option<ParticleBrush>,
     /// The rock layers of each later request with no lift.
     rock: Option<RockMap>,
+    pub(super) particle_gpu: ParticleGpu,
 }
 
 /// The number of steps that lower the cells after an uplift.
@@ -503,6 +507,7 @@ fn step(
     erosion.set_rock(settings.rock.filter(|_| matches!(lift, Lift::None)));
     match lift {
         Lift::None if let Some(particles) = &settings.particles => {
+            erosion.set_water_device(settings.water);
             erosion.particle_step(brushes, particles)
         }
         Lift::Raise(stamp) if stamp.strength > 0.0 => {
@@ -551,9 +556,11 @@ impl Work {
         let Some(mut fine) = self.fine.take() else {
             return;
         };
-        // The cells take no more steps, so the rock that they read can go.
+        // The cells take no more steps, so the rock and the water that they
+        // read can go.
         if let Cells::One(erosion) = &mut self.erosion {
             erosion.set_rock(None);
+            erosion.end_water();
         }
         // The cells of a stroke with particles are already small.
         if settings.particles.is_some() {
@@ -650,6 +657,7 @@ impl Eroder {
             deposition: 0.0,
             particles: None,
             rock: None,
+            particle_gpu: ParticleGpu::default(),
         }
     }
 
@@ -792,8 +800,11 @@ impl Eroder {
         }
     }
 
-    fn settings(&self, limits: Limits) -> StepSettings {
+    fn settings(&mut self, limits: Limits) -> StepSettings {
+        let sync = self.sync;
+        let water = self.particles.and_then(|_| self.particle_gpu.get(sync));
         StepSettings {
+            water,
             limits,
             rain: self.rain,
             channel: self.channel,

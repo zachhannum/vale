@@ -532,6 +532,17 @@ fn set_small_island(map: &mut vale_terrain::Heightmap, radius: f64) {
 /// A harness with the small island in the middle of the view. With a face
 /// size of 1024 at least, a near view has a window of small rivers.
 fn island_harness(face_size: usize, radius: f64, zoom: f64) -> Harness<'static, AppState> {
+    let setup = egui_kittest::wgpu::default_wgpu_setup();
+    island_harness_on(setup, face_size, radius, zoom)
+}
+
+/// `island_harness` on the device of this setup.
+fn island_harness_on(
+    setup: eframe::egui_wgpu::WgpuSetup,
+    face_size: usize,
+    radius: f64,
+    zoom: f64,
+) -> Harness<'static, AppState> {
     let mut state = state();
     state.globe.set_face_size(face_size);
     add_height(&mut state);
@@ -540,7 +551,6 @@ fn island_harness(face_size: usize, radius: f64, zoom: f64) -> Harness<'static, 
     globe.view = GlobeView::centered(0.0, 0.0);
     globe.view.zoom = zoom;
     set_small_island(&mut globe.map, radius);
-    let setup = egui_kittest::wgpu::default_wgpu_setup();
     let mut h = headless::ui_harness(state, (640.0, 480.0), 1.0, setup);
     h.set_render_every_step(true);
     h.run_steps(3);
