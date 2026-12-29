@@ -2,7 +2,7 @@
 //! after it, and the rock at the surface.
 //!
 //! ```sh
-//! cargo run --release -p vale-terrain --example folds_look -- [seed=1] [radius=130] [intensity=0.6] [length=0.7] [skew=0] [height=900] [fold=600] [erosion=0.3] [detail=1] [name=look] [second=cross] [replace] [worn] [then-erode] [edge] [live]
+//! cargo run --release -p vale-terrain --example folds_look -- [seed=1] [radius=130] [intensity=0.6] [length=0.7] [skew=0] [height=900] [fold=600] [erosion=0.5] [detail=1] [name=look] [second=cross] [replace] [worn] [then-erode] [edge] [live]
 //! ```
 //!
 //! The radius is in texels, and `height` and `fold` are in meters. `detail` is
