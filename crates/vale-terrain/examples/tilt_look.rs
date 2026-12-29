@@ -2,7 +2,7 @@
 //! it, the rock at the surface, and a cross section.
 //!
 //! ```sh
-//! cargo run --release -p vale-terrain --example tilt_look -- [seed=1] [angle=0.25] [direction=270] [size=260] [ground=120] [height=150] [erosion=0.5] [layers=0] [detail=1] [zoom=1] [draft] [then-erode] [name=look] [real=<png>]
+//! cargo run --release -p vale-terrain --example tilt_look -- [seed=1] [angle=0.25] [direction=270] [size=260] [ground=120] [height=150] [erosion=0.5] [layers=0] [detail=1] [zoom=1] [particles] [river=1] [bends=0.5] [draft] [then-erode] [name=look] [real=<png>]
 //! ```
 //!
 //! `angle` is in degrees. The layers go down toward `direction`, in degrees
@@ -20,9 +20,9 @@ use std::path::PathBuf;
 
 use image::{Rgb, RgbImage};
 use vale_terrain::{
-    Elevation, ErodeBrush, Erosion, Heightmap, Mode, RockReader, TILT_ANGLE, TILT_DIRECTION,
-    TILT_EROSION, TILT_HEIGHT_M, TexelRect, Tilt, TiltArea, Window, WindowHeights, face_dir,
-    unwarp,
+    Elevation, ErodeBrush, Erosion, Heightmap, Mode, ParticleSettings, RockReader, TILT_ANGLE,
+    TILT_DIRECTION, TILT_EROSION, TILT_HEIGHT_M, TexelRect, Tilt, TiltArea, Window, WindowHeights,
+    face_dir, unwarp,
 };
 
 const N: usize = 8192;
@@ -221,6 +221,14 @@ fn main() {
         direction: down.to_degrees(),
         height_m: value("height", TILT_HEIGHT_M),
         erosion: value("erosion", TILT_EROSION),
+        particles: args
+            .iter()
+            .any(|a| a == "particles")
+            .then(|| ParticleSettings {
+                width_km: 2.5 * value("river", 1.0) as f32,
+                turn_km: 120.0 * value("bends", 0.5) as f32,
+                ..ParticleSettings::default()
+            }),
         world_km: WORLD_KM,
         seed: seed as u32,
         limits: Default::default(),

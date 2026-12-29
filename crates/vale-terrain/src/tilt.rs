@@ -5,14 +5,16 @@
 //! the edges of the hard layers stay as ridges with one steep side.
 
 use crate::area::{AreaGrid, Plane};
+use crate::basin::fractal;
 use crate::cube::FACES;
-use crate::erode::{ErodeBrush, Erosion};
-use crate::flow::WindowHeights;
+use crate::erode::{ErodeBrush, Erosion, ParticleBrush};
+use crate::flow::{Window, WindowHeights};
 use crate::heightmap::{Heightmap, Limits, TILE_SIZE, TexelRect, noise3};
 use crate::line::smoothstep;
 use crate::margin::circle_window_of;
 use crate::math::{V3, scale};
 use crate::par;
+use crate::particles::ParticleSettings;
 use crate::rock::{Bed, RockMap, TiltPlace, texel_dir};
 
 /// The range of the angle of the layers in degrees, and its default.
@@ -50,14 +52,36 @@ const INSET: f64 = 0.4;
 /// The distance between two brushes, as a part of their radius.
 const BRUSH_STEP: f64 = 0.3;
 
-/// The number of erosion steps, and of the steps while the pen paints.
-const STEPS: usize = 16;
-const DRAFT_STEPS: usize = 4;
+/// The number of erosion steps, for a full build and for a draft.
+const STEPS: [usize; 2] = [16, 4];
 /// The strength of all the steps at an erosion of 1.
 const EROSION: f64 = 128.0;
 const BRANCHING: f64 = 0.5;
 /// The most cells along one side of the erosion.
 const CELLS: usize = 1024;
+/// The erosion with particles starts with this part of the strength without
+/// them. It cuts the first streams, because smooth ground has none.
+const FIRST: f64 = 0.6;
+/// The number of the first steps, for a full build and for a draft.
+const FIRST_STEPS: [usize; 2] = [8, 4];
+/// The time that the particles run at an erosion of 1, and the number of
+/// their steps, for a full build and for a draft.
+const PARTICLE_MYR: f64 = 8.0;
+const PARTICLE_STEPS: [usize; 2] = [40, 16];
+/// The lowest slope of the valleys, as a part of the slope before the
+/// erosion.
+const PARTICLE_EASE: f32 = 0.2;
+/// Before the erosion with particles, the ground gets hollows of this mean
+/// depth in meters and this size in kilometers. Even ground gives straight
+/// valleys and straight divides.
+const ROUGH_M: f64 = 15.0;
+const ROUGH_KM: f64 = 60.0;
+/// The most and the fewest cells along one side of the erosion with
+/// particles, and the size of a cell in kilometers. A larger area has larger
+/// cells.
+const PARTICLE_CELLS: usize = 768;
+const PARTICLE_LEAST_CELLS: usize = 128;
+const PARTICLE_CELL_KM: f64 = 1.6;
 const MOST_NODES: f64 = 1_000_000.0;
 
 /// The least and the largest thickness of a layer in meters, and its softest
@@ -91,6 +115,9 @@ pub struct TiltArea {
     /// The strength of the erosion, from 0 to 1. With no erosion and no rise,
     /// only the rock changes.
     pub erosion: f64,
+    /// The rivers of the erosion with particles of water. The brush sets
+    /// `time` and `ease`. `None`: the erosion has no particles.
+    pub particles: Option<ParticleSettings>,
     /// The radius of the world, in kilometers.
     pub world_km: f64,
     pub seed: u32,
@@ -193,7 +220,7 @@ impl Tilt {
         let n = map.face_size();
         let mut work = map.snapshot();
         let mut rects = self.grid.rects(map);
-        if self.area.height_m > 0.0 {
+        if self.area.height_m > 0.0 || self.rough() {
             for (face, rect) in rects.iter().enumerate() {
                 let Some(rect) = *rect else { continue };
                 let levels = self.raised(map, face, rect);
@@ -215,7 +242,7 @@ impl Tilt {
                 }
             };
             let rock = self.tilted(old, map, &work, &tiles_of(&rects));
-            let window = circle_window_of(&circles, n, CELLS);
+            let window = self.window(&circles, n);
             let mut erosion = Erosion::window_alone(&WindowHeights::new(&work, window));
             erosion.set_limits(self.area.limits);
             erosion.set_branching(self.area.seed, BRANCHING);
@@ -228,12 +255,34 @@ impl Tilt {
                     flow: 1.0,
                 })
                 .collect();
-            let steps = if self.area.draft { DRAFT_STEPS } else { STEPS };
-            for _ in 0..steps {
+            let erode = self.area.erosion;
+            let draft = usize::from(self.area.draft);
+            let (steps, strength) = match self.area.particles {
+                Some(_) => (FIRST_STEPS[draft], FIRST * erode * EROSION),
+                None => (STEPS[draft], erode * EROSION),
+            };
+            // The last steps have particles.
+            let runs = self.area.particles.map_or(0, |_| {
+                (erode * PARTICLE_STEPS[draft] as f64).ceil() as usize
+            });
+            let particles = self.area.particles.map(|settings| ParticleBrush {
+                settings: ParticleSettings {
+                    time: (erode * PARTICLE_MYR / runs as f64) as f32,
+                    ease: PARTICLE_EASE,
+                    ..settings
+                },
+                world_km: self.area.world_km,
+                runs: 1,
+            });
+            let ground = particles.map(|_| work.snapshot());
+            for k in 0..steps + runs {
                 if stop() {
                     return None;
                 }
-                let step = erosion.steps(&brushes, self.area.erosion * EROSION / steps as f64, 1);
+                let step = match &particles {
+                    Some(particles) if k >= steps => erosion.particle_step(&brushes, particles),
+                    _ => erosion.steps(&brushes, strength / steps as f64, 1),
+                };
                 for (all, rect) in rects.iter_mut().zip(step.rects()) {
                     *all = match (*all, rect) {
                         (Some(a), Some(b)) => Some(a.union(b)),
@@ -241,6 +290,20 @@ impl Tilt {
                     };
                 }
                 work.erode(&step);
+            }
+            // The rivers of the particles also fill the hollows. The part of
+            // a hollow outside the area stays, so the fill has a cliff there.
+            if let Some(ground) = ground {
+                for (face, rect) in rects.iter().enumerate() {
+                    let Some(rect) = *rect else { continue };
+                    let (mut top, mut levels) = (Vec::new(), Vec::new());
+                    ground.read_rect(face, rect, &mut top);
+                    work.read_rect(face, rect, &mut levels);
+                    for (level, top) in levels.iter_mut().zip(top) {
+                        *level = (*level).min(top);
+                    }
+                    work.store_rect(face, rect, &levels);
+                }
             }
         }
         if stop() {
@@ -256,6 +319,26 @@ impl Tilt {
         Some(())
     }
 
+    /// The cells of the erosion.
+    fn window(&self, circles: &[(V3, f64)], face_size: usize) -> Window {
+        if self.area.particles.is_none() {
+            return circle_window_of(circles, face_size, CELLS);
+        }
+        let texel_km = std::f64::consts::FRAC_PI_2 * self.area.world_km / face_size as f64;
+        // A draft has cells of two times the size.
+        let (mut most, cell_km) = if self.area.draft {
+            (PARTICLE_CELLS / 2, 2.0 * PARTICLE_CELL_KM)
+        } else {
+            (PARTICLE_CELLS, PARTICLE_CELL_KM)
+        };
+        let mut window = circle_window_of(circles, face_size, most);
+        while (2 * window.cell) as f64 * texel_km <= cell_km && most > PARTICLE_LEAST_CELLS {
+            most /= 2;
+            window = circle_window_of(circles, face_size, most);
+        }
+        window
+    }
+
     /// The signed distance to the edge of the area, in radians. It is positive
     /// inside the area.
     fn inside(&self, p: V3) -> f64 {
@@ -267,11 +350,17 @@ impl Tilt {
         smoothstep(0.0, self.ramp, self.inside(p))
     }
 
+    /// Whether the ground gets hollows before the erosion.
+    fn rough(&self) -> bool {
+        self.area.particles.is_some() && self.area.erosion > 0.0
+    }
+
     /// The levels of a rectangle after the rise.
     fn raised(&self, map: &Heightmap, face: usize, rect: TexelRect) -> Vec<u16> {
         let (e, limits) = (map.elevation(), self.area.limits);
         let mut levels = Vec::new();
         map.read_rect(face, rect, &mut levels);
+        let rough = self.rough();
         let width = rect.x1 - rect.x0;
         par::rows(&mut levels, width, |y, row| {
             for (x, level) in row.iter_mut().enumerate() {
@@ -279,9 +368,15 @@ impl Tilt {
                 if old <= 0.0 {
                     continue;
                 }
-                let part = self.rise_at(map.texel_dir(face, rect.x0 + x, rect.y0 + y));
+                let p = map.texel_dir(face, rect.x0 + x, rect.y0 + y);
+                let part = self.rise_at(p);
                 if part > 0.0 {
-                    let up = self.area.height_m * part * smoothstep(0.0, COAST_M, old);
+                    let mut up = self.area.height_m;
+                    if rough {
+                        let noise = fractal(p, ROUGH_KM / self.area.world_km, self.area.seed);
+                        up += ROUGH_M * (noise - 1.0).min(0.0);
+                    }
+                    let up = up * part * smoothstep(0.0, COAST_M, old);
                     let new = limits.apply(f64::from(*level), f64::from(e.level(old + up)));
                     *level = new.clamp(0.0, 65535.0) as u16;
                 }
@@ -518,6 +613,7 @@ mod tests {
             direction: TILT_DIRECTION,
             height_m: TILT_HEIGHT_M,
             erosion: TILT_EROSION,
+            particles: None,
             world_km: 6371.0,
             seed: 4,
             limits: Limits::default(),
@@ -591,6 +687,64 @@ mod tests {
         assert_ne!(levels(&a), levels(&other));
     }
 
+    fn with_particles() -> TiltArea {
+        TiltArea {
+            particles: Some(ParticleSettings::default()),
+            ..area()
+        }
+    }
+
+    #[test]
+    fn the_particles_give_equal_and_other_ground() {
+        let [a, b, without] = [with_particles(), with_particles(), area()].map(|area| {
+            let mut map = plain();
+            lay(area, &mut map);
+            map
+        });
+        assert_eq!(levels(&a), levels(&b));
+        assert!(cells(a.rock().unwrap()) == cells(b.rock().unwrap()));
+        assert_ne!(levels(&a), levels(&without));
+    }
+
+    #[test]
+    fn the_width_of_the_rivers_changes_the_ground_of_the_particles() {
+        let [thin, wide] = [2.5, 250.0].map(|width_km| {
+            let mut map = plain();
+            let settings = ParticleSettings {
+                width_km,
+                ..ParticleSettings::default()
+            };
+            let particles = Some(settings);
+            lay(
+                TiltArea {
+                    particles,
+                    ..area()
+                },
+                &mut map,
+            );
+            levels(&map)
+        });
+        assert_ne!(thin, wide);
+    }
+
+    #[test]
+    fn the_particles_do_not_raise_the_ground() {
+        let mut map = plain();
+        let flat = TiltArea {
+            height_m: 0.0,
+            ..with_particles()
+        };
+        lay(flat, &mut map);
+        let before = levels(&plain());
+        assert_ne!(levels(&map), before);
+        assert!(
+            levels(&map)
+                .iter()
+                .zip(&before)
+                .all(|(new, old)| new <= old)
+        );
+    }
+
     #[test]
     fn a_tilt_with_no_rise_and_no_erosion_changes_only_the_rock() {
         let before = plain();
@@ -604,8 +758,14 @@ mod tests {
 
     #[test]
     fn the_erosion_wears_the_ground_and_the_rock_fits_it() {
+        for area in [area(), with_particles()] {
+            wears(area);
+        }
+    }
+
+    fn wears(area: TiltArea) {
         let mut map = plain();
-        lay(area(), &mut map);
+        lay(area, &mut map);
         assert_ne!(levels(&map), levels(&plain()));
         let rock = map.rock().unwrap();
         for k in -30..=30 {
@@ -619,7 +779,7 @@ mod tests {
 
     #[test]
     fn one_undo_puts_back_the_ground_and_the_rock() {
-        for area in [area(), rock_only()] {
+        for area in [area(), with_particles(), rock_only()] {
             let before = plain();
             let mut map = before.snapshot();
             lay(area, &mut map);
