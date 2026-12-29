@@ -393,3 +393,6 @@ impl Strata {
         Some((ends * (CORE_M * core + sheet).max(0.0), part))
     }
 }
+
+#[cfg(test)]
+mod tests;

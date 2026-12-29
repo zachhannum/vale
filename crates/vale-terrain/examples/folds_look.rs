@@ -24,7 +24,7 @@ use image::{Rgb, RgbImage};
 use vale_terrain::{
     CoarseHeights, Elevation, ErodeBrush, Erosion, FACES, FOLDS_ASYMMETRY, FOLDS_EROSION,
     FOLDS_FOLD_M, FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH, FoldsSpec, FoldsStroke, Heightmap,
-    Mode, RockReader, Taper, TaperCurve, Window, WindowHeights, face_dir, unwarp,
+    Mode, RockReader, RockRule, Taper, TaperCurve, Window, WindowHeights, face_dir, unwarp,
 };
 
 const N: usize = 8192;
@@ -391,7 +391,7 @@ fn lay(map: &mut Heightmap, first: [i64; 2], size: [usize; 2], meters: f64) {
     let up: Vec<u16> = (levels.iter())
         .map(|&level| e.level(e.meters(level) + meters))
         .collect();
-    map.begin_stroke_with(Mode::Range.rock_rule(), 7, 0.0);
+    map.begin_stroke_with(RockRule::New, 7, 0.0);
     map.store_rect(0, rect, &up);
     map.end_stroke();
 }

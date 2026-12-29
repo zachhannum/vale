@@ -33,9 +33,7 @@ impl Mode {
     /// How a stroke of the mode changes the rock.
     pub fn rock_rule(self) -> RockRule {
         match self {
-            Mode::Uplift
-            | Mode::Range
-            | Mode::Mountains
+            Mode::Mountains
             | Mode::Basin
             | Mode::Island
             | Mode::IslandChain
@@ -61,8 +59,9 @@ impl Mode {
             | Mode::Weather
             | Mode::Noise
             | Mode::Coastline
-            // A folds stroke and a tilt set their rock, so the rule has no
-            // effect.
+            // These strokes set their rock, so the rule has no effect.
+            | Mode::Uplift
+            | Mode::Range
             | Mode::Folds
             | Mode::Tilt => RockRule::Surface,
         }
