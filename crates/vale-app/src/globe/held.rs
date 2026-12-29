@@ -33,9 +33,9 @@ impl Globe {
             return;
         };
         let stroke = active.id;
-        // The bends of the rivers grow with the number of steps, so each step
-        // with particles stands for the same time. A slow worker gets the
-        // steps later.
+        // The bends of the rivers grow with the number of steps, so a step with
+        // particles stands for more time only if the worker is too slow for
+        // the strength.
         let particles = self.brush.erode_particles;
         let counts = particles && !self.rivers.sync();
         if counts {
@@ -80,14 +80,14 @@ impl Globe {
             return;
         }
         if counts {
-            if erode.owed < 1.0 && !active.ended {
+            if erode.owed < PARTICLE_STEP_MYR && !active.ended {
                 return;
             }
         } else {
-            erode.owed = if active.ended { 0.0 } else { 1.0 };
+            erode.owed = if active.ended { 0.0 } else { PARTICLE_STEP_MYR };
         }
         let mut brushes = std::mem::take(&mut erode.brushes);
-        if brushes.is_empty() && (!active.ended || (particles && erode.owed >= 1.0)) {
+        if brushes.is_empty() && (!active.ended || (particles && erode.owed >= PARTICLE_STEP_MYR)) {
             brushes.extend(erode.held);
         }
         if brushes.is_empty() {
@@ -108,7 +108,7 @@ impl Globe {
         erode.seconds = seconds;
         let (first, last) = (brushes[0], brushes[brushes.len() - 1]);
         let face_size = self.map.face_size();
-        let (begun, window, owed) = (erode.begun, erode.window, erode.owed);
+        let (begun, window) = (erode.begun, erode.window);
         let mut next = window;
         if !begun {
             next = if particles {
@@ -143,17 +143,15 @@ impl Globe {
         // One request has some of the steps, so the ground follows the pen.
         let side = next.map_or(1, |window| window.cells);
         let most = (PARTICLE_REQUEST_CELLS / (side * side)).max(1);
-        let runs = (owed as usize).clamp(1, most);
-        if let Some(erode) = self.stroke.as_mut().and_then(|a| a.erode.as_mut()) {
-            erode.owed = (owed - runs as f64).max(0.0);
-        }
+        let erode = self.stroke.as_mut().and_then(|a| a.erode.as_mut());
+        let (runs, time) = erode.map_or((1, PARTICLE_STEP_MYR), |erode| erode.take_steps(most));
         let rate = self.brush.strength_m * ERODE_RATE * seconds;
         self.eroder.set_rain(self.world_rain);
         self.eroder
             .set_branching(self.world_seed, self.brush.branching);
         self.eroder.set_deposition(self.brush.deposition);
         self.eroder.set_particles(particles.then(|| ParticleBrush {
-            settings: self.brush.particle_settings(PARTICLE_STEP_MYR),
+            settings: self.brush.particle_settings(time),
             world_km: self.world_km,
             runs,
         }));

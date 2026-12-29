@@ -478,9 +478,31 @@ fn the_steps_of_a_short_hold_stay_for_a_short_time_after_the_pen_goes_up() {
     // No step starts in this time, because the worker has one.
     erode.count(after(0.4), 1000.0, false);
     let owed = erode.owed;
-    assert!(owed >= 1.0, "{owed}");
+    assert!(owed >= PARTICLE_STEP_MYR, "{owed}");
     erode.count(after(0.5), 1000.0, true);
-    assert_eq!(erode.owed, owed.min(PARTICLE_OWED_END));
+    assert_eq!(erode.owed, owed.min(PARTICLE_OWED_END_MYR));
     erode.count(after(0.6 + PARTICLE_END_SECONDS), 1000.0, true);
     assert_eq!(erode.owed, 0.0);
+}
+
+#[test]
+fn a_step_stands_for_more_time_only_if_the_worker_is_too_slow_for_the_strength() {
+    let take = |owed: f64, most: usize| {
+        let mut erode = Eroding {
+            owed,
+            ..Eroding::default()
+        };
+        let (runs, time) = erode.take_steps(most);
+        assert!((erode.owed + runs as f64 * time - owed).abs() < 1e-9);
+        (runs, time)
+    };
+    // The worker keeps up.
+    assert_eq!(take(0.15, 4), (1, PARTICLE_STEP_MYR));
+    assert_eq!(take(0.35, 4), (3, PARTICLE_STEP_MYR));
+    // The steps that wait go into the steps of one request.
+    let (runs, time) = take(1.2, 4);
+    assert_eq!(runs, 4);
+    assert!((time - 0.3).abs() < 1e-9, "{time}");
+    // A step has a limit, and the rest waits.
+    assert_eq!(take(4.0, 4), (4, PARTICLE_STEP_MOST_MYR));
 }

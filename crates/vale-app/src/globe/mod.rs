@@ -188,13 +188,15 @@ const ERODE_SYNC_SECONDS: f64 = 1.0 / 30.0;
 /// million years for a strength of one meter.
 const PARTICLE_RATE: f64 = 0.002;
 
-/// The time of one step with particles, in million years.
+/// The time of one step with particles, in million years, and the most time of
+/// one step of a worker that is slower than the strength asks.
 const PARTICLE_STEP_MYR: f64 = 0.1;
+const PARTICLE_STEP_MOST_MYR: f64 = 0.5;
 
-/// The most steps with particles that wait for a slow worker, and the most of
-/// them that are left after the pen goes up.
-const PARTICLE_OWED: f64 = 40.0;
-const PARTICLE_OWED_END: f64 = 10.0;
+/// The most time of the steps with particles that wait for a slow worker, and
+/// the most of it that is left after the pen goes up, in million years.
+const PARTICLE_OWED_MYR: f64 = 4.0;
+const PARTICLE_OWED_END_MYR: f64 = 1.0;
 
 /// The time after the pen goes up in which steps with particles can start, in
 /// seconds. A slow worker drops the steps that are left.
@@ -399,8 +401,8 @@ struct Eroding {
     refined: bool,
     /// The time that the step at the worker stands for, in seconds.
     seconds: f64,
-    /// The steps with particles that the stroke still needs, and the time of
-    /// the last count.
+    /// The time of the steps with particles that the stroke still needs, in
+    /// million years, and the time of the last count.
     owed: f64,
     counted: Option<Instant>,
     /// The time of the first count after the pen went up.
@@ -413,7 +415,7 @@ struct Eroding {
 }
 
 impl Eroding {
-    /// Adds the steps with particles for the time since the last count. The
+    /// Adds the time of the steps with particles since the last count. The
     /// time that the worker needs for a step counts too, so a short stroke
     /// keeps its strength on a slow device.
     fn count(&mut self, now: Instant, strength_m: f64, ended: bool) {
@@ -422,7 +424,7 @@ impl Eroding {
             let lifted = *self.lifted.get_or_insert(now);
             let seconds = now.saturating_duration_since(lifted).as_secs_f64();
             self.owed = if seconds < PARTICLE_END_SECONDS {
-                self.owed.min(PARTICLE_OWED_END)
+                self.owed.min(PARTICLE_OWED_END_MYR)
             } else {
                 0.0
             };
@@ -430,7 +432,22 @@ impl Eroding {
         }
         let seconds = now.saturating_duration_since(last).as_secs_f64();
         let myr = seconds * PARTICLE_RATE * strength_m.max(1.0);
-        self.owed = (self.owed + myr / PARTICLE_STEP_MYR).min(PARTICLE_OWED);
+        self.owed = (self.owed + myr).min(PARTICLE_OWED_MYR);
+    }
+
+    /// Takes the steps with particles of one request, `most` at most. Returns
+    /// their number and the time of one step, in million years. If more steps
+    /// wait, each step stands for more time.
+    fn take_steps(&mut self, most: usize) -> (usize, f64) {
+        let waiting = (self.owed / PARTICLE_STEP_MYR) as usize;
+        let runs = waiting.clamp(1, most);
+        let time = if waiting > most {
+            (self.owed / runs as f64).min(PARTICLE_STEP_MOST_MYR)
+        } else {
+            PARTICLE_STEP_MYR
+        };
+        self.owed = (self.owed - runs as f64 * time).max(0.0);
+        (runs, time)
     }
 }
 
