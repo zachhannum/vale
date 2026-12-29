@@ -6465,3 +6465,64 @@ fn manual_times_of_a_step_with_particles() {
     }
     assert!(!gpu.failed());
 }
+
+/// The seconds in each span, by its name.
+#[derive(Clone, Default)]
+struct SpanTimes(Arc<std::sync::Mutex<std::collections::BTreeMap<&'static str, Vec<f64>>>>);
+
+impl<S> tracing_subscriber::Layer<S> for SpanTimes
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+{
+    fn on_enter(&self, id: &tracing::Id, ctx: tracing_subscriber::layer::Context<'_, S>) {
+        if let Some(span) = ctx.span(id) {
+            span.extensions_mut().replace(std::time::Instant::now());
+        }
+    }
+
+    fn on_exit(&self, id: &tracing::Id, ctx: tracing_subscriber::layer::Context<'_, S>) {
+        let Some(span) = ctx.span(id) else { return };
+        let start = span.extensions().get::<std::time::Instant>().copied();
+        if let Some(start) = start {
+            let mut times = self.0.lock().expect("no panic in a span");
+            let of = times.entry(span.name()).or_default();
+            of.push(start.elapsed().as_secs_f64());
+        }
+    }
+}
+
+/// The times of the parts of a step during a long stroke of a large brush.
+#[test]
+#[ignore = "gpu"]
+fn manual_times_of_a_long_stroke_with_particles() {
+    use tracing_subscriber::layer::SubscriberExt;
+    let gpu = gpu_particles();
+    let times = SpanTimes::default();
+    let subscriber = tracing_subscriber::registry().with(times.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        let mut water = particle_ground(632, 1);
+        // A stroke starts on smooth ground, and the valleys make it rough.
+        let smooth = |i: usize| {
+            let (x, y) = ((i % 632) as f32, (i / 632) as f32);
+            let hills = 300.0 * (0.031 * y + 0.01 * x).sin() * (0.023 * x).cos();
+            let small = 8.0 * (0.31 * x + 0.17 * y).sin() * (0.27 * y - 0.11 * x).cos();
+            1800.0 - 2.2 * x + hills + small
+        };
+        water.set_level((0..632 * 632).map(smooth).collect());
+        water.set_device(Some(gpu.clone()));
+        water.settle(5);
+        for part in 0..6 {
+            times.0.lock().expect("no panic in a span").clear();
+            for _ in 0..40 {
+                water.step();
+            }
+            let mut times = times.0.lock().expect("no panic in a span");
+            let line = times.iter_mut().map(|(name, times)| {
+                times.sort_by(f64::total_cmp);
+                format!("{name} {:.1} ms", times[times.len() / 2] * 1e3)
+            });
+            eprintln!("{}: {}", part * 40, line.collect::<Vec<_>>().join(", "));
+        }
+    });
+    assert!(!gpu.failed());
+}

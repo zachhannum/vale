@@ -4309,6 +4309,7 @@ dependencies = [
  "image",
  "pollster 0.4.0",
  "tracing",
+ "tracing-subscriber",
  "vale-gpu-time",
  "wgpu",
 ]
