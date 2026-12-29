@@ -21,6 +21,7 @@ mod reader;
 mod source;
 mod stroke;
 mod tile;
+mod tilt;
 
 use column::Column;
 pub(crate) use erode::ErodeRock;
@@ -30,6 +31,7 @@ use source::NEW_HARDNESS;
 pub(crate) use stroke::cell_ground;
 pub use stroke::{ROCK_LIFT_KM, RockRule};
 use tile::{RockTile, TileWriter};
+pub(crate) use tilt::{Bed, TiltPlace};
 
 /// The sizes that a rock cell can have, in texels.
 pub const ROCK_CELLS: [usize; 3] = [1, 2, 4];
@@ -327,6 +329,11 @@ pub(crate) fn texel_past(n: usize, face: usize, x: i64, y: i64) -> (usize, usize
     }
     let flat = |i: i64| flat(n, i as f64 + 0.5);
     texel_at(n, face_dir(face, flat(x), flat(y)))
+}
+
+/// The direction of the center of a texel.
+pub(crate) fn texel_dir(n: usize, face: usize, x: usize, y: usize) -> V3 {
+    face_dir(face, flat(n, x as f64 + 0.5), flat(n, y as f64 + 0.5))
 }
 
 /// The flat coordinate of a place in texels, which can be past the face edge.
