@@ -67,6 +67,8 @@ cargo run --release -p vale-app -- --project path/to/world.gpkg --export-heightm
 | `--size <WxH>` | Size in points. The default is 1280x800. |
 | `--pixel-ratio <F>` | Pixels per point of the output |
 | `--hide <LAYER>` | Hide the layer with this name |
+| `--river-style <lines\|flow>` | Show the rivers of the selected raster layer in this style |
+| `--river-width <F>` | With `--river-style`, the factor of the width of the rivers |
 | `--no-labels`, `--no-graticule` | Turn the labels or the graticule off |
 | `--smoke-frames <N>` | Open the window, draw N frames, and exit |
 
