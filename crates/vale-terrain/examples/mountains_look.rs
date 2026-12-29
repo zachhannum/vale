@@ -16,7 +16,8 @@
 //! is its place along the range, from 0 to 1. The section goes across the
 //! range there. With `real`, the command draws the heights of a 16-bit
 //! picture (meters plus 1000) with the same shade, and it does nothing else.
-//! The pictures go to `target/mountains-look`.
+//! A second picture has the heights in strong colors with no shade. The
+//! pictures go to `target/mountains-look`.
 
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::path::PathBuf;
@@ -110,6 +111,32 @@ fn gray(at: &dyn Fn(usize, usize) -> f64, x: usize, y: usize) -> [f64; 3] {
     }
 }
 
+/// The colors of the heights, from 0 m up in equal steps of `RAMP_M` meters.
+const RAMP: [[f64; 3]; 9] = [
+    [20.0, 10.0, 60.0],
+    [40.0, 70.0, 200.0],
+    [0.0, 165.0, 215.0],
+    [20.0, 190.0, 90.0],
+    [215.0, 225.0, 40.0],
+    [255.0, 150.0, 0.0],
+    [220.0, 30.0, 30.0],
+    [150.0, 0.0, 110.0],
+    [255.0, 255.0, 255.0],
+];
+const RAMP_M: f64 = 450.0;
+
+/// The color of a height, with no shade.
+fn height_color(m: f64) -> Rgb<u8> {
+    if m <= 0.0 {
+        return Rgb([0; 3]);
+    }
+    let t = (m / RAMP_M).min(RAMP.len() as f64 - 1.001);
+    let (k, t) = (t as usize, t.fract());
+    Rgb(std::array::from_fn(|c| {
+        (RAMP[k][c] + (RAMP[k + 1][c] - RAMP[k][c]) * t) as u8
+    }))
+}
+
 /// The middle line of the range at a part of its length, in texels of the
 /// picture, and the half-width of the range there.
 fn axis(shape: &str, seed: u64, t: f64) -> (f64, f64, f64) {
@@ -152,6 +179,10 @@ fn main() {
             Rgb(gray(&at, x as usize, y as usize).map(|c| c as u8))
         });
         picture.save(out.join(format!("{name}.png"))).unwrap();
+        let heights = RgbImage::from_fn(w, h, |x, y| height_color(at(x as usize, y as usize)));
+        heights
+            .save(out.join(format!("{name}-heights.png")))
+            .unwrap();
         return;
     }
     let seed = value("seed", 1.0) as u64;
@@ -284,6 +315,13 @@ fn main() {
         let (x, y) = at_pixel(x, y);
         meters_at(x, y) * zoom
     };
+    let heights = RgbImage::from_fn(WIDE as u32, HIGH as u32, |x, y| {
+        let (x, y) = at_pixel(x as usize, y as usize);
+        height_color(meters_at(x, y))
+    });
+    heights
+        .save(out.join(format!("{name}-{seed}-heights.png")))
+        .unwrap();
     let rock = map.rock().unwrap();
     let hardness = |kind: u8| rock.types().get(&kind).copied();
     let mut reader = RockReader::default();
