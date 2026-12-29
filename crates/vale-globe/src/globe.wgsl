@@ -359,6 +359,9 @@ fn river(d: vec3<f32>, pixel: f32) -> f32 {
 const WATER_CELLS: i32 = 512;
 const WATER_FROM: f32 = 4.0;
 const WATER_TO: f32 = 14.0;
+// The smallest factor of the width that the cells can show. A smaller one
+// makes the color weaker, as for a line that is thinner than a pixel.
+const WATER_THIN: f32 = 0.5;
 
 // The weights of the cubic B-spline for the 4 cells around a place.
 fn spline(t: f32) -> vec4<f32> {
@@ -405,7 +408,7 @@ fn water_part(slot: i32, d: vec3<f32>, lines: f32) -> f32 {
     let log = water_at(slot, at);
     // The logarithm of a bell is a parabola over the square of its width, so
     // two widths give all the others.
-    let width = u.flow_look.w;
+    let width = max(u.flow_look.w, WATER_THIN);
     let part = 1.0 - 1.0 / (width * width);
     var flow = log.x;
     if width < 1.0 {
@@ -413,7 +416,8 @@ fn water_part(slot: i32, d: vec3<f32>, lines: f32) -> f32 {
     } else {
         flow += (log.z - log.x) / (1.0 - 1.0 / 16.0) * part;
     }
-    let color = clamp((flow - u.flow_look.y) * u.flow_look.z, 0.0, 1.0);
+    let thin = min(u.flow_look.w / WATER_THIN, 1.0);
+    let color = clamp((flow - u.flow_look.y) * u.flow_look.z, 0.0, 1.0) * thin;
     return mix(lines, color, inside);
 }
 
@@ -606,8 +610,9 @@ fn ground(h: f32, width: f32, d: vec3<f32>, pixel: f32, frag: vec2<f32>) -> vec3
         // A river stops at the coast.
         let land = land_part(h, width);
         let lake = lake_part(h, width, d);
-        color = mix(color, RIVER_COLOR, u.rivers.w * land * river_part(d, pixel) * (1.0 - lake));
-        color = mix(color, RIVER_COLOR, u.rivers.w * lake);
+        // One blend for both, so no seam shows where a river meets a lake.
+        let wet = lake + land * river_part(d, pixel) * (1.0 - lake);
+        color = mix(color, RIVER_COLOR, u.rivers.w * wet);
     }
     if screen {
         let line = line_cover(p);
