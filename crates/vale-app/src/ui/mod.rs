@@ -83,6 +83,7 @@ pub mod select;
 pub mod settings_page;
 pub mod style_editor;
 pub mod table;
+pub mod taper;
 pub mod token_field;
 pub mod vertex;
 pub mod world_form;

@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use vale_terrain::{FarSide, InletKind, Mode, TrenchMargin, TrenchSide};
+use vale_terrain::{FarSide, InletKind, Mode, TaperCurve, TrenchMargin, TrenchSide};
 
 use crate::globe::Tool;
 use crate::globe::brush::{AreaPaint, BrushSettings, FLOW, SAVED_STRENGTH_M, SIZE_POINTS};
@@ -113,7 +113,7 @@ const POLYGON_MODES: [(PolygonMode, &str); 3] = [
 type Field<T> = (&'static str, fn(&mut BrushSettings) -> &mut T);
 
 /// The brush settings that one mode uses and all modes share.
-const FLOATS: [Field<f64>; 89] = [
+const FLOATS: [Field<f64>; 90] = [
     ("noise_raise_m", |b| &mut b.noise_raise_m),
     ("noise_lower_m", |b| &mut b.noise_lower_m),
     ("talus_deg", |b| &mut b.talus_deg),
@@ -150,6 +150,7 @@ const FLOATS: [Field<f64>; 89] = [
     ("folds_length", |b| &mut b.folds_length),
     ("folds_skew", |b| &mut b.folds_skew),
     ("folds_asymmetry", |b| &mut b.folds_asymmetry),
+    ("folds_taper_length", |b| &mut b.folds_taper_length),
     ("folds_erosion", |b| &mut b.folds_erosion),
     ("mountains_height_m", |b| &mut b.mountains_height_m),
     ("mountains_plateau", |b| &mut b.mountains_plateau),
@@ -205,7 +206,13 @@ const FLOATS: [Field<f64>; 89] = [
     ("paint_opacity", |b| &mut b.opacity),
 ];
 
-const BOOLS: [Field<bool>; 14] = [
+const CURVES: [Field<TaperCurve>; 2] = [
+    ("folds_taper_width", |b| &mut b.folds_taper_width),
+    ("folds_taper_height", |b| &mut b.folds_taper_height),
+];
+
+const BOOLS: [Field<bool>; 15] = [
+    ("folds_taper", |b| &mut b.folds_taper),
     ("erode_particles", |b| &mut b.erode_particles),
     ("tilt_particles", |b| &mut b.tilt_particles),
     ("noise_ridged", |b| &mut b.noise_ridged),
@@ -502,6 +509,11 @@ impl Tools {
         for (key, field) in BOOLS {
             lines.push(format!("{key} {}", field(&mut brush)));
         }
+        for (key, field) in CURVES {
+            let points = field(&mut brush).points().iter();
+            let points: Vec<String> = points.map(|[x, y]| format!("{x},{y}")).collect();
+            lines.push(format!("{key} {}", points.join(" ")));
+        }
         let flatten_level = brush
             .flatten_level
             .map_or("none".to_string(), |l| l.to_string());
@@ -590,6 +602,11 @@ impl Tools {
         for (key, field) in BOOLS {
             if let Some(v) = boolean(key) {
                 *field(brush) = v;
+            }
+        }
+        for (key, field) in CURVES {
+            if let Some(curve) = value(key).and_then(parse_curve) {
+                *field(brush) = curve;
             }
         }
         let side = value("trench_side").and_then(|n| TRENCH_SIDES.iter().find(|s| s.1 == n));
@@ -709,6 +726,17 @@ impl Tools {
 /// The name in the file of `key`.
 fn name<K: PartialEq>(list: &[(K, &'static str)], key: K) -> Option<&'static str> {
     list.iter().find(|(k, _)| *k == key).map(|e| e.1)
+}
+
+/// The curve with the points of a line, each as `x,y`.
+fn parse_curve(text: &str) -> Option<TaperCurve> {
+    let point = |text: &str| {
+        let (x, y) = text.split_once(',')?;
+        let number = |text: &str| text.parse::<f64>().ok().filter(|v| v.is_finite());
+        Some([number(x)?, number(y)?])
+    };
+    let points: Option<Vec<[f64; 2]>> = text.split(' ').map(point).collect();
+    points.map(|points| TaperCurve::new(&points))
 }
 
 /// The values of a line of a brush mode: the name of the mode, the size,
@@ -971,6 +999,10 @@ mod tests {
         globe.brush.folds_length = 0.4;
         globe.brush.folds_skew = -0.5;
         globe.brush.folds_asymmetry = -0.3;
+        globe.brush.folds_taper = true;
+        globe.brush.folds_taper_length = 2.5;
+        globe.brush.folds_taper_width = TaperCurve::new(&[[0.0, 0.3], [0.4, 0.7]]);
+        globe.brush.folds_taper_height = TaperCurve::new(&[[0.0, 0.1]]);
         globe.brush.island_height_m = 3200.0;
         globe.brush.island_follow = 0.8;
         globe.brush.compress_target_m = 1500.0;
@@ -1063,6 +1095,13 @@ mod tests {
         assert_eq!(next.brush.folds_length, 0.4);
         assert_eq!(next.brush.folds_skew, -0.5);
         assert_eq!(next.brush.folds_asymmetry, -0.3);
+        assert!(next.brush.folds_taper);
+        assert_eq!(next.brush.folds_taper_length, 2.5);
+        assert_eq!(next.brush.folds_taper_width, globe.brush.folds_taper_width);
+        assert_eq!(
+            next.brush.folds_taper_height,
+            globe.brush.folds_taper_height
+        );
         assert_eq!(next.brush.island_height_m, 3200.0);
         assert_eq!(next.brush.island_follow, 0.8);
         assert_eq!(next.brush.compress_target_m, 1500.0);

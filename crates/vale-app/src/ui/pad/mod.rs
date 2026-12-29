@@ -4,7 +4,7 @@
 use eframe::egui::{self, Order, Rect, Vec2, pos2, vec2};
 use vale_sphere::LonLat;
 use vale_store::{CollectionId, GeometryKind, ImageId, Layer, LayerId, LayerKind, MapId, RasterId};
-use vale_terrain::{Mode, TRENCH_DIP_DEG};
+use vale_terrain::{FOLDS_TAPER_LENGTH, Mode, TRENCH_DIP_DEG};
 
 pub use super::LayerRef;
 use super::about;
@@ -14,6 +14,7 @@ use super::export_form;
 use super::raster_form::{self, RasterForm};
 use super::select;
 use super::settings_page;
+use super::taper;
 use super::world_form::{self, WorldForm};
 use super::{Action, AppState, Note, SaveMark, Workspace, globe, is_height, panels};
 use crate::globe::brush::{
@@ -489,8 +490,9 @@ impl From<FrameTab> for Panel {
     }
 }
 
-/// A page of the panel of a layer. A raster layer has the pages of its
-/// style, and a vector layer has the pages of its fields.
+/// A page of a panel. A raster layer has the pages of its style, a vector
+/// layer has the pages of its fields, and the Brush panel has the page of
+/// the taper.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Ramps,
@@ -539,6 +541,8 @@ pub enum Page {
     Collections,
     /// The maps and the map styles that the globe style can copy from.
     CopyStyle,
+    /// The taper of the Folds mode, in the Brush panel.
+    Taper,
 }
 
 /// The state of the iPad layout.
@@ -566,6 +570,8 @@ pub struct PadState {
     /// The page of the panel of the layer of `layer` that the Layers panel
     /// shows.
     pub page: Option<Page>,
+    /// The Brush panel shows the page of the taper.
+    pub taper: bool,
     /// The page and the search of the Toolbox panel.
     pub toolbox: toolbox::ToolboxState,
     /// The texts of the open page of a field.
@@ -2604,7 +2610,12 @@ pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
         }
         state.pad.page = None;
     }
-    let page = state.pad.page.filter(|_| panel == Panel::Layers);
+    state.pad.taper &= has_taper(state);
+    let page = match panel {
+        Panel::Layers => state.pad.page,
+        Panel::Brush => state.pad.taper.then_some(Page::Taper),
+        _ => None,
+    };
     if panel == Panel::Layers && page != Some(Page::Ramps) {
         state.pad.style.ramp_list = list::ListState::default();
     }
@@ -2620,6 +2631,9 @@ pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
     }
     let name = name.as_deref().unwrap_or_default();
     let (key, title, back): (&'static str, &str, Option<&str>) = match (panel, layer) {
+        (Panel::Brush, _) if page == Some(Page::Taper) => {
+            ("pad-taper", TAPER_PAGE, Some(panel_name(state, panel)))
+        }
         (Panel::Brush, _) => (panel.key(), panel_name(state, panel), None),
         (Panel::Layers, Some(_)) if page == Some(Page::Collections) => {
             ("pad-collections", collection::COLLECTIONS, Some(name))
@@ -2768,10 +2782,11 @@ pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
         Panel::Attributes => Some((select::FOCUS_NEW, Icon::TextCursor, state.tools.focus_new)),
         // The button shows while the pins of the mode are not its default
         // pins.
-        Panel::Brush => {
+        Panel::Brush if page.is_none() => {
             (brush_settings(state) && state.globe.brushing() && state.tools.pins.is_changed(mode))
                 .then_some((RESET_PINS, Icon::ResetPins, false))
         }
+        Panel::Brush => None,
         _ => list.then_some((ADD_LAYER, Icon::Plus, state.pad.add)),
     };
     let summary = match panel {
@@ -2877,7 +2892,9 @@ pub(super) fn panel_title(
         }
         None => {}
     }
-    if back && page == Some(Page::Ramps) {
+    if back && page == Some(Page::Taper) {
+        state.pad.taper = false;
+    } else if back && page == Some(Page::Ramps) {
         let vector = matches!(layer, Some(LayerRef::Vector(_)));
         state.pad.page = Some(if vector { Page::Classify } else { Page::Stops });
     } else if back && matches!(page, Some(Page::RampLabels(_))) {
@@ -3000,6 +3017,10 @@ pub(super) fn panel_body(
         return;
     }
     match (panel, layer) {
+        (Panel::Brush, _) if page == Some(Page::Taper) => {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            taper_rows(ui, controls, &mut state.globe.brush);
+        }
         (Panel::Brush, _) => brush_body(ui, state, controls),
         (Panel::Snap, _) => snap_body(ui, state, controls),
         (Panel::Layers, Some(LayerRef::Raster(id))) => match page {
@@ -3638,6 +3659,13 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             Slider::Erosion,
         ] {
             row(ui, controls, state, slider);
+        }
+        let value = match state.globe.brush.folds_taper {
+            true => "On",
+            false => "Off",
+        };
+        if widgets::open_row(ui, controls, TAPER_PAGE, value).clicked() {
+            state.pad.taper = true;
         }
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
@@ -4407,6 +4435,32 @@ pub(super) fn brush_slider(
     }
 }
 
+/// The brush has the Taper page: it is in the Folds mode.
+fn has_taper(state: &AppState) -> bool {
+    brush_settings(state) && state.globe.brushing() && state.globe.brush.mode == Mode::Folds
+}
+
+/// The Taper page: the switch, the length, and the graph.
+fn taper_rows(ui: &mut egui::Ui, controls: &mut Controls, brush: &mut BrushSettings) {
+    widgets::switch_row(ui, controls, TAPER, TAPER_PAGE, &mut brush.folds_taper);
+    if !brush.folds_taper {
+        return;
+    }
+    let number = Number::new(TAPER_LENGTH, brush.folds_taper_length, FOLDS_TAPER_LENGTH)
+        .label("Taper length")
+        .step(0.1)
+        .text(|length| format!("{length:.1}×"))
+        .default(BrushSettings::default().folds_taper_length);
+    apply(number.slider(ui, controls), &mut brush.folds_taper_length);
+    let active = Some(taper::active(ui.ctx()));
+    let chosen = widgets::segmented(ui, controls, &taper::CURVES, active, true);
+    if let Some(index) = chosen {
+        taper::set_active(ui.ctx(), index);
+    }
+    let curves = [&mut brush.folds_taper_width, &mut brush.folds_taper_height];
+    taper::editor(ui, Some(controls), &taper::PAD, curves);
+}
+
 /// Sets `value` to a new value of a control.
 fn apply(new: Option<f64>, value: &mut f64) {
     if let Some(new) = new {
@@ -4557,6 +4611,11 @@ pub const HOTSPOT_REEFS: &str = "Brush reefs";
 pub const HOTSPOT_AGE_PROGRESSION: &str = "Brush age progression";
 /// The name of the age stepper of a hotspot track with no age progression.
 pub const HOTSPOT_CHAIN_AGE_NAME: &str = "Brush chain age";
+/// The names of the taper switch and of the taper length of the folds mode.
+pub const TAPER: &str = "Brush taper";
+/// The row that opens the page of the taper, and the title of the page.
+pub const TAPER_PAGE: &str = "Taper";
+pub const TAPER_LENGTH: &str = "Brush taper length";
 /// The name of the fold height slider of the folds mode.
 pub const FOLD_HEIGHT: &str = "Brush fold height";
 /// The name of the land slider of the island chain mode.
