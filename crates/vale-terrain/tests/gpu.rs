@@ -6,14 +6,14 @@ use vale_terrain::math::{V3, add, angle, arc_motion, cross, dot, lonlat_to_dir, 
 use vale_terrain::{
     AbyssalHills, AbyssalStroke, BandEdges, CHANNEL_WIDTHS_KM, ChannelMap, ChannelShape,
     ChannelWindow, CoarseHeights, Elevation, ErodeBrush, ErodeStep, Erosion, FACES, FIELD_WGSL,
-    FLOODPLAINS_KM, FlowMap, GROUP_STAMPS, GpuHeightmap, GpuPyramid, GpuTiles, Heightmap, Hotspot,
-    HotspotLine, HotspotPlan, Inlet, InletKind, LINE_SEGMENTS, LINE_SPACING, Limits, LinePlan,
-    Margin, MarginStroke, Mode, OuterFlow, PenPlace, Plateau, PlateauStroke, Pyramid, RIDGE_SLOTS,
-    RangeLine, RangeMode, RangePlan, RangeSpec, Readback, Ridge, RidgeLine, RidgePlan,
-    SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp, ScarpStroke, SeamountStroke, Seamounts, Stamp, StampPlan,
-    StrokeLine, TILE_SIZE, TILES_WGSL, TexelRect, Trench, TrenchLine, TrenchMargin, TrenchPlan,
-    TrenchSide, WINDOW_CELLS, Window, WindowHeights, channel_map, pyramid_layout, tiles_layout,
-    window_channels,
+    FLOODPLAINS_KM, FlowMap, GROUP_STAMPS, GpuHeightmap, GpuParticles, GpuPyramid, GpuTiles,
+    Heightmap, Hotspot, HotspotLine, HotspotPlan, Inlet, InletKind, LINE_SEGMENTS, LINE_SPACING,
+    Limits, LinePlan, Margin, MarginStroke, Mode, Momentum, OuterFlow, ParticleSettings, Particles,
+    PenPlace, Plateau, PlateauStroke, Pyramid, RIDGE_SLOTS, RangeLine, RangeMode, RangePlan,
+    RangeSpec, Readback, Ridge, RidgeLine, RidgePlan, RunWater, SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp,
+    ScarpStroke, SeamountStroke, Seamounts, Stamp, StampPlan, StrokeLine, TILE_SIZE, TILES_WGSL,
+    TexelRect, Trench, TrenchLine, TrenchMargin, TrenchPlan, TrenchSide, WINDOW_CELLS, Window,
+    WindowHeights, channel_map, pyramid_layout, tiles_layout, window_channels,
 };
 
 /// The largest difference between a GPU level and a CPU level after raise,
@@ -6352,4 +6352,98 @@ fn gpu_sea_floor_modes_match_cpu_in_another_range() {
     let places = [(-25.0, 10.0), (-5.0, -2.0), (10.0, 4.0)];
     let run = ridge_run(&start, hotspot_spec(), &places, false, true);
     assert_hotspot("hotspot in another range", &run, &[0]);
+}
+
+/// Land with a range, a pit, and a sea, with rivers that come in.
+fn particle_ground(side: usize, seed: u32) -> Particles {
+    let level = (0..side * side)
+        .map(|i| {
+            let (x, y) = ((i % side) as f32, (i / side) as f32);
+            let part = x / side as f32;
+            let bump = ((i as u32 ^ seed).wrapping_mul(0x9e37_79b1) >> 24) as f32 * 0.4;
+            let hills = 150.0 * (0.11 * y + seed as f32).sin() * (0.07 * x).cos();
+            let middle = side as f32 / 2.0;
+            let pit = (0.1 * side as f32 - (x - middle).hypot(y - middle)).max(0.0);
+            1800.0 - 2100.0 * part + hills + bump - 30.0 * pit
+        })
+        .collect();
+    let mut water = Particles::new(level, side, 1.2, seed);
+    let edge = |y: usize, area: f32| ((y * side) as u32, area);
+    water.set_inflow(vec![
+        edge(side / 4, 10.0),
+        edge(side / 2, 2e5),
+        edge(side - 9, 4e6),
+    ]);
+    water.set_noise((0..side * side).map(|i| (i % 37) as f32).collect());
+    water
+}
+
+fn gpu_particles() -> Arc<GpuParticles> {
+    static PARTICLES: OnceLock<Arc<GpuParticles>> = OnceLock::new();
+    let new = || {
+        let gpu = gpu();
+        Arc::new(GpuParticles::new(&gpu.device, &gpu.queue).expect("the shader compiles"))
+    };
+    PARTICLES.get_or_init(new).clone()
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_particles_on_the_gpu_give_the_bits_of_the_cpu() {
+    let gpu = gpu_particles();
+    for (side, seed) in [(48, 1), (128, 2), (128, 3), (256, 4)] {
+        for momentum in [Momentum::Shared, Momentum::Local, Momentum::None] {
+            let run = |device: Option<Arc<dyn RunWater>>| {
+                let mut water = particle_ground(side, seed);
+                water.set_settings(ParticleSettings {
+                    momentum,
+                    ..ParticleSettings::default()
+                });
+                water.set_device(device);
+                water.settle(3);
+                let area = water.area().to_vec();
+                for _ in 0..5 {
+                    water.step();
+                }
+                (area, water.area().to_vec(), water.level().to_vec())
+            };
+            let (cpu, on_gpu) = (run(None), run(Some(gpu.clone())));
+            assert!(!gpu.failed());
+            let different = |a: &[f32], b: &[f32]| a.iter().zip(b).filter(|(a, b)| a != b).count();
+            let counts = [
+                different(&cpu.0, &on_gpu.0),
+                different(&cpu.1, &on_gpu.1),
+                different(&cpu.2, &on_gpu.2),
+            ];
+            assert_eq!(counts, [0; 3], "{side} {seed} {momentum:?}");
+        }
+    }
+}
+
+/// The times of a step, for the PR.
+#[test]
+#[ignore = "gpu"]
+fn manual_times_of_a_step_with_particles() {
+    let gpu = gpu_particles();
+    for side in [128, 256, 512, 768] {
+        for device in [None, Some(gpu.clone())] {
+            let name = if device.is_some() { "GPU" } else { "CPU" };
+            let mut water = particle_ground(side, 1);
+            water.set_device(device.map(|device| device as Arc<dyn RunWater>));
+            water.settle(5);
+            let mut times: Vec<f64> = (0..30)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    water.step();
+                    start.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            eprintln!(
+                "{name} {side}: median {:.1} ms, best {:.1} ms",
+                times[15], times[0]
+            );
+        }
+    }
+    assert!(!gpu.failed());
 }

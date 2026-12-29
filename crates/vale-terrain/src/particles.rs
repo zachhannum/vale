@@ -12,8 +12,10 @@
 //! it is also equal for all sizes of the cells. A river gets wider with the
 //! square root of its discharge (Leopold and Maddock 1953).
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 
+use crate::exact::{exp2, flush, log2};
 use crate::flow::mix;
 use crate::par;
 use crate::queue::FloodQueue;
@@ -109,8 +111,10 @@ impl Default for ParticleSettings {
 /// The smallest width of a river, in cells.
 const LEAST_CELLS: f32 = 0.8;
 
-/// How much wider each blur of the water is than the one before it.
+/// How much wider each blur of the water is than the one before it, and the
+/// most of these blurs.
 const WIDER: f32 = 2.0;
+pub(crate) const WIDTHS: usize = 14;
 
 /// The cells along one side of the square that one particle rains on.
 const BLOCK: usize = 5;
@@ -151,7 +155,7 @@ const FLAT_COST: f64 = 1e-4;
 const AHEAD: usize = 4;
 
 /// The cells of a receiver that is outside of the grid.
-const EDGE: u32 = u32::MAX;
+pub(crate) const EDGE: u32 = u32::MAX;
 
 /// The fixed point of the sums. The sums of whole numbers do not follow the
 /// order of the threads.
@@ -181,6 +185,39 @@ struct Place {
 #[derive(Default)]
 #[repr(align(32))]
 struct Sums([AtomicI64; 4]);
+
+/// The maps of the water after a run.
+pub struct WaterMaps {
+    area: Vec<f32>,
+    along: [Vec<f32>; 2],
+    id: u64,
+}
+
+#[cfg(feature = "gpu")]
+impl WaterMaps {
+    pub(crate) fn new(area: Vec<f32>, along: [Vec<f32>; 2]) -> WaterMaps {
+        use std::sync::atomic::AtomicU64;
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Relaxed);
+        WaterMaps { area, along, id }
+    }
+
+    /// The number of this result. No two results have one number.
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+}
+
+/// A device that runs the water in place of the CPU. Its maps have the same
+/// bits as those of the CPU.
+pub trait RunWater: Send + Sync {
+    /// The maps after one run for each blend, or `None` if the CPU must do
+    /// the runs.
+    fn run(&self, water: &Particles, blends: &[f32]) -> Option<WaterMaps>;
+
+    /// Frees the memory of the runs.
+    fn release(&self);
+}
 
 /// A square of ground with its rivers.
 pub struct Particles {
@@ -216,13 +253,13 @@ pub struct Particles {
     /// The place of each cell in `order`.
     rank: Vec<u32>,
     sums: Vec<Sums>,
+    device: Option<Arc<dyn RunWater>>,
+    /// The number of the result of the device that the maps have.
+    maps_id: Option<u64>,
 }
 
-/// Blurs `data` with a bell of the standard deviation `sigma`, in cells.
-fn blur(data: &[f32], side: usize, sigma: f32) -> Vec<f32> {
-    if sigma <= 0.0 {
-        return data.to_vec();
-    }
+/// The weights of a bell of the standard deviation `sigma`, in cells.
+pub(crate) fn bell(sigma: f32) -> Vec<f32> {
     let square = sigma * sigma;
     let bell: Vec<f32> = if square < 0.5 {
         // The samples of a bell this narrow spread less than the bell. These
@@ -234,9 +271,17 @@ fn blur(data: &[f32], side: usize, sigma: f32) -> Vec<f32> {
             .map(|d| (-(d * d) as f32 / (2.0 * square)).exp())
             .collect()
     };
-    let reach = bell.len() as i64 / 2;
     let sum: f32 = bell.iter().sum();
-    let bell: Vec<f32> = bell.iter().map(|b| b / sum).collect();
+    bell.iter().map(|b| b / sum).collect()
+}
+
+/// Blurs `data` with a bell of the standard deviation `sigma`, in cells.
+fn blur(data: &[f32], side: usize, sigma: f32) -> Vec<f32> {
+    if sigma <= 0.0 {
+        return data.to_vec();
+    }
+    let bell = bell(sigma);
+    let reach = bell.len() as i64 / 2;
     let last = side as i64 - 1;
     let r = reach as usize;
     let mut across = vec![0.0; data.len()];
@@ -261,6 +306,7 @@ fn blur(data: &[f32], side: usize, sigma: f32) -> Vec<f32> {
                 *out += v * b;
             }
         }
+        out.iter_mut().for_each(|out| *out = flush(*out));
     });
     out
 }
@@ -273,7 +319,11 @@ fn draw(key: &mut u32) -> f32 {
 
 fn unit(v: [f32; 2]) -> Option<[f32; 2]> {
     let length = (v[0] * v[0] + v[1] * v[1]).sqrt();
-    (length > 1e-9).then(|| [v[0] / length, v[1] / length])
+    if length <= 1e-9 {
+        return None;
+    }
+    let scale = 1.0 / length;
+    Some([flush(v[0] * scale), flush(v[1] * scale)])
 }
 
 impl Particles {
@@ -300,6 +350,8 @@ impl Particles {
             order: Vec::new(),
             rank: Vec::new(),
             sums: std::iter::repeat_with(Sums::default).take(count).collect(),
+            device: None,
+            maps_id: None,
             level,
         }
     }
@@ -324,6 +376,7 @@ impl Particles {
         new.along = [map(&self.along[0], 0.0), map(&self.along[1], 0.0)];
         new.settings = self.settings;
         new.steps = self.steps;
+        new.device = self.device.clone();
         new
     }
 
@@ -357,12 +410,18 @@ impl Particles {
     /// Sets levels that turn the water and do not change the ground, in meters.
     pub fn set_noise(&mut self, noise: Vec<f32>) {
         self.noise = noise;
+        self.maps_id = None;
     }
 
     /// Sets how fast the rock of each cell erodes. 1 is plain rock, and an
     /// empty `rock` is plain rock everywhere.
     pub(crate) fn set_rock(&mut self, rock: Vec<f32>) {
         self.rock = rock;
+    }
+
+    /// Sets the device that runs the water. `None`: the CPU.
+    pub fn set_device(&mut self, device: Option<Arc<dyn RunWater>>) {
+        self.device = device;
     }
 
     /// The levels of the ground, in meters above the sea.
@@ -387,7 +446,7 @@ impl Particles {
     }
 
     /// The smallest width of a river, in kilometers.
-    fn least_km(&self) -> f32 {
+    pub(crate) fn least_km(&self) -> f32 {
         LEAST_CELLS * self.cell_km
     }
 
@@ -400,7 +459,7 @@ impl Particles {
 
     /// The deviation of the bell that smooths the ground under the water, in
     /// cells.
-    fn smooth(&self) -> f32 {
+    pub(crate) fn smooth(&self) -> f32 {
         self.sigma(self.settings.width_km.max(self.least_km()))
     }
 
@@ -416,19 +475,19 @@ impl Particles {
     fn widths(&self, flow: &[f32]) -> Vec<f32> {
         let count = flow.len();
         let mut width = self.least_km();
-        let mut sigma = self.sigma(width);
-        let mut flow = blur(flow, self.side, sigma);
+        let mut flow = blur(flow, self.side, self.flow_sigma(0));
         // How much wider the river of each cell is than the bell.
         let more = |flow: &[f32], width: f32| {
             par::cells(count, |i| self.width(flow[i] * self.across(width)) - width)
         };
         let mut old = more(&flow, width);
         let mut out = vec![width; count];
-        while old.iter().any(|&old| old > 0.0) {
+        for k in 1..=WIDTHS {
+            if !old.iter().any(|&old| old > 0.0) {
+                break;
+            }
             let wider = width * WIDER;
-            let next = self.sigma(wider);
-            // Two bells in turn are one wider bell.
-            flow = blur(&flow, self.side, (next * next - sigma * sigma).sqrt());
+            flow = blur(&flow, self.side, self.flow_sigma(k));
             let mut now = more(&flow, wider);
             for i in 0..count {
                 if old[i] <= 0.0 {
@@ -440,9 +499,20 @@ impl Particles {
                     out[i] = width + (wider - width) * old[i] / (old[i] - now[i]);
                 }
             }
-            (old, width, sigma) = (now, wider, next);
+            (old, width) = (now, wider);
         }
         out
+    }
+
+    /// The deviation of the blur `k` of the flow. Two bells in turn are one
+    /// wider bell.
+    pub(crate) fn flow_sigma(&self, k: usize) -> f32 {
+        let sigma = |k: usize| self.sigma(self.least_km() * WIDER.powi(k as i32));
+        if k == 0 {
+            return sigma(0);
+        }
+        let (old, next) = (sigma(k - 1), sigma(k));
+        (next * next - old * old).sqrt()
     }
 
     /// The cells across a river, as a width in kilometers. The water of a
@@ -451,25 +521,28 @@ impl Particles {
         width.max(self.cell_km)
     }
 
+    /// The deviation of the blur `k` of `lay`. The blurs from the widest one
+    /// down to 0 add up to the bells of the widths.
+    pub(crate) fn lay_sigma(&self, k: usize) -> f32 {
+        let least = self.least_km();
+        let square = |k: usize| self.sigma(least * WIDER.powi(k as i32)).powi(2);
+        let below = if k > 0 { square(k - 1) } else { 0.0 };
+        (square(k) - below).sqrt()
+    }
+
     /// Spreads what each cell has over the width of its river. The sum stays.
     fn lay(&self, data: &[f32], widths: &[f32]) -> Vec<f32> {
         let n = self.side;
         let least = self.least_km();
         // Each cell shares what it has between the two nearest bells.
-        let place = par::cells(n * n, |i| (widths[i] / least).ln() / WIDER.ln());
+        let place = par::cells(n * n, |i| log2(widths[i] / least));
         let last = place.iter().fold(0.0f32, |a, &b| a.max(b)).ceil() as usize;
         let mut out = vec![0.0f32; n * n];
         for k in (0..=last).rev() {
             let all = par::cells(n * n, |i| {
                 out[i] + data[i] * (1.0 - (place[i] - k as f32).abs()).max(0.0)
             });
-            let square = |k: usize| self.sigma(least * WIDER.powi(k as i32)).powi(2);
-            let rest = if k > 0 {
-                square(k) - square(k - 1)
-            } else {
-                square(0)
-            };
-            out = blur(&all, n, rest.sqrt());
+            out = blur(&all, n, self.lay_sigma(k));
         }
         out
     }
@@ -486,6 +559,7 @@ impl Particles {
 
     /// Fills the pits and finds the way out of each cell. `surface` then
     /// belongs to the ground after the last step.
+    #[tracing::instrument(name = "particles.flood", skip_all, fields(side = self.side))]
     pub fn flood(&mut self) {
         let n = self.side;
         let (level, count) = (&self.level, self.level.len());
@@ -555,17 +629,16 @@ impl Particles {
     pub fn settle(&mut self, steps: usize) {
         let known = self.has_water();
         self.flood();
-        for k in 0..steps {
-            // Without a run before, the maps are the mean of these runs.
-            let blend = if known { 0.5 } else { 1.0 / (k + 1) as f32 };
-            self.run(false, blend);
-        }
+        // Without a run before, the maps are the mean of these runs.
+        let blend = |k: usize| if known { 0.5 } else { 1.0 / (k + 1) as f32 };
+        self.run(&(0..steps).map(blend).collect::<Vec<_>>());
     }
 
     /// One step of the erosion.
     pub fn step(&mut self) {
         self.flood();
-        self.run(true, BLEND);
+        self.run(&[BLEND]);
+        self.erode();
     }
 
     /// How much steeper a valley of `GRADED_KM2` is than a valley of the
@@ -620,18 +693,24 @@ impl Particles {
     }
 
     /// The rain on the block of one particle, in square kilometers.
-    fn rain(&self) -> f32 {
+    pub(crate) fn rain(&self) -> f32 {
         (BLOCK * BLOCK) as f32 * self.cell_km * self.cell_km
+    }
+
+    /// The logarithm of the kept part of a direction, times the distance in
+    /// which the water turns.
+    pub(crate) fn keep_scale(&self) -> f32 {
+        -STRIDE * self.cell_km * std::f32::consts::LOG2_E
     }
 
     /// The part of its direction that a particle keeps in one move, in a
     /// river that drains `river` square kilometers.
     fn keep(&self, river: f32) -> f32 {
-        let turn = self.settings.turn_km * (river / REFERENCE_KM2).powf(0.4);
-        match self.settings.momentum {
-            Momentum::None => 0.0,
-            _ => (-STRIDE * self.cell_km / turn.max(1e-3)).exp(),
+        if self.settings.momentum == Momentum::None {
+            return 0.0;
         }
+        let turn = self.settings.turn_km * exp2(0.4 * log2(river / REFERENCE_KM2));
+        exp2(self.keep_scale() / turn.max(1e-3))
     }
 
     /// What the particles read at each cell. `steer` is the surface that
@@ -657,52 +736,95 @@ impl Particles {
         })
     }
 
-    /// Runs the water after a flood of the ground.
-    fn run(&mut self, erode: bool, blend: f32) {
-        let (level, fill) = (&self.level, &self.fill);
-        let surface = par::cells(level.len(), |i| {
-            level[i].max(fill[i]) + self.noise.get(i).copied().unwrap_or(0.0)
-        });
-        let places = self.places(&blur(&surface, self.side, self.smooth()));
-
+    /// The place of each particle of a later run at its start, in cells, and
+    /// the area that its water drains, in square kilometers.
+    /// `after` is the number of runs before that run.
+    pub(crate) fn starts(&self, after: usize) -> Vec<[f32; 3]> {
         let n = self.side;
         let blocks = n.div_ceil(BLOCK);
-        let key = mix(self.seed ^ mix(self.steps as u32));
+        let key = mix(self.seed ^ mix((self.steps + after) as u32));
         let rain = self.rain();
+        let mut starts = par::cells(blocks * blocks, |k| {
+            let mut key = mix(key ^ k as u32);
+            let (x, y) = (draw(&mut key), draw(&mut key));
+            let block = BLOCK as f32;
+            let x = ((k % blocks) as f32 + x) * block;
+            let y = ((k / blocks) as f32 + y) * block;
+            [x, y, rain]
+        });
         // A river that comes in has one particle for each block that it
         // drains, up to a limit.
-        let mut starts = Vec::new();
         for &(cell, area) in &self.inflow {
             // The water of the sea floor is no river.
             if self.level[cell as usize] <= 0.0 {
                 continue;
             }
             let count = (area / rain).ceil().clamp(1.0, 64.0);
-            starts.extend((0..count as u32).map(|k| (cell, k, area / count)));
+            let (x, y) = (cell as usize % n, cell as usize / n);
+            starts.extend((0..count as u32).map(|part| {
+                let mut key = mix(key ^ mix(cell) ^ part.wrapping_mul(0x85eb_ca6b));
+                let (a, b) = (draw(&mut key), draw(&mut key));
+                [x as f32 + a, y as f32 + b, area / count]
+            }));
         }
+        starts
+    }
+
+    /// Runs the water after a flood of the ground, one time for each blend.
+    fn run(&mut self, blends: &[f32]) {
+        if blends.is_empty() {
+            return;
+        }
+        let span = tracing::info_span!(
+            "particles.water",
+            side = self.side,
+            runs = blends.len(),
+            gpu = tracing::field::Empty,
+        );
+        let _span = span.enter();
+        let device = self.device.clone();
+        if let Some(maps) = device.and_then(|device| device.run(self, blends)) {
+            (self.area, self.along) = (maps.area, maps.along);
+            self.maps_id = Some(maps.id);
+            self.steps += blends.len();
+            span.record("gpu", true);
+            return;
+        }
+        span.record("gpu", false);
+        for &blend in blends {
+            self.run_on_cpu(blend);
+        }
+    }
+
+    fn run_on_cpu(&mut self, blend: f32) {
+        self.maps_id = None;
+        let (level, fill) = (&self.level, &self.fill);
+        let surface = par::cells(level.len(), |i| {
+            level[i].max(fill[i]) + self.noise.get(i).copied().unwrap_or(0.0)
+        });
+        let places = self.places(&blur(&surface, self.side, self.smooth()));
+
+        let starts = self.starts(0);
         const TASK: usize = 1024;
-        let total = blocks * blocks + starts.len();
         let this = &*self;
-        par::tasks(total.div_ceil(TASK), |task| {
-            for k in task * TASK..((task + 1) * TASK).min(total) {
-                let (at, area) = if k < blocks * blocks {
-                    let mut key = mix(key ^ k as u32);
-                    let (x, y) = (draw(&mut key), draw(&mut key));
-                    let block = BLOCK as f32;
-                    let x = ((k % blocks) as f32 + x) * block;
-                    let y = ((k / blocks) as f32 + y) * block;
-                    ([x, y], rain)
-                } else {
-                    let (cell, part, area) = starts[k - blocks * blocks];
-                    let mut key = mix(key ^ mix(cell) ^ part.wrapping_mul(0x85eb_ca6b));
-                    let (x, y) = (cell as usize % n, cell as usize / n);
-                    ([x as f32 + draw(&mut key), y as f32 + draw(&mut key)], area)
-                };
-                this.trace(&places, at, area);
+        par::tasks(starts.len().div_ceil(TASK), |task| {
+            for &[x, y, area] in starts.iter().skip(task * TASK).take(TASK) {
+                this.trace(&places, [x, y], area);
             }
         });
-        self.finish(erode, blend);
+        self.finish(blend);
         self.steps += 1;
+    }
+
+    /// The last place between two cells along one side, from the middle of
+    /// the first cell.
+    pub(crate) fn far_edge(&self) -> f32 {
+        (self.side - 1) as f32 - 0.001
+    }
+
+    /// The way of a particle on the sea before it stops, in kilometers.
+    pub(crate) fn sea_km(&self) -> f32 {
+        8.0 * self.settings.width_km
     }
 
     /// The gradient of the steering surface at a place, in meters for each
@@ -710,8 +832,8 @@ impl Particles {
     fn gradient(&self, places: &[Place], x: f32, y: f32) -> [f32; 2] {
         let n = self.side;
         let (u, v) = (
-            (x - 0.5).clamp(0.0, (n - 1) as f32 - 0.001),
-            (y - 0.5).clamp(0.0, (n - 1) as f32 - 0.001),
+            (x - 0.5).clamp(0.0, self.far_edge()),
+            (y - 0.5).clamp(0.0, self.far_edge()),
         );
         let (a, b) = (u as usize, v as usize);
         let (fu, fv) = (u - a as f32, v - b as f32);
@@ -722,14 +844,26 @@ impl Particles {
         })
     }
 
+    /// The factor from a side slope, in meters for each cell, to the part of
+    /// `confine`. 0: the slopes do not hold the river.
+    pub(crate) fn confine_scale(&self) -> f32 {
+        if self.settings.confine > 0.0 {
+            1.0 / (self.cell_km * self.settings.confine)
+        } else {
+            0.0
+        }
+    }
+
     /// Follows one particle that carries the water of `area` square
     /// kilometers.
     fn trace(&self, places: &[Place], at: [f32; 2], area: f32) {
         let (n, set) = (self.side, &self.settings);
+        let confine = self.confine_scale();
         let (rain, own_rain) = (self.rain(), area * STRIDE);
         let sums_own = set.water == Water::Own;
         let [mut x, mut y] = at;
         let mut d = [0.0f32; 2];
+        let water = area / self.cell_km;
         let mut own = area;
         let (mut low, mut lost) = (f32::MAX, 0);
         let mut lead = false;
@@ -800,9 +934,9 @@ impl Particles {
                     self.keep(river)
                 };
                 // The walls of a valley hold the river.
-                let hold = if set.confine > 0.0 {
-                    let side = (slope[0] * d[1] - slope[1] * d[0]).abs() / self.cell_km;
-                    1.0 / (1.0 + side / set.confine)
+                let hold = if confine > 0.0 {
+                    let side = (slope[0] * d[1] - slope[1] * d[0]).abs();
+                    1.0 / (1.0 + side * confine)
                 } else {
                     1.0
                 };
@@ -828,7 +962,7 @@ impl Particles {
             let add = |sum: usize, value: f32| {
                 sums[sum].fetch_add((value * WATER_SCALE) as i64, Relaxed);
             };
-            let water = area / self.cell_km * step;
+            let water = water * step;
             add(0, water);
             add(1, water * d[0]);
             add(2, water * d[1]);
@@ -838,7 +972,7 @@ impl Particles {
             }
             if in_sea {
                 sea += way_km;
-                if sea > 8.0 * set.width_km {
+                if sea > self.sea_km() {
                     return;
                 }
             }
@@ -847,8 +981,8 @@ impl Particles {
         }
     }
 
-    /// Puts the sums of a step into the maps and the ground.
-    fn finish(&mut self, erode: bool, blend: f32) {
+    /// Puts the sums of a run into the maps.
+    fn finish(&mut self, blend: f32) {
         let set = self.settings;
         let n = self.side;
         let map = |k: usize| {
@@ -868,19 +1002,16 @@ impl Particles {
         }
         par::rows(&mut self.area, n, |y, row| {
             for (x, area) in row.iter_mut().enumerate() {
-                *area += blend * (now[y * n + x] - *area);
+                *area = flush(*area + blend * (now[y * n + x] - *area));
             }
         });
         for (along, sum) in self.along.iter_mut().zip([&east, &south]) {
             par::rows(along, n, |y, row| {
                 for (x, along) in row.iter_mut().enumerate() {
                     let i = y * n + x;
-                    *along += blend * (sum[i] / water[i].max(1e-6) - *along);
+                    *along = flush(*along + blend * (sum[i] / water[i].max(1e-6) - *along));
                 }
             });
-        }
-        if erode {
-            self.erode();
         }
     }
 
@@ -924,6 +1055,7 @@ impl Particles {
 
     /// Cuts the beds with the stream power law, and then puts down the
     /// sediment that the water cannot carry.
+    #[tracing::instrument(name = "particles.cut", skip_all, fields(side = self.side))]
     fn erode(&mut self) {
         let (n, set) = (self.side, self.settings);
         let cell = self.cell_km;
@@ -1052,6 +1184,47 @@ impl Particles {
     }
 }
 
+/// What a device needs of the water.
+#[cfg(feature = "gpu")]
+impl Particles {
+    pub(crate) fn side(&self) -> usize {
+        self.side
+    }
+
+    pub(crate) fn cell_km(&self) -> f32 {
+        self.cell_km
+    }
+
+    pub(crate) fn settings(&self) -> &ParticleSettings {
+        &self.settings
+    }
+
+    pub(crate) fn noise(&self) -> &[f32] {
+        &self.noise
+    }
+
+    pub(crate) fn along(&self) -> &[Vec<f32>; 2] {
+        &self.along
+    }
+
+    pub(crate) fn to(&self) -> &[u32] {
+        &self.to
+    }
+
+    pub(crate) fn rank(&self) -> &[u32] {
+        &self.rank
+    }
+
+    pub(crate) fn maps_id(&self) -> Option<u64> {
+        self.maps_id
+    }
+
+    /// The width of the bell after one of the width `width`.
+    pub(crate) fn wider(&self, width: f32) -> f32 {
+        width * WIDER
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1148,6 +1321,30 @@ mod tests {
             assert!(sum(0) > 0);
             assert_eq!(sum(3) > 0, water == Water::Own);
         }
+    }
+
+    /// A device that fails after its first call.
+    #[test]
+    fn the_cpu_runs_the_water_that_a_device_does_not_run() {
+        use std::sync::atomic::AtomicU64;
+        struct Failing(AtomicU64);
+        impl RunWater for Failing {
+            fn run(&self, _: &Particles, _: &[f32]) -> Option<WaterMaps> {
+                self.0.fetch_add(1, Relaxed);
+                None
+            }
+            fn release(&self) {}
+        }
+        let device = Arc::new(Failing(AtomicU64::new(0)));
+        let run = |device: Option<Arc<dyn RunWater>>| {
+            let mut sim = rough(48);
+            sim.set_device(device);
+            sim.settle(3);
+            sim.step();
+            (sim.level().to_vec(), sim.area().to_vec())
+        };
+        assert!(run(Some(device.clone())) == run(None));
+        assert_eq!(device.0.load(Relaxed), 2);
     }
 
     #[test]

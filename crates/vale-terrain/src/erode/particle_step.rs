@@ -1,11 +1,13 @@
 //! The steps of the erode brush with particles.
 
+use std::sync::Arc;
+
 use super::{Cells, ErodeBrush, ErodeStep, Erosion, Weights, add_changes};
 use crate::basin::fractal;
 use crate::cube::face_dir;
 use crate::flow::mix;
 use crate::par;
-use crate::particles::{ParticleSettings, Particles};
+use crate::particles::{ParticleSettings, Particles, RunWater};
 
 /// The size of the features of the noise that turns the water, in kilometers.
 const NOISE_KM: f64 = 60.0;
@@ -46,6 +48,21 @@ impl Water {
 }
 
 impl Erosion {
+    /// Sets the device that runs the water of the steps with particles.
+    /// `None`: the CPU. The ground is equal with both.
+    pub fn set_water_device(&mut self, device: Option<Arc<dyn RunWater>>) {
+        self.water_device = device;
+    }
+
+    /// Frees the water of the steps with particles, after the last step of a
+    /// stroke.
+    pub fn end_water(&mut self) {
+        self.water = None;
+        if let Some(device) = self.water_device.take() {
+            device.release();
+        }
+    }
+
     /// One step with particles, on the cells of a window. The other settings
     /// of the erosion have no effect, except the branching, which gives the
     /// noise that turns the water, the limits, and the rock.
@@ -84,6 +101,7 @@ impl Erosion {
         });
         particles.set_level(level);
         particles.set_settings(brush.settings);
+        particles.set_device(self.water_device.clone());
         particles.set_weight(cells);
         if !water.settled {
             let area = |&(cell, solid): &(usize, f64)| (cell as u32, (solid * km2) as f32);

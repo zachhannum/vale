@@ -7,13 +7,14 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-gpu = ["dep:wgpu", "dep:bytemuck", "dep:vale-gpu-time"]
+gpu = ["dep:wgpu", "dep:bytemuck", "dep:pollster", "dep:vale-gpu-time"]
 
 [dependencies]
 flate2.workspace = true
 tracing = "0.1.44"
 wgpu = { workspace = true, optional = true }
 bytemuck = { workspace = true, optional = true }
+pollster = { workspace = true, optional = true }
 vale-gpu-time = { workspace = true, optional = true }
 
 [dev-dependencies]
