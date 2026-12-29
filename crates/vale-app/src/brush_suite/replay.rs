@@ -106,6 +106,7 @@ pub fn replay(before: &Heightmap, rivers: Rivers, ops: Vec<Op>, fill: bool) -> R
             Op::Readback { .. } => break,
             Op::BeginStroke
             | Op::LayerChannels(_)
+            | Op::Water(..)
             | Op::UploadLevel { .. }
             | Op::ReleaseTile { .. } => {}
         }

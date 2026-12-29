@@ -26,6 +26,7 @@ pub mod erode;
 pub mod export;
 mod features;
 pub mod fit;
+mod flow;
 pub mod folds;
 mod frames;
 mod held;
@@ -85,6 +86,7 @@ pub use draw::{AreaPreview, MaskedPass, Paint, PictureLayer, RasterMask, StackIt
 use erode::Eroder;
 use export::ExportResult;
 use flat::FlatView;
+use flow::FlowView;
 use folds::Folder;
 use gpu::{Event, LayerKey, LineOp, Link, MapKey, MapKind, Op, SeaOp, Uploads};
 use import::{ImportResult, Job};
@@ -1874,6 +1876,8 @@ pub struct Globe {
     chosen: Option<Window>,
     /// The newest window of small rivers that went to the GPU.
     window: Option<Arc<ChannelWindow>>,
+    /// The flow style of the rivers.
+    flow: FlowView,
     /// The import that runs.
     import: Option<Job>,
     /// The raster layer of the import.
@@ -1949,6 +1953,7 @@ impl Globe {
             channels: None,
             chosen: None,
             window: None,
+            flow: FlowView::default(),
             map,
             raster: None,
             height: true,

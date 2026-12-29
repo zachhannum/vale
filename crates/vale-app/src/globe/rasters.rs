@@ -13,6 +13,7 @@ use vale_store::{ImageId, LayerId, RasterDisplay, RasterId, Smoothing};
 use vale_terrain::{Bands, Elevation, FACES, Heightmap, reduced_cap, reduced_face_size};
 
 use super::draw::{PictureLayer, RasterMask, StackItem};
+use super::flow::FlowView;
 use super::layer::{DisplayCopy, Layer, LayerRivers, copy_pyramid, reduce_map};
 use super::rivers::Rivers;
 use super::stops::{Lod, edge_stops, sea_of};
@@ -914,6 +915,7 @@ impl Globe {
         self.channels_sent = false;
         self.chosen = None;
         self.window = None;
+        self.flow = FlowView::default();
         self.stats.face_size = self.map.face_size() as u32;
         self.inputs.clear();
         self.backlog.clear();
@@ -944,6 +946,7 @@ impl Globe {
         self.channels = None;
         self.channels_sent = false;
         self.window = None;
+        self.flow = FlowView::default();
         self.rivers = Rivers::new(&self.map, self.rivers.sync());
         self.follow_range();
         if self.format.is_some() {

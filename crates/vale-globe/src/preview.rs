@@ -33,6 +33,27 @@ impl Default for RockLook {
     }
 }
 
+/// How the globe shows the rivers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RiverStyle {
+    /// Lines of one color.
+    #[default]
+    Lines,
+    /// A color that follows the discharge.
+    Flow,
+}
+
+impl RiverStyle {
+    pub const ALL: [RiverStyle; 2] = [RiverStyle::Lines, RiverStyle::Flow];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            RiverStyle::Lines => "Lines",
+            RiverStyle::Flow => "Flow",
+        }
+    }
+}
+
 /// How the globe shows the heightmap.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Preview {
@@ -46,7 +67,9 @@ pub struct Preview {
     /// Draws the rivers over the colors of a globe with no list of layers.
     /// A raster layer of the list has its own switch.
     pub rivers: bool,
-    /// The factor of the width of a river line on screen.
+    /// The style of the rivers of the layer that the brush paints.
+    pub river_style: RiverStyle,
+    /// The factor of the width of the rivers.
     pub river_width: f32,
     /// The opacity of the rivers and the lakes, from 0 to 1.
     pub river_opacity: f32,
@@ -67,6 +90,7 @@ impl Default for Preview {
             rock: false,
             rock_look: RockLook::default(),
             rivers: true,
+            river_style: RiverStyle::default(),
             river_width: 1.0,
             river_opacity: 0.9,
             lake_km2: LAKE_KM2,

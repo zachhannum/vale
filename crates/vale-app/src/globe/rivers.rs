@@ -1,12 +1,13 @@
 //! The rivers of the globe. A worker thread computes the channel map and the
-//! window of small rivers, so the brush does not wait for them.
+//! window of small rivers, so the brush does not wait for them. For the flow
+//! style, it also runs the water of the particles in that window.
 
 use std::f64::consts::FRAC_PI_2;
 use std::sync::{Arc, mpsc};
 
 use vale_terrain::{
-    ChannelMap, ChannelWindow, CoarseHeights, FlowMap, Heightmap, LAKE_MIN_AREA, TexelRect,
-    WINDOW_CELLS, WINDOW_MARGIN, Window, WindowHeights, window_channels,
+    ChannelMap, ChannelWindow, CoarseHeights, FlowMap, Heightmap, LAKE_MIN_AREA, RunWater,
+    TexelRect, WINDOW_CELLS, WaterWindow, Window, WindowHeights, window_channels, window_water,
 };
 
 use super::math::V3;
@@ -18,6 +19,10 @@ const WINDOW_ROOM: f64 = 1.5;
 /// The first texel of a window is a multiple of this number of cells, so a
 /// small move of the view gives the same window.
 const WINDOW_SNAP: usize = WINDOW_CELLS / 4;
+
+/// The least number of cells between the view and the sides of its window. The
+/// flow style shows the lines nearer to the sides.
+const WINDOW_EDGE: f64 = 14.0;
 
 /// The window of small rivers for a view, or `None` for a view that the
 /// channel map of the whole world serves. `middle` is the place at the middle
@@ -48,8 +53,8 @@ pub fn choose_window(
     // Half of the span, in cells.
     let half = span / 2.0 * n / (cell as f64 * FRAC_PI_2);
     let keeps = |window: &Window| {
-        let margin = WINDOW_MARGIN / 2.0;
-        let inside = |p: f64| p - half >= margin && p + half <= window.cells as f64 - margin;
+        let last = window.cells as f64 - WINDOW_EDGE;
+        let inside = |p: f64| p - half >= WINDOW_EDGE && p + half <= last;
         let same = window.cell == cell && window.face_size == face_size;
         same && window
             .place(middle)
@@ -80,12 +85,17 @@ pub fn cell_angle(window: &Window) -> f64 {
 /// the smallest lake in steradians.
 enum Job {
     Global(u64, Arc<CoarseHeights>, f64, f64),
-    Window(u64, WindowHeights, f64),
+    Window(u64, Arc<WindowHeights>, f64),
+    Water(u64, Arc<WindowHeights>, Device),
 }
+
+/// The device that runs the water. `None`: the CPU.
+pub type Device = Option<Arc<dyn RunWater>>;
 
 enum Done {
     Global(u64, ChannelMap),
     Window(u64, ChannelWindow),
+    Water(u64, Option<WaterWindow>),
 }
 
 /// The numbers of the newest request and of the newest result of one kind.
@@ -120,9 +130,13 @@ pub struct Rivers {
     results: mpsc::Receiver<Done>,
     global: Count,
     window: Count,
+    water: Count,
     /// The results that arrived and that no poll took.
     channels: Option<ChannelMap>,
     channel_window: Option<ChannelWindow>,
+    /// The outer `None`: no result arrived. The inner `None`: there is no
+    /// land.
+    new_water: Option<Option<WaterWindow>>,
     /// The radius of the world, in kilometers.
     world_km: f64,
     /// The solid angle of the smallest lake, in steradians.
@@ -130,17 +144,19 @@ pub struct Rivers {
 }
 
 /// Computes the newest job of each kind until the sender is gone. A window
-/// job runs after the global jobs, with the flow of the newest one.
+/// job runs after the global jobs, with the flow of the newest one, and the
+/// water is last.
 fn work(jobs: mpsc::Receiver<Job>, done: mpsc::Sender<Done>) {
     let mut flow = None;
-    let (mut global, mut window) = (None, None);
+    let (mut global, mut window, mut water) = (None, None, None);
     loop {
-        if global.is_none() && window.is_none() {
+        if global.is_none() && window.is_none() && water.is_none() {
             match jobs.recv() {
                 Ok(Job::Global(number, heights, km, lake)) => {
                     global = Some((number, heights, km, lake));
                 }
                 Ok(Job::Window(number, heights, km)) => window = Some((number, heights, km)),
+                Ok(Job::Water(number, heights, device)) => water = Some((number, heights, device)),
                 Err(_) => return,
             }
         }
@@ -150,6 +166,7 @@ fn work(jobs: mpsc::Receiver<Job>, done: mpsc::Sender<Done>) {
                     global = Some((number, heights, km, lake));
                 }
                 Job::Window(number, heights, km) => window = Some((number, heights, km)),
+                Job::Water(number, heights, device) => water = Some((number, heights, device)),
             }
         }
         let result = if let Some((number, heights, km, lake)) = global.take() {
@@ -159,6 +176,9 @@ fn work(jobs: mpsc::Receiver<Job>, done: mpsc::Sender<Done>) {
             // A window job comes after a global job, so the flow is there.
             let Some(flow) = &flow else { continue };
             Done::Window(number, window_channels(&heights, flow, km))
+        } else if let Some((number, heights, device)) = water.take() {
+            let Some(flow) = &flow else { continue };
+            Done::Water(number, window_water(&heights, flow, device))
         } else {
             continue;
         };
@@ -181,8 +201,10 @@ impl Rivers {
             results,
             global: Count::default(),
             window: Count::default(),
+            water: Count::default(),
             channels: None,
             channel_window: None,
+            new_water: None,
             world_km: 6371.0,
             lake_area: LAKE_MIN_AREA,
         }
@@ -259,20 +281,54 @@ impl Rivers {
     }
 
     /// Asks for the small rivers of a window of the heightmap as it is now.
-    /// The result of a window request before this one does not arrive.
-    pub fn request_window(&mut self, map: &Heightmap, window: Window) {
+    /// With `water`, it also asks for the water on that device. The result of a
+    /// window request before this one does not arrive.
+    pub fn request_window(&mut self, map: &Heightmap, window: Window, water: Option<Device>) {
         if !self.has_flow {
             self.request();
         }
         self.window.sent += 1;
-        let (number, heights) = (self.window.sent, WindowHeights::new(map, window));
+        let number = self.window.sent;
+        let heights = Arc::new(WindowHeights::new(map, window));
         match &self.flow {
             Some(flow) if self.sync => {
                 let channels = window_channels(&heights, flow, self.world_km);
                 let _ = self.done.send(Done::Window(number, channels));
             }
-            _ => self.send(Job::Window(number, heights, self.world_km)),
+            _ => self.send(Job::Window(number, heights.clone(), self.world_km)),
         }
+        if let Some(device) = water {
+            self.send_water(heights, device);
+        }
+    }
+
+    /// Asks for the water in a window of the heightmap as it is now. The
+    /// result of a request before this one does not arrive.
+    pub fn request_water(&mut self, map: &Heightmap, window: Window, device: Device) {
+        if !self.has_flow {
+            self.request();
+        }
+        self.send_water(Arc::new(WindowHeights::new(map, window)), device);
+    }
+
+    fn send_water(&mut self, heights: Arc<WindowHeights>, device: Device) {
+        self.water.sent += 1;
+        let number = self.water.sent;
+        match &self.flow {
+            Some(flow) if self.sync => {
+                let water = window_water(&heights, flow, device);
+                let _ = self.done.send(Done::Water(number, water));
+            }
+            _ => self.send(Job::Water(number, heights, device)),
+        }
+    }
+
+    /// Stops the wait for the water. The result of a request before this call
+    /// does not arrive.
+    pub fn drop_water(&mut self) {
+        self.water.sent += 1;
+        self.water.received = self.water.sent;
+        self.new_water = None;
     }
 
     /// Stops the wait for a window. The result of a window request before
@@ -281,6 +337,7 @@ impl Rivers {
         self.window.sent += 1;
         self.window.received = self.window.sent;
         self.channel_window = None;
+        self.drop_water();
     }
 
     fn read(&mut self) {
@@ -294,7 +351,11 @@ impl Rivers {
                     self.window.received = number;
                     self.channel_window = Some(window);
                 }
-                Done::Window(..) => {}
+                Done::Water(number, water) if number == self.water.sent => {
+                    self.water.received = number;
+                    self.new_water = Some(water);
+                }
+                Done::Window(..) | Done::Water(..) => {}
             }
         }
     }
@@ -313,9 +374,16 @@ impl Rivers {
         self.channel_window.take().map(Arc::new)
     }
 
+    /// The water of the newest request, if it arrived after the last poll. The
+    /// inner `None`: there is no land.
+    pub fn poll_water(&mut self) -> Option<Option<Arc<WaterWindow>>> {
+        self.read();
+        self.new_water.take().map(|water| water.map(Arc::new))
+    }
+
     /// True until the results of the newest requests arrive.
     pub fn pending(&self) -> bool {
-        self.global.pending() || self.window.pending()
+        self.global.pending() || self.window.pending() || self.water.pending()
     }
 }
 
@@ -432,7 +500,7 @@ mod tests {
         let mut rivers = Rivers::new(&map, true);
         let window = Window::centered(lonlat_to_dir(0.0, 0.0), 1024, 1, WINDOW_CELLS);
         // The window request asks for the flow of the world first.
-        rivers.request_window(&map, window);
+        rivers.request_window(&map, window, None);
         assert!(rivers.poll().unwrap().has_rivers());
         let channels = rivers.poll_window().unwrap();
         assert!(!rivers.pending());
@@ -445,8 +513,8 @@ mod tests {
         let map = hill(1024);
         let mut rivers = Rivers::new(&map, false);
         let at = |lon: f64| Window::centered(lonlat_to_dir(lon, 0.0), 1024, 1, WINDOW_CELLS);
-        rivers.request_window(&map, at(-10.0));
-        rivers.request_window(&map, at(10.0));
+        rivers.request_window(&map, at(-10.0), None);
+        rivers.request_window(&map, at(10.0), None);
         assert!(rivers.pending());
         let (channels, window) = wait(&mut rivers);
         assert!(channels.unwrap().has_rivers());
@@ -461,7 +529,7 @@ mod tests {
         let map = hill(1024);
         let mut rivers = Rivers::new(&map, false);
         let window = Window::centered(lonlat_to_dir(0.0, 0.0), 1024, 1, WINDOW_CELLS);
-        rivers.request_window(&map, window);
+        rivers.request_window(&map, window, None);
         rivers.drop_window();
         let (channels, window) = wait(&mut rivers);
         assert!(channels.is_some());
@@ -582,7 +650,7 @@ mod tests {
         let window = choose_window(middle, 0.05, map.face_size(), None).unwrap();
         let start = std::time::Instant::now();
         for _ in 0..times {
-            rivers.request_window(&map, window);
+            rivers.request_window(&map, window, None);
         }
         println!("request_window: {:?}", start.elapsed() / times);
         println!("request: {global:?}");

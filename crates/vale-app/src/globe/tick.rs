@@ -81,6 +81,7 @@ impl Globe {
             || compiling
             || edges
             || self.rivers.pending()
+            || self.flow.fading()
             || self.export.is_some()
     }
 

@@ -18,7 +18,7 @@ use super::widgets::{self, Controls, panel_row};
 use super::{Page, Panel};
 use super::{list, motion};
 use crate::areas::{FrameBins, FrameKey};
-use crate::globe::preview::{LAKE_KM2, LAKE_KM2_RANGE};
+use crate::globe::preview::{LAKE_KM2, LAKE_KM2_RANGE, RiverStyle};
 use crate::ui::{Action, AppState, RampApply, RampSource, elevation, gradient};
 use crate::world;
 
@@ -122,6 +122,8 @@ pub const HILLSHADE_COLOR: &str = "Shade color";
 pub const RIVERS: &str = "Rivers";
 /// The switch of the lines of the stops of a raster layer.
 pub const BAND_LINES: &str = "Band lines";
+/// The choice between the lines and the flow.
+pub const RIVER_STYLE: &str = "River style";
 pub const RIVER_WIDTH: &str = "River width";
 pub const RIVER_OPACITY: &str = "River opacity";
 pub const SMALLEST_LAKE: &str = "Smallest lake";
@@ -293,8 +295,8 @@ pub fn style(
     });
 }
 
-/// The page of the rivers of a height layer: the switch, and the width, the
-/// opacity, and the smallest lake of the preview.
+/// The page of the rivers of a height layer: the switch, and the style, the
+/// width, the opacity, and the smallest lake of the preview.
 pub fn rivers_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls, id: RasterId) {
     let Some(mut rivers) = state.doc.project.raster(id).map(|r| r.rivers) else {
         return;
@@ -304,6 +306,13 @@ pub fn rivers_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Contr
             state.set_raster_rivers(id, rivers);
         }
         let preview = &mut state.globe.preview;
+        let names = RiverStyle::ALL.map(RiverStyle::name);
+        let active = RiverStyle::ALL
+            .iter()
+            .position(|s| *s == preview.river_style);
+        if let Some(index) = widgets::choice_row(ui, controls, RIVER_STYLE, &names, active) {
+            preview.river_style = RiverStyle::ALL[index];
+        }
         let range = elevation::RIVER_WIDTH;
         let range = f64::from(*range.start())..=f64::from(*range.end());
         let width = Number::new(RIVER_WIDTH, f64::from(preview.river_width), range)

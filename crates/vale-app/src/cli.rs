@@ -12,6 +12,7 @@ use crate::globe::Globe;
 use crate::globe::WorldView;
 use crate::globe::export::{Exported, RasterExport, RasterFormat, ValueRange, write_heightmap};
 use crate::globe::flat::{self, FlatView};
+use crate::globe::preview::RiverStyle;
 use crate::globe::view::{GlobeView, ZOOM_MAX, ZOOM_MIN};
 use crate::measure::Measure;
 use crate::pipeline::Pipeline;
@@ -291,6 +292,13 @@ pub struct Args {
     /// Turn the graticule off.
     #[arg(long)]
     pub no_graticule: bool,
+    /// Show the rivers of the selected raster layer in this style: `lines` or
+    /// `flow`.
+    #[arg(long, value_name = "STYLE")]
+    pub river_style: Option<RiverStyleArg>,
+    /// The factor of the width of the rivers.
+    #[arg(long, value_name = "F", requires = "river_style")]
+    pub river_width: Option<f32>,
     /// Headless: write a PNG and exit.
     #[arg(long, value_name = "PNG")]
     pub screenshot: Option<PathBuf>,
@@ -813,6 +821,7 @@ pub fn apply_globe(args: &Args, globe: &mut Globe, face_size: usize) -> anyhow::
 /// imports at its first frame.
 pub fn apply_import(args: &Args, state: &mut AppState, wait: bool) -> anyhow::Result<()> {
     apply_heightmap(args, state, wait)?;
+    apply_river_style(args, state);
     apply_ramp(args, state, wait)?;
     if args.stops_page
         && let Some(id) = state.selected_raster()
@@ -955,6 +964,31 @@ fn apply_heightmap(args: &Args, state: &mut AppState, wait: bool) -> anyhow::Res
         None => bail!("the import of {} did not end", path.display()),
     }
     Ok(())
+}
+
+/// The style of `--river-style`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum RiverStyleArg {
+    Lines,
+    Flow,
+}
+
+/// Shows the rivers of `--river-style` on the selected raster layer.
+fn apply_river_style(args: &Args, state: &mut AppState) {
+    let Some(style) = args.river_style else {
+        return;
+    };
+    let preview = &mut state.globe.preview;
+    preview.river_style = match style {
+        RiverStyleArg::Lines => RiverStyle::Lines,
+        RiverStyleArg::Flow => RiverStyle::Flow,
+    };
+    if let Some(width) = args.river_width {
+        preview.river_width = width;
+    }
+    if let Some(id) = state.selected_raster() {
+        state.set_raster_rivers(id, true);
+    }
 }
 
 /// The region of `--layer-export-region`.

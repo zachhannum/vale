@@ -97,6 +97,14 @@ struct Uniforms {
     // The stored values of the stops with an edge, from 0 to 1, in order. The
     // size is `STOP_VECTORS`.
     edge_stops: array<vec4<f32>, 9>,
+    // For each slot of the water of the rivers: the first texel of its
+    // window, the texels along one side of a cell, and its face plus 1, or 0
+    // for a slot that shows the lines.
+    flow: array<vec4<f32>, 2>,
+    // The part of slot 1 in the picture, from 0 to 1, the logarithm of the
+    // discharge where a river starts to show, 1 over the logarithms up to the
+    // full color, and the factor of the width.
+    flow_look: vec4<f32>,
 }
 
 const MODE_GREYSCALE: i32 = 0;
@@ -113,6 +121,11 @@ const MODE_SMOOTH: i32 = 2;
 // The layers below the layer pass, in a pass that blends. The color is
 // multiplied by the alpha.
 @group(0) @binding(3) var backdrop: texture_2d<f32>;
+
+// The water of the rivers for each slot, in 4 numbers of 16 bits for each
+// cell: the logarithm of the discharge for each width of `WATER_WIDTHS` of
+// `vale-terrain`, and 0.
+@group(0) @binding(4) var<storage, read> water: array<vec2<u32>>;
 
 // The stops for `edged` of `field.wgsl`.
 fn band_stop_count() -> i32 {
@@ -254,6 +267,19 @@ fn lake_level(d: vec3<f32>) -> f32 {
     return mix(mix(c00, c10, t.x), mix(c01, c11, t.x), t.y) / 65535.0;
 }
 
+// The place of a world direction on the texel grid of a face, which
+// continues past the edges of the face. The third number is 0 for a direction
+// that is too far from the face.
+fn face_texel(d: vec3<f32>, face: i32) -> vec3<f32> {
+    let axis = face / 2;
+    let depth = d[axis] * (1.0 - 2.0 * f32(face % 2));
+    if depth <= 0.2 {
+        return vec3<f32>(0.0);
+    }
+    let flat = vec2<f32>(d[(axis + 1) % 3], d[(axis + 2) % 3]) / depth;
+    return vec3<f32>((atan(flat) * (4.0 / PI) + 1.0) * 0.5 * u.params.x, 1.0);
+}
+
 // The distance from a world direction to the nearest river of the window in
 // channel texels of the window, and the size of that river from 0 to 255.
 // The third number is 1 if the window covers the direction, and 0 if not.
@@ -263,15 +289,11 @@ fn window_river(d: vec3<f32>) -> vec3<f32> {
     if u.window.x < 0.5 {
         return vec3<f32>(0.0);
     }
-    let face = i32(u.window.y);
-    let axis = face / 2;
-    let depth = d[axis] * (1.0 - 2.0 * f32(face % 2));
-    if depth <= 0.2 {
+    let at = face_texel(d, i32(u.window.y));
+    if at.z < 0.5 {
         return vec3<f32>(0.0);
     }
-    // The texel grid of the face continues past its edges.
-    let flat = vec2<f32>(d[(axis + 1) % 3], d[(axis + 2) % 3]) / depth;
-    let texel = (atan(flat) * (4.0 / PI) + 1.0) * 0.5 * u.params.x;
+    let texel = at.xy;
     let c = (texel - u.window.zw) * 2.0 / u.rivers.x - 0.5;
     let last = u.rivers.y - 1.0 - WINDOW_MARGIN;
     if any(c < vec2<f32>(WINDOW_MARGIN)) || any(c > vec2<f32>(last)) {
@@ -330,6 +352,87 @@ fn river(d: vec3<f32>, pixel: f32) -> f32 {
     let half = max((0.6 + 1.4 * flow) * u.rivers.z, 0.7 * texel * min(u.rivers.z, 1.0));
     let edge = min(half + 0.5, CHANNEL_REACH * texel);
     return clamp(edge - found.x * texel, 0.0, 1.0);
+}
+
+// The cells along one side of a window of the water, and the places where the
+// lines change into the water, in cells from the side of the window.
+const WATER_CELLS: i32 = 512;
+const WATER_FROM: f32 = 4.0;
+const WATER_TO: f32 = 14.0;
+
+// The weights of the cubic B-spline for the 4 cells around a place.
+fn spline(t: f32) -> vec4<f32> {
+    let s = 1.0 - t;
+    let near = 4.0 - 6.0 * t * t + 3.0 * t * t * t;
+    let far = 4.0 - 6.0 * s * s + 3.0 * s * s * s;
+    return vec4<f32>(s * s * s, near, far, t * t * t) / 6.0;
+}
+
+// The logarithm of the discharge at a place of a slot, in cells, for each
+// width of `WATER_WIDTHS`.
+fn water_at(slot: i32, at: vec2<f32>) -> vec3<f32> {
+    let c = at - 0.5;
+    let i = vec2<i32>(floor(c)) - 1;
+    let t = c - floor(c);
+    let wx = spline(t.x);
+    let wy = spline(t.y);
+    var sum = vec3<f32>(0.0);
+    for (var y = 0; y < 4; y++) {
+        let row = (slot * WATER_CELLS + i.y + y) * WATER_CELLS + i.x;
+        for (var x = 0; x < 4; x++) {
+            let v = water[row + x];
+            let two = unpack2x16float(v.x);
+            sum += wx[x] * wy[y] * vec3<f32>(two, unpack2x16float(v.y).x);
+        }
+    }
+    return sum;
+}
+
+// The part of the color of a river in one slot. `lines` is the part that the
+// lines give, for the ground that the slot does not cover.
+fn water_part(slot: i32, d: vec3<f32>, lines: f32) -> f32 {
+    let window = u.flow[slot];
+    if window.w < 0.5 {
+        return lines;
+    }
+    let texel = face_texel(d, i32(window.w) - 1);
+    let at = (texel.xy - window.xy) / window.z;
+    let near = min(at, f32(WATER_CELLS) - at);
+    let inside = smoothstep(WATER_FROM, WATER_TO, min(near.x, near.y)) * texel.z;
+    if inside <= 0.0 {
+        return lines;
+    }
+    let log = water_at(slot, at);
+    // The logarithm of a bell is a parabola over the square of its width, so
+    // two widths give all the others.
+    let width = u.flow_look.w;
+    let part = 1.0 - 1.0 / (width * width);
+    var flow = log.x;
+    if width < 1.0 {
+        flow += (log.y - log.x) / (1.0 - 1.0 / 2.25) * part;
+    } else {
+        flow += (log.z - log.x) / (1.0 - 1.0 / 16.0) * part;
+    }
+    let color = clamp((flow - u.flow_look.y) * u.flow_look.z, 0.0, 1.0);
+    return mix(lines, color, inside);
+}
+
+// The part of the color of the rivers at a world direction, in the style of
+// the lines or of the flow, or between the two during a change.
+fn river_part(d: vec3<f32>, pixel: f32) -> f32 {
+    let lines = river(d, pixel);
+    if u.flow[0].w + u.flow[1].w < 0.5 {
+        return lines;
+    }
+    let part = u.flow_look.x;
+    var color = 0.0;
+    if part < 1.0 {
+        color += (1.0 - part) * water_part(0, d, lines);
+    }
+    if part > 0.0 {
+        color += part * water_part(1, d, lines);
+    }
+    return color;
 }
 
 fn band_color(i: i32, h: f32, mode: i32) -> vec3<f32> {
@@ -503,7 +606,7 @@ fn ground(h: f32, width: f32, d: vec3<f32>, pixel: f32, frag: vec2<f32>) -> vec3
         // A river stops at the coast.
         let land = land_part(h, width);
         let lake = lake_part(h, width, d);
-        color = mix(color, RIVER_COLOR, u.rivers.w * land * river(d, pixel) * (1.0 - lake));
+        color = mix(color, RIVER_COLOR, u.rivers.w * land * river_part(d, pixel) * (1.0 - lake));
         color = mix(color, RIVER_COLOR, u.rivers.w * lake);
     }
     if screen {
