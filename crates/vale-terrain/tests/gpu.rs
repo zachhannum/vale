@@ -6420,6 +6420,24 @@ fn the_particles_on_the_gpu_give_the_bits_of_the_cpu() {
     }
 }
 
+#[test]
+#[ignore = "gpu"]
+fn the_cpu_runs_the_particles_while_the_gpu_has_a_pause() {
+    let gpu = gpu_particles();
+    let run = |device: Option<Arc<dyn RunWater>>, pause: bool| {
+        let mut water = particle_ground(64, 5);
+        water.set_device(device);
+        water.settle(3);
+        for k in 0..4 {
+            GpuParticles::pause(pause && k == 1);
+            water.step();
+        }
+        water.level().to_vec()
+    };
+    assert!(run(Some(gpu.clone()), true) == run(None, false));
+    assert!(!gpu.failed());
+}
+
 /// The times of a step, for the PR.
 #[test]
 #[ignore = "gpu"]

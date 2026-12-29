@@ -57,6 +57,8 @@ impl ParticleGpu {
         if wait {
             self.wait();
         }
+        // A request comes from a frame, so the app is in the foreground.
+        GpuParticles::pause(false);
         let ready = self.ready.get()?.clone()?;
         Some(ready)
     }

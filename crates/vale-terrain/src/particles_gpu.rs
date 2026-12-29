@@ -77,6 +77,9 @@ const MOVES: std::ops::RangeInclusive<u32> = 4..=32;
 /// The time after which a submit counts as lost.
 const LOST: Duration = Duration::from_secs(10);
 
+/// No run starts a submit while this is true.
+static PAUSED: AtomicBool = AtomicBool::new(false);
+
 /// The time between two looks at the work of the GPU.
 const LOOK: Duration = Duration::from_micros(100);
 
@@ -293,6 +296,13 @@ impl GpuParticles {
             run: AtomicU32::new(0),
             failed: AtomicBool::new(false),
         })
+    }
+
+    /// Stops all submits of the particles, or lets them go on. The CPU does
+    /// the runs of a pause, also a run that is in work. iOS ignores all GPU
+    /// work of the app after a submit from the background.
+    pub fn pause(paused: bool) {
+        PAUSED.store(paused, Ordering::SeqCst);
     }
 
     /// Whether a run failed. The CPU then does all the runs.
@@ -517,6 +527,9 @@ impl Batch<'_> {
     /// Runs the steps and waits for them. With `read`, it gives that number
     /// of words of the control and of the maps of the water.
     fn submit(&mut self, read: Option<usize>) -> Option<Vec<u32>> {
+        if PAUSED.load(Ordering::SeqCst) {
+            return None;
+        }
         let (gpu, buffers) = (self.gpu, self.buffers);
         let mut passes = vec![0u8; APART as usize * self.steps.len()];
         for (k, step) in self.steps.iter().enumerate() {
@@ -868,7 +881,7 @@ impl RunWater for GpuParticles {
         }
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let maps = self.runs(water, blends, &mut state);
-        if maps.is_none() {
+        if maps.is_none() && !PAUSED.load(Ordering::SeqCst) {
             tracing::warn!("the GPU did not run the particles, and the CPU runs them");
             self.failed.store(true, Ordering::Relaxed);
             state.buffers = None;

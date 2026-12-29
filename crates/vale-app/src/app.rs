@@ -647,6 +647,7 @@ pub fn run_window(
                 let shared = app.state.clone();
                 // A frame can hold the state. The frame then saves.
                 let save = Box::new(move || {
+                    vale_terrain::GpuParticles::pause(true);
                     if let Ok(mut state) = shared.try_borrow_mut()
                         && let Err(e) = state.save_waiting()
                     {
