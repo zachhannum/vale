@@ -454,6 +454,18 @@ fn a_color_row_of_the_page_of_a_layer_opens_the_color_picker() {
 }
 
 #[test]
+fn the_rivers_page_sets_the_style_of_the_rivers() {
+    use vale_app::globe::preview::RiverStyle;
+    let (mut h, _) = height_page();
+    h.state_mut().pad.page = Some(Page::Rivers);
+    h.run_steps(3);
+    click(&mut h, RiverStyle::Flow.name());
+    assert_eq!(h.state().globe.preview.river_style, RiverStyle::Flow);
+    click(&mut h, RiverStyle::Lines.name());
+    assert_eq!(h.state().globe.preview.river_style, RiverStyle::Lines);
+}
+
+#[test]
 fn the_form_shows_a_preview_of_a_heightmap_with_its_elevations() {
     use vale_app::ui::pad::height_fit::extent_text;
     let dir = tempfile::tempdir().unwrap();

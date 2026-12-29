@@ -539,6 +539,47 @@ mod tests {
         assert!(rivers.poll_window().is_none());
     }
 
+    /// Polls until the water of the newest request arrives.
+    fn wait_water(rivers: &mut Rivers) -> Option<Option<Arc<WaterWindow>>> {
+        let mut water = None;
+        for _ in 0..8000 {
+            water = rivers.poll_water().or(water);
+            if !rivers.pending() {
+                return water;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the worker gave no water");
+    }
+
+    #[test]
+    fn the_worker_gives_the_water_of_the_newest_request() {
+        let map = hill(1024);
+        let mut rivers = Rivers::new(&map, false);
+        let at = |lon: f64| Window::centered(lonlat_to_dir(lon, 0.0), 1024, 1, WINDOW_CELLS);
+        rivers.request_window(&map, at(-10.0), Some(None));
+        rivers.request_window(&map, at(10.0), Some(None));
+        assert!(rivers.pending());
+        let water = wait_water(&mut rivers).unwrap().unwrap();
+        assert_eq!(water.window(), at(10.0));
+        assert!(rivers.poll_water().is_none());
+        // The water of a view that has no window does not arrive.
+        rivers.request_water(&map, at(-10.0), None);
+        rivers.drop_window();
+        assert!(!rivers.pending());
+        assert!(wait_water(&mut rivers).is_none());
+    }
+
+    #[test]
+    fn a_window_with_no_water_request_has_no_water() {
+        let map = hill(1024);
+        let mut rivers = Rivers::new(&map, true);
+        let window = Window::centered(lonlat_to_dir(0.0, 0.0), 1024, 1, WINDOW_CELLS);
+        rivers.request_window(&map, window, None);
+        assert!(rivers.poll_window().is_some());
+        assert!(rivers.poll_water().is_none());
+    }
+
     const N: usize = 8192;
     /// The span of a view that needs cells of one texel at the face size `N`.
     const NEAR: f64 = 0.06;

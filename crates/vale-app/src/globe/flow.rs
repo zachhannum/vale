@@ -98,3 +98,66 @@ impl FlowView {
         (self.slots.map(slot), [second, SHOWS_FROM, scale, width])
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use vale_terrain::{CoarseHeights, FlowMap, WINDOW_CELLS, WindowHeights, window_water};
+
+    use super::*;
+
+    fn water(cell: usize) -> Picture {
+        let window = Window::centered([1.0, 0.0, 0.0], 8192, cell, WINDOW_CELLS);
+        let ground = |_| 40_000;
+        let global = FlowMap::new(&CoarseHeights::from_fn(16, ground));
+        let water = window_water(&WindowHeights::from_fn(window, ground), &global, None);
+        water.map(Arc::new)
+    }
+
+    /// The part of a slot in the picture.
+    fn part(view: &FlowView, slot: usize) -> f32 {
+        let (_, look) = view.uniforms(1.0);
+        [1.0 - look[0], look[0]][slot]
+    }
+
+    #[test]
+    fn a_change_starts_with_the_old_picture_and_ends_with_the_new_one() {
+        let start = Instant::now();
+        let mut view = FlowView::default();
+        view.show(water(1));
+        let (slot, _) = view.step(start, false).unwrap();
+        assert_eq!((part(&view, slot), view.fading()), (0.0, true));
+        view.step(start + FADE / 2, false);
+        assert!(part(&view, slot) > 0.0 && part(&view, slot) < 1.0);
+        view.step(start + FADE, false);
+        assert_eq!((part(&view, slot), view.fading()), (1.0, false));
+        // The lines come back in the same way.
+        view.show(None);
+        assert!(view.step(start + FADE, false).is_none());
+        assert_eq!((part(&view, slot), view.fading()), (1.0, true));
+        view.step(start + 2 * FADE, false);
+        assert_eq!((view.window(), view.fading()), (None, false));
+    }
+
+    #[test]
+    fn a_new_picture_waits_for_the_end_of_the_fade() {
+        let start = Instant::now();
+        let mut view = FlowView::default();
+        view.show(water(1));
+        view.step(start, false);
+        view.show(water(2));
+        view.show(water(4));
+        assert!(view.step(start + FADE / 2, false).is_none());
+        assert_eq!(view.window().unwrap().cell, 1);
+        // The newest one comes next.
+        let (_, next) = view.step(start + FADE, false).unwrap();
+        assert_eq!(next.window().cell, 4);
+    }
+
+    #[test]
+    fn a_picture_at_once_has_no_fade() {
+        let mut view = FlowView::default();
+        view.show(water(1));
+        let (slot, _) = view.step(Instant::now(), true).unwrap();
+        assert_eq!((part(&view, slot), view.fading()), (1.0, false));
+    }
+}
