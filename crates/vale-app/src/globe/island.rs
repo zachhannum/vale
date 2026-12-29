@@ -2,9 +2,11 @@
 //! island, and the worker of `area` lays the island of the newest area with
 //! no erosion while the pen paints. The island erodes when it is applied.
 
+use std::sync::Arc;
+
 use vale_terrain::{
     Compress, CompressArea, FACES, Heightmap, Island, IslandArea, MountainArea, Mountains,
-    TexelRect, Tilt, TiltArea,
+    RunWater, TexelRect, Tilt, TiltArea,
 };
 
 use super::area::{AreaBrush, AreaWorker, Stop};
@@ -98,24 +100,32 @@ impl AreaBrush for Compress {
     }
 }
 
-impl AreaBrush for Tilt {
-    type Area = TiltArea;
+/// The area of the Tilt mode, and the GPU that runs its particles.
+#[derive(Clone)]
+pub struct TiltWork {
+    pub area: TiltArea,
+    /// `None`: the CPU runs the particles. The ground is equal with both.
+    pub water: Option<Arc<dyn RunWater>>,
+}
 
-    fn grow(area: TiltArea, ground: &Heightmap, _base: Option<&Tilt>, stop: Stop) -> Option<Tilt> {
-        Tilt::new_until(area, ground, stop)
+impl AreaBrush for Tilt {
+    type Area = TiltWork;
+
+    fn grow(work: TiltWork, ground: &Heightmap, _base: Option<&Tilt>, stop: Stop) -> Option<Tilt> {
+        Tilt::new_until(work.area, ground, work.water, stop)
     }
 
-    fn same_settings(a: &TiltArea, b: &TiltArea) -> bool {
+    fn same_settings(a: &TiltWork, b: &TiltWork) -> bool {
+        let (a, b) = (&a.area, &b.area);
         let values = |t: &TiltArea| [t.angle, t.direction, t.height_m, t.erosion, t.world_km];
         values(a) == values(b) && (a.seed, a.limits, a.particles) == (b.seed, b.limits, b.particles)
     }
 
-    fn with_rings(settings: &TiltArea, rings: &TiltArea) -> TiltArea {
-        TiltArea {
-            rings: rings.rings.clone(),
-            anchor: rings.anchor,
-            ..settings.clone()
-        }
+    fn with_rings(settings: &TiltWork, rings: &TiltWork) -> TiltWork {
+        let mut work = settings.clone();
+        work.area.rings = rings.area.rings.clone();
+        work.area.anchor = rings.area.anchor;
+        work
     }
 
     /// Puts back the ground under the old area, and lays the new ground.
@@ -152,12 +162,12 @@ pub enum Relief {
 }
 
 /// The area of a `Relief`, with the settings of its mode.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum ReliefArea {
     Mountains(MountainArea),
     Island(IslandArea),
     Compress(CompressArea),
-    Tilt(TiltArea),
+    Tilt(TiltWork),
 }
 
 impl AreaBrush for Relief {

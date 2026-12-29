@@ -4,6 +4,8 @@
 //! tilts the layers that are there. It raises the ground and erodes it, so
 //! the edges of the hard layers stay as ridges with one steep side.
 
+use std::sync::Arc;
+
 use crate::area::{AreaGrid, Plane};
 use crate::basin::fractal;
 use crate::cube::FACES;
@@ -14,7 +16,7 @@ use crate::line::smoothstep;
 use crate::margin::circle_window_of;
 use crate::math::{V3, scale};
 use crate::par;
-use crate::particles::ParticleSettings;
+use crate::particles::{ParticleSettings, RunWater};
 use crate::rock::{Bed, RockMap, TiltPlace, texel_dir};
 
 /// The range of the angle of the layers in degrees, and its default.
@@ -172,13 +174,15 @@ impl Tilt {
     /// Builds the change of an area. `map` holds the ground and the rock from
     /// before the stroke.
     pub fn new(area: TiltArea, map: &Heightmap) -> Tilt {
-        Tilt::new_until(area, map, &|| false).expect("the build does not stop")
+        Tilt::new_until(area, map, None, &|| false).expect("the build does not stop")
     }
 
-    /// The same as `new`. A build that `stop` ends is `None`.
+    /// The same as `new`. A build that `stop` ends is `None`. `water` runs the
+    /// particles. Without it, the CPU runs them, and the ground is equal.
     pub fn new_until(
         area: TiltArea,
         map: &Heightmap,
+        water: Option<Arc<dyn RunWater>>,
         stop: &(dyn Fn() -> bool + Sync),
     ) -> Option<Tilt> {
         let area = TiltArea {
@@ -218,7 +222,7 @@ impl Tilt {
             (a.min(d), b.max(d))
         });
         tilt.beds = tilt.lay_beds();
-        tilt.build(map, stop)?;
+        tilt.build(map, water, stop)?;
         Some(tilt)
     }
 
@@ -241,7 +245,12 @@ impl Tilt {
         rects
     }
 
-    fn build(&mut self, map: &Heightmap, stop: &(dyn Fn() -> bool + Sync)) -> Option<()> {
+    fn build(
+        &mut self,
+        map: &Heightmap,
+        water: Option<Arc<dyn RunWater>>,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Option<()> {
         let n = map.face_size();
         let mut work = map.snapshot();
         let mut rects = self.grid.rects(map);
@@ -272,6 +281,7 @@ impl Tilt {
             erosion.set_limits(self.area.limits);
             erosion.set_branching(self.area.seed, BRANCHING);
             erosion.set_rock(Some(rock));
+            erosion.set_water_device(water.filter(|_| self.area.particles.is_some()));
             let brushes: Vec<ErodeBrush> = (circles.iter())
                 .map(|&(center, radius)| ErodeBrush {
                     center,
@@ -302,6 +312,7 @@ impl Tilt {
             let ground = particles.map(|_| work.snapshot());
             for k in 0..steps + runs {
                 if stop() {
+                    erosion.end_water();
                     return None;
                 }
                 let step = match &particles {
@@ -316,6 +327,7 @@ impl Tilt {
                 }
                 work.erode(&step);
             }
+            erosion.end_water();
             // The rivers of the particles also fill the hollows. The part of
             // a hollow outside the area stays, so the fill has a cliff there.
             if let Some(ground) = ground {
@@ -799,13 +811,20 @@ mod tests {
 
     #[test]
     fn the_particles_do_not_raise_the_ground() {
-        let mut map = plain();
+        // Water needs a slope, so this ground has hills.
+        let mut hills = plain();
+        for k in 0..N * N {
+            let p = hills.texel_dir(0, k % N, k / N);
+            let level = hills.elevation().level(200.0 + 100.0 * fractal(p, 0.03, 1));
+            hills.set(0, k % N, k / N, level);
+        }
+        let mut map = hills.snapshot();
         let flat = TiltArea {
             height_m: 0.0,
             ..with_particles()
         };
         lay(flat, &mut map);
-        let before = levels(&plain());
+        let before = levels(&hills);
         assert_ne!(levels(&map), before);
         assert!(
             levels(&map)
@@ -966,6 +985,6 @@ mod tests {
 
     #[test]
     fn a_stopped_build_gives_nothing() {
-        assert!(Tilt::new_until(area(), &plain(), &|| true).is_none());
+        assert!(Tilt::new_until(area(), &plain(), None, &|| true).is_none());
     }
 }

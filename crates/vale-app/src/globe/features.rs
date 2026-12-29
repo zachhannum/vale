@@ -273,7 +273,10 @@ impl Globe {
         let rings = area::ring_dirs(&paint.area);
         let mut area = mountains.area(&self.brush, rings, anchor, km, seed);
         if let ReliefArea::Tilt(tilt) = &mut area {
-            tilt.draft = step == MountainStep::Part;
+            tilt.area.draft = step == MountainStep::Part;
+            if tilt.area.particles.is_some() {
+                tilt.water = self.eroder.particle_gpu.get(self.mountaineer.sync());
+            }
         }
         self.mountaineer.request(Some(area), step);
     }

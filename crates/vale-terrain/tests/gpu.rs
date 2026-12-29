@@ -12,8 +12,9 @@ use vale_terrain::{
     PenPlace, Plateau, PlateauStroke, Pyramid, RIDGE_SLOTS, RangeLine, RangeMode, RangePlan,
     RangeSpec, Readback, Ridge, RidgeLine, RidgePlan, RunWater, SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp,
     ScarpStroke, SeamountStroke, Seamounts, Stamp, StampPlan, StrokeLine, TILE_SIZE, TILES_WGSL,
-    TexelRect, Trench, TrenchLine, TrenchMargin, TrenchPlan, TrenchSide, WINDOW_CELLS, Window,
-    WindowHeights, channel_map, pyramid_layout, tiles_layout, window_channels,
+    TILT_ANGLE, TILT_DIRECTION, TILT_EROSION, TILT_HEIGHT_M, TexelRect, Tilt, TiltArea, Trench,
+    TrenchLine, TrenchMargin, TrenchPlan, TrenchSide, WINDOW_CELLS, Window, WindowHeights,
+    channel_map, face_dir, pyramid_layout, tiles_layout, window_channels,
 };
 
 /// The largest difference between a GPU level and a CPU level after raise,
@@ -6418,6 +6419,45 @@ fn the_particles_on_the_gpu_give_the_bits_of_the_cpu() {
             assert_eq!(counts, [0; 3], "{side} {seed} {momentum:?}");
         }
     }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_tilt_with_particles_on_the_gpu_is_equal_to_one_on_the_cpu() {
+    const SIDE: usize = 512;
+    let mut map = Heightmap::new(SIDE, 0);
+    let level = map.elevation().level(200.0);
+    for k in 0..SIDE * SIDE {
+        map.set(0, k % SIDE, k / SIDE, level);
+    }
+    let ring = (0..24).map(|k| {
+        let a = std::f64::consts::TAU * f64::from(k) / 24.0;
+        face_dir(0, 0.08 * a.cos(), 0.08 * a.sin())
+    });
+    let area = TiltArea {
+        rings: vec![ring.collect()],
+        anchor: face_dir(0, 0.0, 0.0),
+        angle: TILT_ANGLE,
+        direction: TILT_DIRECTION,
+        height_m: TILT_HEIGHT_M,
+        erosion: TILT_EROSION,
+        particles: Some(ParticleSettings::default()),
+        world_km: 6371.0,
+        seed: 4,
+        limits: Limits::default(),
+        draft: true,
+    };
+    let gpu = gpu_particles();
+    let [cpu, on_gpu] = [None, Some(gpu.clone() as Arc<dyn RunWater>)].map(|water| {
+        let tilt = Tilt::new_until(area.clone(), &map, water, &|| false).unwrap();
+        let mut after = map.snapshot();
+        after.tilt(&tilt);
+        let levels = (0..SIDE * SIDE).map(|k| after.get(0, (k % SIDE) as i64, (k / SIDE) as i64));
+        levels.collect::<Vec<u16>>()
+    });
+    assert!(!gpu.failed());
+    assert!(cpu.iter().any(|&l| l != level));
+    assert!(cpu == on_gpu);
 }
 
 #[test]

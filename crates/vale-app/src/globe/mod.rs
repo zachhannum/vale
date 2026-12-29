@@ -88,7 +88,7 @@ use flat::FlatView;
 use folds::Folder;
 use gpu::{Event, LayerKey, LineOp, Link, MapKey, MapKind, Op, SeaOp, Uploads};
 use import::{ImportResult, Job};
-use island::{Painter, ReliefArea};
+use island::{Painter, ReliefArea, TiltWork};
 use islands::Islander;
 use layer::Layer;
 pub use layer::{reduce_map, reduce_tile};
@@ -283,7 +283,10 @@ fn relief_area(
     match mode {
         Mode::Island => ReliefArea::Island(brush.island_area(rings, anchor, km, seed)),
         Mode::Compress => ReliefArea::Compress(brush.compress_area(rings, anchor, km)),
-        Mode::Tilt => ReliefArea::Tilt(brush.tilt_area(rings, anchor, km, seed)),
+        Mode::Tilt => ReliefArea::Tilt(TiltWork {
+            area: brush.tilt_area(rings, anchor, km, seed),
+            water: None,
+        }),
         _ => ReliefArea::Mountains(brush.mountains_area(rings, anchor, km, seed)),
     }
 }
