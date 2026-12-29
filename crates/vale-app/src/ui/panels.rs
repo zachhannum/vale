@@ -16,13 +16,13 @@ use super::raster_form::RasterForm;
 use super::world_form::{self, WorldForm};
 use super::{
     Action, AppState, LayerRef, SaveMark, Workspace, atlas, elevation, orient, pad, polygonize,
-    select,
+    select, taper,
 };
-use vale_terrain::{FarSide, InletKind, Mode, TRENCH_DIP_DEG, TrenchMargin};
+use vale_terrain::{FOLDS_TAPER_LENGTH, FarSide, InletKind, Mode, TRENCH_DIP_DEG, TrenchMargin};
 
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, AreaPaint, BASIN_AGE, BASIN_DENSITY, BASIN_DEPOSITION, BASIN_LAKES,
-    BASIN_RIVER_CUT, BRANCHING, CHANNEL_HELP, CHANNEL_KM, COMPRESS_CURVE_LIMITS,
+    BASIN_RIVER_CUT, BRANCHING, BrushSettings, CHANNEL_HELP, CHANNEL_KM, COMPRESS_CURVE_LIMITS,
     COMPRESS_FEATHER_LIMITS, COMPRESS_TARGET_LIMITS, DEPOSITION, EROSION, FLATTEN_RATE,
     FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, FOLDS_SKEW, FOLDS_UNEVEN, HILL_BEND, HILL_LENGTH,
     HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM,
@@ -485,6 +485,42 @@ pub fn toolbar(ui: &mut egui::Ui, state: &mut AppState) {
                 state.export_form = Some(ExportForm::new(state));
             }
         });
+    });
+}
+
+/// The menu of the taper of the Folds mode: the switch, the length, and the
+/// graph. It stays open while the user works in it.
+fn taper_menu(ui: &mut egui::Ui, brush: &mut BrushSettings) {
+    let stay = egui::containers::menu::MenuConfig::new()
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    let menu = egui::containers::menu::MenuButton::new(pad::TAPER_PAGE).config(stay);
+    menu.ui(ui, |ui| {
+        ui.checkbox(&mut brush.folds_taper, pad::TAPER_PAGE);
+        if !brush.folds_taper {
+            return;
+        }
+        number::slider(
+            "Taper length",
+            &mut brush.folds_taper_length,
+            FOLDS_TAPER_LENGTH,
+        )
+        .step(0.1)
+        .decimals(1)
+        .suffix("×")
+        .show(ui);
+        let mut active = taper::active(ui.ctx());
+        ui.horizontal(|ui| {
+            for (index, name) in taper::CURVES.into_iter().enumerate() {
+                ui.selectable_value(&mut active, index, name);
+            }
+        });
+        taper::set_active(ui.ctx(), active);
+        let curves = [&mut brush.folds_taper_width, &mut brush.folds_taper_height];
+        taper::editor(ui, None, &taper::DESKTOP, curves);
+        let reset = egui::Button::new(taper::RESETS[active]);
+        if ui.add_enabled(brush.taper_changed(active), reset).clicked() {
+            brush.reset_taper(active);
+        }
     });
 }
 
@@ -1727,7 +1763,7 @@ fn density_text(density: f64) -> String {
 }
 
 /// The scale, the grain, and the inlets of the coastline mode.
-fn coastline_rows(ui: &mut egui::Ui, brush: &mut crate::globe::brush::BrushSettings) {
+fn coastline_rows(ui: &mut egui::Ui, brush: &mut BrushSettings) {
     number::slider("Scale", &mut brush.coast_scale_km, SCALE_KM)
         .log()
         .suffix(" km")
@@ -2027,6 +2063,7 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         number::slider("Erosion", &mut brush.folds_erosion, 0.0..=1.0)
             .percent()
             .show(ui);
+        taper_menu(ui, brush);
         seed(ui, state);
     } else if globe.brush.mode == Mode::Margin {
         let brush = &mut globe.brush;

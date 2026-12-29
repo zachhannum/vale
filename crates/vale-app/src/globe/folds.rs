@@ -24,7 +24,7 @@ pub enum Folded {
 /// A message to the worker.
 enum Job {
     /// The number of the stroke, its settings, and the ground from before it.
-    Begin(u64, FoldsSpec, Box<(Heightmap, CoarseHeights)>),
+    Begin(u64, Box<FoldsSpec>, Box<(Heightmap, CoarseHeights)>),
     /// The next points of the pen.
     Push(Vec<V3>),
     /// The pen is up.
@@ -45,7 +45,7 @@ impl Work {
             (Job::Begin(id, spec, ground), _) => {
                 let _span = tracing::info_span!("folds.begin").entered();
                 let (ground, coarse) = *ground;
-                let stroke = FoldsStroke::new(spec, ground, coarse);
+                let stroke = FoldsStroke::new(*spec, ground, coarse);
                 let ended = false;
                 Some(Work { id, stroke, ended })
             }
@@ -187,7 +187,7 @@ impl Folder {
     pub fn begin(&mut self, spec: FoldsSpec, ground: Heightmap, coarse: CoarseHeights) {
         self.cancel();
         self.waiting = true;
-        let job = Job::Begin(self.stroke(), spec, Box::new((ground, coarse)));
+        let job = Job::Begin(self.stroke(), Box::new(spec), Box::new((ground, coarse)));
         if self.sync {
             self.work = Work::job(None, job);
         } else {
@@ -260,6 +260,7 @@ mod tests {
             height_m: 900.0,
             fold_m: 600.0,
             erosion: 0.3,
+            taper: vale_terrain::Taper::ROUND,
             seed: 3,
             limits: Limits::default(),
             rain: Rain::default(),

@@ -1585,6 +1585,7 @@ fn the_terrain_cell_has_the_folds_mode_and_its_settings() {
             "Brush length",
             "Brush skew",
             "Brush asymmetry",
+            "Taper",
             "Brush erosion",
         ] {
             assert!(row_of(&h, row).is_some(), "{row}");
@@ -1626,6 +1627,84 @@ fn the_terrain_cell_has_the_folds_mode_and_its_settings() {
             assert!(control(&h, row).is_some(), "{row}");
         }
     }
+}
+
+#[test]
+fn the_taper_graph_of_the_folds_mode_edits_its_curves() {
+    use vale_app::ui::pad::{TAPER, TAPER_LENGTH, TAPER_PAGE};
+    use vale_app::ui::taper::{CURVES, GRAPH, RESETS, place, plot};
+    let mut h = pad(BOARDS[0]);
+    open_group(&mut h, ModeGroup::Terrain);
+    show_section(&mut h, "Folds");
+    tap(&mut h, "Folds");
+    tap(&mut h, "Brush settings");
+    scroll_brush_to(&mut h, TAPER_PAGE);
+    screenshot::save(&mut h, "pad-folds-taper-row");
+    tap(&mut h, TAPER_PAGE);
+    assert!(control(&h, "Brush skew").is_none());
+    assert!(control(&h, GRAPH).is_none());
+    tap(&mut h, TAPER);
+    assert!(h.state().globe.brush.folds_taper);
+    type_value(&mut h, TAPER_LENGTH, "2.5");
+    assert_eq!(h.state().globe.brush.folds_taper_length, 2.5);
+    screenshot::save(&mut h, "pad-folds-taper");
+    check_controls(&h, "the taper graph");
+
+    let at = |h: &Pad, point: [f64; 2]| place(plot(control(h, GRAPH).unwrap()), point);
+    let width = |h: &Pad| h.state().globe.brush.folds_taper_width;
+    let height = |h: &Pad| h.state().globe.brush.folds_taper_height;
+    let before = height(&h);
+    let default = width(&h);
+    // A drag moves the point in the middle.
+    let (from, to) = (at(&h, [0.5, 0.5]), at(&h, [0.3, 0.8]));
+    drag(&mut h, from, to, None);
+    let moved = width(&h).points()[1];
+    assert!(
+        (moved[0] - 0.3).abs() < 0.03 && (moved[1] - 0.8).abs() < 0.03,
+        "{moved:?}"
+    );
+    assert_eq!(height(&h), before);
+    // A tap on the curve adds a point, and a tap beside it does not.
+    let on = at(&h, [0.7, width(&h).at(0.7)]);
+    finger_tap_at(&mut h, on);
+    assert_eq!(width(&h).points().len(), 3);
+    let beside = at(&h, [0.7, 0.2]);
+    finger_tap_at(&mut h, beside);
+    assert_eq!(width(&h).points().len(), 3);
+    // A drag off the graph removes a point.
+    let from = at(&h, width(&h).points()[1]);
+    let to = Pos2::new(from.x, control(&h, GRAPH).unwrap().bottom() + 40.0);
+    drag(&mut h, from, to, None);
+    assert_eq!(width(&h).points().len(), 2);
+    // The other choice edits the height.
+    tap(&mut h, CURVES[1]);
+    let width_before = width(&h);
+    let (from, to) = (at(&h, [0.0, 0.0]), at(&h, [0.0, 0.4]));
+    drag(&mut h, from, to, None);
+    let tip = height(&h).points()[0];
+    assert!(tip[0] == 0.0 && (tip[1] - 0.4).abs() < 0.03, "{tip:?}");
+    assert_eq!(width(&h), width_before);
+    screenshot::save(&mut h, "pad-folds-taper-height");
+    // The reset changes only the curve that the graph edits.
+    tap(&mut h, RESETS[1]);
+    assert_eq!(height(&h), before);
+    assert_eq!(width(&h), width_before);
+    tap(&mut h, CURVES[0]);
+    tap(&mut h, RESETS[0]);
+    assert_eq!(width(&h), default);
+    // The back button shows the settings of the mode.
+    tap(&mut h, "Back to Brush");
+    assert!(control(&h, GRAPH).is_none());
+    assert!(row_of(&h, "Brush skew").is_some());
+    // Another mode closes the page.
+    scroll_brush_to(&mut h, TAPER_PAGE);
+    tap(&mut h, TAPER_PAGE);
+    assert!(control(&h, GRAPH).is_some());
+    h.state_mut().globe.brush.mode = Mode::Range;
+    h.run_steps(2);
+    h.state_mut().globe.brush.mode = Mode::Folds;
+    h.run_steps(2);
+    assert!(control(&h, GRAPH).is_none());
 }
 
 /// The rows of the range mode in the brush panel.

@@ -129,11 +129,22 @@ impl Axis {
     /// Every `step`th of the first `count` points with a distance along the
     /// axis from `from` to `to`.
     pub fn points_in(&self, count: usize, step: usize, from: f64, to: f64) -> Vec<V3> {
+        let places = self.places_in(count, step, from, to);
+        places.map(|(_, point)| point).collect()
+    }
+
+    /// The points of `points_in`, with their distances along the axis.
+    pub fn places_in(
+        &self,
+        count: usize,
+        step: usize,
+        from: f64,
+        to: f64,
+    ) -> impl Iterator<Item = (f64, V3)> {
         (0..count)
             .step_by(step)
-            .filter(|&k| self.along[k] >= from && self.along[k] <= to)
-            .map(|k| self.points[k])
-            .collect()
+            .map(|k| (self.along[k], self.points[k]))
+            .filter(move |&(along, _)| along >= from && along <= to)
     }
 
     /// The first point.

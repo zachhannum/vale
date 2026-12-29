@@ -1776,6 +1776,7 @@ fn the_brush_panel_has_the_folds_mode_and_its_settings() {
         "Length",
         "Skew",
         "Asymmetry",
+        "Taper",
         "Erosion",
         "Seed",
         "Wind",
@@ -1786,6 +1787,52 @@ fn the_brush_panel_has_the_folds_mode_and_its_settings() {
     for name in ["Hardness", "Flow", "Strength"] {
         assert!(h.query_all_by_label(name).next().is_none(), "{name}");
     }
+}
+
+#[test]
+fn the_brush_panel_has_the_taper_graph_of_the_folds_mode() {
+    use vale_app::ui::taper::{GRAPH, RESETS, place, plot};
+    let mut h = harness();
+    h.state_mut().globe.tool = Tool::Brush;
+    h.state_mut().globe.brush.mode = Mode::Folds;
+    h.run_steps(2);
+    assert!(h.query_by_label(GRAPH).is_none());
+    h.get_by_label("Taper").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Taper")
+        .click();
+    h.run_steps(2);
+    assert!(h.state().globe.brush.folds_taper);
+    assert!(h.query_all_by_label("Taper length").next().is_some());
+    h.run_steps(4);
+    let graph = plot(h.get_by_label(GRAPH).rect());
+    button(
+        &mut h,
+        egui::PointerButton::Primary,
+        place(graph, [0.5, 0.5]),
+        true,
+    );
+    h.step();
+    for y in [0.6, 0.7, 0.8] {
+        h.event(egui::Event::PointerMoved(place(graph, [0.4, y])));
+        h.step();
+    }
+    button(
+        &mut h,
+        egui::PointerButton::Primary,
+        place(graph, [0.4, 0.8]),
+        false,
+    );
+    h.step();
+    let moved = h.state().globe.brush.folds_taper_width.points()[1];
+    assert!(
+        (moved[0] - 0.4).abs() < 0.02 && (moved[1] - 0.8).abs() < 0.02,
+        "{moved:?}"
+    );
+    h.get_by_label(RESETS[0]).click();
+    h.run_steps(2);
+    let reset = h.state().globe.brush.folds_taper_width.points()[1];
+    assert_eq!(reset, [0.5, 0.5]);
 }
 
 /// A harness in the folds mode, on land.

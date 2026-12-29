@@ -3190,6 +3190,7 @@ fn fold_belt(map: &mut Heightmap) {
         height_m: 900.0,
         fold_m: 600.0,
         erosion: 0.3,
+        taper: vale_terrain::Taper::ROUND,
         seed: 3,
         limits: Default::default(),
         rain: Default::default(),

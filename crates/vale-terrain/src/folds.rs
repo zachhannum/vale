@@ -33,7 +33,7 @@ fn block_of(face: usize, x: usize, y: usize) -> (BlockKey, usize) {
 }
 
 use axis::{Axis, Place};
-use shape::{Folds, R, smoothstep};
+use shape::{Folds, R, fractal, mix, smoothstep};
 
 /// The default intensity, from 0 to 1.
 pub const FOLDS_INTENSITY: f64 = 0.6;
@@ -47,11 +47,171 @@ pub const FOLDS_HEIGHT_M: f64 = 900.0;
 pub const FOLDS_FOLD_M: f64 = 600.0;
 /// The default strength of the erosion.
 pub const FOLDS_EROSION: f64 = 0.5;
+/// The most points of a curve.
+const MOST_POINTS: usize = 8;
+/// The least distance between two points of a curve along the end.
+const POINT_GAP: f64 = 0.03;
 
-/// A place folds when the axis is this far past it.
-const LAG: f64 = 0.5 * R;
-/// The belt fades in and out over this length at the ends of the stroke.
+/// A smooth curve through points from (0, y) to (1, 1). Between two points, it
+/// does not go past them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TaperCurve {
+    points: [[f64; 2]; MOST_POINTS],
+    count: usize,
+}
+
+impl TaperCurve {
+    /// The points are in order from the tip. The curve adds the end (1, 1).
+    pub fn new(points: &[[f64; 2]]) -> TaperCurve {
+        let mut all = [[1.0; 2]; MOST_POINTS];
+        let mut count = 0;
+        for &[x, y] in points.iter().take(MOST_POINTS - 1) {
+            let x = if count == 0 { 0.0 } else { x };
+            let after = count == 0 || x >= all[count - 1][0] + POINT_GAP - 1e-9;
+            if after && x <= 1.0 - POINT_GAP + 1e-9 && y.is_finite() {
+                all[count] = [x, y.clamp(0.0, 1.0)];
+                count += 1;
+            }
+        }
+        TaperCurve {
+            points: all,
+            count: count + 1,
+        }
+    }
+
+    /// The points that can move, in order from the tip. The end (1, 1) is not
+    /// one of them.
+    pub fn points(&self) -> &[[f64; 2]] {
+        &self.points[..self.count - 1]
+    }
+
+    /// Moves a point. It stays between the points beside it, and the point of
+    /// the tip stays at the tip.
+    pub fn move_to(&mut self, index: usize, [x, y]: [f64; 2]) {
+        if index + 1 >= self.count || !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        let x = if index == 0 {
+            0.0
+        } else {
+            let low = self.points[index - 1][0] + POINT_GAP;
+            let high = self.points[index + 1][0] - POINT_GAP;
+            x.min(high).max(low)
+        };
+        self.points[index] = [x, y.clamp(0.0, 1.0)];
+    }
+
+    /// Adds a point on the curve. `None`: there is no room for it.
+    pub fn add(&mut self, x: f64) -> Option<usize> {
+        let index = self.points[..self.count].partition_point(|p| p[0] <= x);
+        let room = index > 0
+            && index < self.count
+            && self.count < MOST_POINTS
+            && x - self.points[index - 1][0] >= POINT_GAP
+            && self.points[index][0] - x >= POINT_GAP;
+        if !room {
+            return None;
+        }
+        let y = self.at(x);
+        self.points.copy_within(index..self.count, index + 1);
+        self.points[index] = [x, y];
+        self.count += 1;
+        Some(index)
+    }
+
+    /// Removes a point. The point of the tip stays.
+    pub fn remove(&mut self, index: usize) {
+        if index > 0 && index + 1 < self.count {
+            self.points.copy_within(index + 1..self.count, index);
+            self.count -= 1;
+            self.points[self.count] = [1.0; 2];
+        }
+    }
+
+    /// The value at `x`: a monotone cubic between the points beside it.
+    pub fn at(&self, x: f64) -> f64 {
+        let p = &self.points[..self.count];
+        let k = p.partition_point(|p| p[0] <= x);
+        if k == 0 {
+            return p[0][1];
+        }
+        if k == p.len() {
+            return 1.0;
+        }
+        let slope = |k: usize| (p[k + 1][1] - p[k][1]) / (p[k + 1][0] - p[k][0]);
+        let tangent = |k: usize| {
+            if k == 0 {
+                return slope(0);
+            }
+            if k + 1 == p.len() {
+                return slope(k - 1);
+            }
+            let (a, b) = (slope(k - 1), slope(k));
+            if a * b <= 0.0 {
+                0.0
+            } else {
+                2.0 * a * b / (a + b)
+            }
+        };
+        let (a, b) = (p[k - 1], p[k]);
+        let wide = b[0] - a[0];
+        let t = (x - a[0]) / wide;
+        let (t2, t3) = (t * t, t * t * t);
+        (2.0 * t3 - 3.0 * t2 + 1.0) * a[1]
+            + (t3 - 2.0 * t2 + t) * wide * tangent(k - 1)
+            + (3.0 * t2 - 2.0 * t3) * b[1]
+            + (t3 - t2) * wide * tangent(k)
+    }
+}
+
+/// The two ends of a belt.
+#[derive(Clone, Copy, Debug)]
+pub struct Taper {
+    /// The length of an end in brush radii. At 0, the ends are round.
+    pub length: f64,
+    /// The width and the height of the belt from the tip to the full belt.
+    pub width: TaperCurve,
+    pub height: TaperCurve,
+}
+
+impl Taper {
+    /// The height and the width at a place.
+    fn at(&self, x: f64) -> (f64, f64) {
+        (self.height.at(x), self.width.at(x).max(TIP_WIDE))
+    }
+
+    pub const ROUND: Taper = {
+        let line = TaperCurve {
+            points: [
+                [0.0, 0.0],
+                [1.0; 2],
+                [1.0; 2],
+                [1.0; 2],
+                [1.0; 2],
+                [1.0; 2],
+                [1.0; 2],
+                [1.0; 2],
+            ],
+            count: 2,
+        };
+        Taper {
+            length: 0.0,
+            width: line,
+            height: line,
+        }
+    };
+}
+
+/// A place folds when the settled points of the axis go past it by the length
+/// of the fade less this length. The end of the stroke is at least this far
+/// past them.
+const SETTLE: f64 = 0.5 * R;
+/// The belt fades in and out over this length at round ends.
 const TAPER: f64 = R;
+/// The rows of a long end stop before the tip by up to this part of the end.
+const ROW_BACK: f64 = 0.5;
+/// The least width of the belt at a tip, as a part of the full width.
+const TIP_WIDE: f64 = 0.06;
 /// The ends are round. They fade in while the distance to the end of the axis
 /// gets larger than the distance to the axis by this length.
 const ROUND: f64 = 0.36 * R;
@@ -69,6 +229,12 @@ const CUT_EVERY: u32 = 2;
 const ZONE: f64 = R;
 /// The half width of the belt.
 const REACH: f64 = 1.2 * R;
+
+/// The limits of the length of a long end, in brush radii.
+pub const FOLDS_TAPER_LENGTH: std::ops::RangeInclusive<f64> = 1.0..=4.0;
+/// How much the rows come together where the belt gets narrow: at 0, the belt
+/// cuts off the outer rows, and at 1, all rows stay.
+const GATHER: f64 = 0.5;
 
 /// The strength of the erosion of a place by the whole stroke.
 const EROSION: f64 = 36.0;
@@ -127,6 +293,7 @@ pub struct FoldsSpec {
     pub fold_m: f64,
     /// The strength of the erosion, from 0 to 1.
     pub erosion: f64,
+    pub taper: Taper,
     pub seed: u32,
     pub limits: Limits,
     pub rain: Rain,
@@ -208,16 +375,33 @@ fn block_rect((_, bx, by): BlockKey, n: usize) -> TexelRect {
 struct Belt {
     u: f64,
     d: f64,
-    /// The half width of the belt.
-    wide: f64,
-    /// The fade toward the ends of the belt, and toward all its edges.
+    /// The distance from the axis as a part of the half width of the belt.
+    out: f64,
+    /// The fade toward the ends of the belt.
     taper: f64,
-    fade: f64,
+    /// The bend of the layers without the arch in the ground.
     bend: f64,
     /// The part of the bend that is a sink of the whole belt.
     sink: f64,
-    /// The part of the bend that is in the ground.
-    arch: f64,
+    /// The rise of the ground.
+    rise: f64,
+}
+
+/// The shape of an end of the belt at one place. All the parts are 1 in the
+/// middle of the belt.
+struct Tip {
+    /// The part of the full height that a short stroke gets.
+    short: f64,
+    /// The place from the tip, at 0, to the full belt, at 1.
+    x: f64,
+    high: f64,
+    wide: f64,
+    /// The distance between the folds of the full belt, as a multiple of the
+    /// distance here.
+    gather: f64,
+    /// The strength and the width of the erosion.
+    flow: f64,
+    cut: f64,
 }
 
 /// A texel that a step folds.
@@ -404,6 +588,16 @@ impl FoldsStroke {
             height_m: in_range(spec.height_m, 0.0, f64::MAX),
             fold_m: in_range(spec.fold_m, 0.0, f64::MAX),
             erosion: in_range(spec.erosion, 0.0, 1.0),
+            taper: Taper {
+                length: if spec.taper.length > 0.0 {
+                    spec.taper
+                        .length
+                        .clamp(*FOLDS_TAPER_LENGTH.start(), *FOLDS_TAPER_LENGTH.end())
+                } else {
+                    0.0
+                },
+                ..spec.taper
+            },
             ..spec
         };
         let unit = spec.radius / R;
@@ -467,12 +661,21 @@ impl FoldsStroke {
         self.moved = true;
     }
 
+    /// The length of a long end, in units. 0: the ends are round.
+    fn end_length(&self) -> f64 {
+        self.spec.taper.length * R
+    }
+
     /// The part of the belt of the next step. A step uses the same points of
     /// the axis, whether the stroke went on past them or not.
     fn request(&self) -> Option<Request> {
         let head = self.head + REQUEST;
         let from = self.folded;
-        if let Some(count) = self.axis.settled_to(head + LAG) {
+        let end = self.end_length();
+        // The two ends of a shorter stroke share its length, so the first
+        // step waits until both have room.
+        let fade = end.max(TAPER);
+        if let Some(count) = self.axis.settled_to((head + fade - SETTLE).max(2.0 * end)) {
             return Some(Request {
                 from,
                 to: head,
@@ -652,7 +855,7 @@ impl FoldsStroke {
                 let moved = self.moved(dir);
                 let place = axis.place(&pieces, moved);
                 self.belt(axis, request, place, moved)
-                    .map_or(0.0, |belt| self.rise(&belt))
+                    .map_or(0.0, |belt| belt.rise)
             })
             .collect();
         let span = self.ground.elevation().meters_per_level();
@@ -763,6 +966,7 @@ impl FoldsStroke {
             return None;
         }
         let past = request.end.map_or(f64::MAX, |end| end - u).min(u);
+        let tip = self.tip(request, past);
         // Where the nearest place jumps from an end to another part of a bent
         // axis, the end is as far away as that part. The belt is 0 there, so
         // it has no step.
@@ -770,29 +974,107 @@ impl FoldsStroke {
         let taper = (ends.into_iter().flatten())
             .map(|end| angle(end, moved) / self.unit - place.d.abs())
             .map(|far| smoothstep(0.0, ROUND, far))
-            .fold(smoothstep(0.0, TAPER, past), |all, fade| all * fade);
-        let wide = REACH * (0.45 + 0.55 * taper);
-        let part = 1.0 - smoothstep(0.82, 1.0, place.d.abs() / wide);
-        if taper <= 0.0 || part <= 0.0 {
+            .fold(tip.high, |all, fade| all * fade);
+        if taper <= 0.0 {
             return None;
         }
-        let d = place.d * self.folds.side;
-        let (bend, humps) = self.folds.bend(u, d);
+        let long = self.end_length() > 0.0;
+        let wide = if long {
+            // The edge of a long end is uneven.
+            let uneven = fractal(u, place.d, 0.7 * R, 4, u64::from(self.spec.seed) + 77);
+            REACH * tip.wide * (1.0 + 0.7 * (1.0 - tip.x) * uneven).max(0.3)
+        } else {
+            REACH * (0.45 + 0.55 * taper)
+        };
+        let out = place.d.abs() / wide;
+        let soft = if long { mix(0.2, 0.82, tip.x) } else { 0.82 };
+        let part = 1.0 - smoothstep(soft, 1.0, out);
+        if part <= 0.0 && !long {
+            return None;
+        }
+        let d = place.d * self.folds.side * tip.gather;
+        // Each row of folds ends at its own place.
+        let first = request.end.is_none_or(|end| u < 0.5 * end);
+        let row = |k: i64, across: f64| {
+            if tip.x >= 1.0 {
+                return tip.short;
+            }
+            let back = ROW_BACK * self.folds.row_end(k, i64::from(first));
+            let x = tip.x - back * (1.0 - tip.x);
+            if x <= 0.0 {
+                return 0.0;
+            }
+            let (high, wide) = self.spec.taper.at(x);
+            let room = (REACH * wide - across.abs() / tip.gather) / self.folds.gap();
+            let inside = mix(smoothstep(-0.3, 1.0, room), 1.0, smoothstep(0.6, 1.0, x));
+            tip.short * high * inside * smoothstep(0.0, 0.1, x)
+        };
+        let (bend, humps) = self.folds.bend(u, d, &row);
+        let arch = self.spec.fold_m * self.folds.arch(humps);
+        let up = self.spec.height_m * self.folds.rise(u, d);
+        let sink = self.folds.sink(d);
+        let fade = part * taper;
+        let (bend, rise) = if long {
+            // The rows have their own ends, so the edge of the belt does not
+            // cut them.
+            let whole = 1.0 - smoothstep(0.82, 1.0, place.d.abs() / REACH);
+            let whole = whole
+                * if tip.high > 0.0 {
+                    taper / tip.high
+                } else {
+                    0.0
+                };
+            (
+                (bend - humps) * fade + (humps - arch) * whole,
+                up * fade + arch * whole,
+            )
+        } else {
+            ((bend - arch) * fade, (up + arch) * fade)
+        };
         Some(Belt {
             u,
             d,
-            wide,
+            out,
             taper,
-            fade: part * taper,
             bend,
-            sink: self.folds.sink(d),
-            arch: self.spec.fold_m * self.folds.arch(humps),
+            sink: sink * fade,
+            rise,
         })
     }
 
-    /// The rise of the ground in meters.
-    fn rise(&self, belt: &Belt) -> f64 {
-        (self.spec.height_m * self.folds.rise(belt.u, belt.d) + belt.arch) * belt.fade
+    /// The end of the belt at the distance `past` from it.
+    fn tip(&self, request: &Request, past: f64) -> Tip {
+        let taper = &self.spec.taper;
+        let half = request.end.map_or(f64::MAX, |end| 0.5 * end);
+        let length = self.end_length().min(half);
+        if length <= 0.0 {
+            let high = smoothstep(0.0, TAPER, past);
+            let wide = 0.45 + 0.55 * high;
+            return Tip {
+                short: 1.0,
+                x: 1.0,
+                high,
+                wide,
+                gather: 1.0,
+                flow: 1.0,
+                cut: 1.0,
+            };
+        }
+        let x = (past / length).clamp(0.0, 1.0);
+        let (high, wide) = taper.at(x);
+        // A short stroke stays low, as with round ends.
+        let short = smoothstep(0.0, TAPER, length);
+        let high = high * short;
+        Tip {
+            short,
+            x,
+            high,
+            wide,
+            gather: wide.powf(-GATHER),
+            // Flat ground beside a low tip stays as it is.
+            flow: smoothstep(0.0, 0.6, high),
+            cut: (wide + 0.1).min(1.0),
+        }
     }
 
     /// The direction with the noise of the place.
@@ -883,15 +1165,15 @@ impl FoldsStroke {
                     continue;
                 };
                 // The new layers end toward the edge of the belt.
-                let edge = 1.0 - smoothstep(0.55, 1.0, belt.d.abs() / belt.wide);
+                let edge = 1.0 - smoothstep(0.55, 1.0, belt.out);
                 let mean = mean.at(dir);
                 out.push(Folded {
                     at,
                     u: belt.u,
                     // The bend has the arch in the ground, and the rise adds it.
-                    base: mean + (belt.bend - belt.arch) * belt.fade,
-                    under: belt.sink * belt.fade - mean,
-                    rise: self.rise(&belt),
+                    base: mean + belt.bend,
+                    under: belt.sink - mean,
+                    rise: belt.rise,
                     part: edge * smoothstep(0.0, 0.5, belt.taper),
                     crack: self.folds.crack(belt.u, belt.d),
                 });
@@ -1119,12 +1401,16 @@ impl FoldsStroke {
     fn erode(&mut self, request: &Request) {
         let (head, count) = (request.head, request.count);
         let brushes = |step: usize, radius: f64, from: f64, to: f64| -> Vec<ErodeBrush> {
-            (self.axis.points_in(count, step, from, to).into_iter())
-                .map(|center| ErodeBrush {
-                    center,
-                    radius: radius * self.unit,
-                    hardness: 0.4,
-                    flow: 1.0,
+            (self.axis.places_in(count, step, from, to))
+                .map(|(u, center)| {
+                    let past = request.end.map_or(f64::MAX, |end| end - u).min(u);
+                    let tip = self.tip(request, past);
+                    ErodeBrush {
+                        center,
+                        radius: radius * self.unit * tip.cut,
+                        hardness: 0.4,
+                        flow: tip.flow,
+                    }
                 })
                 .collect()
         };

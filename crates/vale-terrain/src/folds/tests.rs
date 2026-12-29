@@ -16,10 +16,20 @@ fn spec() -> FoldsSpec {
         height_m: FOLDS_HEIGHT_M,
         fold_m: FOLDS_FOLD_M,
         erosion: FOLDS_EROSION,
+        taper: Taper::ROUND,
         seed: 5,
         limits: Limits::default(),
         rain: Rain::default(),
         channel: ChannelShape::default(),
+    }
+}
+
+/// Ends of `length` radii, with a curve for the width and one for the height.
+fn ends(length: f64) -> Taper {
+    Taper {
+        length,
+        width: TaperCurve::new(&[[0.0, 0.1], [0.5, 0.4]]),
+        height: TaperCurve::new(&[[0.0, 0.0], [0.3, 0.5]]),
     }
 }
 
@@ -139,6 +149,91 @@ fn the_canvas_shows_the_belt_at_the_pen_and_ends_as_the_steps_do() {
     assert!(stroke.done());
     assert!(last == levels(&stepped));
     assert!(stroke.rock().as_ref() == stepped.rock());
+}
+
+#[test]
+fn a_curve_goes_through_its_points_and_not_past_them() {
+    let points = [[0.0, 0.2], [0.3, 0.8], [0.6, 0.1]];
+    let curve = TaperCurve::new(&points);
+    for [x, y] in points.into_iter().chain([[1.0, 1.0]]) {
+        assert!((curve.at(x) - y).abs() < 1e-9, "{x}");
+    }
+    let all = (0..=1000).map(|k| curve.at(f64::from(k) / 1000.0));
+    let (low, high) = all.fold((1.0f64, 0.0f64), |(low, high), y| (low.min(y), high.max(y)));
+    assert!(low >= 0.1 - 1e-9 && high <= 1.0 + 1e-9);
+}
+
+#[test]
+fn a_curve_adds_moves_and_removes_points() {
+    let mut curve = TaperCurve::new(&[[0.0, 0.0]]);
+    assert_eq!(curve.add(0.5), Some(1));
+    assert_eq!(curve.points(), [[0.0, 0.0], [0.5, 0.5]]);
+    // A point does not pass the points beside it, and the tip stays.
+    curve.move_to(1, [2.0, 2.0]);
+    assert_eq!(curve.points()[1], [1.0 - POINT_GAP, 1.0]);
+    curve.move_to(0, [0.4, 0.2]);
+    assert_eq!(curve.points()[0], [0.0, 0.2]);
+    curve.remove(1);
+    curve.remove(0);
+    assert_eq!(curve, TaperCurve::new(&[[0.0, 0.2]]));
+    let added = (1..20).filter_map(|k| curve.add(f64::from(k) / 20.0));
+    assert_eq!(added.count(), MOST_POINTS - 2);
+}
+
+#[test]
+fn equal_strokes_with_a_taper_are_equal_in_all_batches() {
+    let spec = FoldsSpec {
+        taper: ends(2.5),
+        ..spec()
+    };
+    // The two fades are 5 radii long. The first line is shorter, the second
+    // line is a little longer, and the steps of the third line start before
+    // the pen goes up.
+    for length in [3.0, 5.3, 8.0] {
+        let line = line(MIDDLE, length);
+        let painted = par::tasks(3, |k| {
+            let mut map = plain();
+            paint(&mut map, spec, &line, [1, 7, line.len()][k]);
+            map
+        });
+        for other in &painted[1..] {
+            assert!(levels(other) == levels(&painted[0]), "{length}");
+            assert!(other.rock() == painted[0].rock(), "{length}");
+        }
+    }
+}
+
+#[test]
+fn a_taper_changes_only_the_ends_of_a_long_belt() {
+    // With no erosion, the ground has only the folds.
+    let painted = |taper: Taper| {
+        let mut map = plain();
+        let spec = FoldsSpec {
+            erosion: 0.0,
+            taper,
+            ..spec()
+        };
+        paint(&mut map, spec, &line(MIDDLE, 10.0), 5);
+        map
+    };
+    let (round, long) = (painted(Taper::ROUND), painted(ends(4.0)));
+    let mut axis = Axis::new(spec().radius / R);
+    line(MIDDLE, 10.0).into_iter().for_each(|p| axis.push(p));
+    axis.end();
+    let length = axis.length();
+    let equal = |from: f64, to: f64| {
+        let points = axis.points_in(axis.len(), 1, from, to);
+        assert!(!points.is_empty());
+        (points.into_iter())
+            .map(|p| texel_at(N, p))
+            .all(|(face, x, y)| {
+                let at = |map: &Heightmap| map.get(face, x as i64, y as i64);
+                at(&round) == at(&long)
+            })
+    };
+    assert!(equal(4.5 * R, length - 4.5 * R));
+    assert!(!equal(0.0, 3.0 * R));
+    assert!(!equal(length - 3.0 * R, length));
 }
 
 #[test]

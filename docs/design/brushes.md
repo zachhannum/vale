@@ -172,9 +172,9 @@ While you paint, the worker of Uplift erodes the belt, so the rivers run along t
 
 #### Folds
 
-Folds makes a belt of folded mountains from one stroke. It is a line brush. The folds show up to the pen while you paint, and the erosion follows about one radius behind them. The brush radius sets the size of the folds, and the belt has a half-width of 1.2 radii. A small brush makes fewer folds, because a fold is at least 8 pixels wide.
+Folds makes a belt of folded mountains from one stroke. It is a line brush. The folds show up to the pen while you paint, and the erosion follows about one radius behind them. With Taper, it follows by the length of an end. The brush radius sets the size of the folds, and the belt has a half-width of 1.2 radii. A small brush makes fewer folds, because a fold is at least 8 pixels wide.
 
-The brush bends the rock layers that are there, and the ground bends with them. Where the rock is plain, the stroke first lays its own hard and soft layers. It also lays them in plain rock of 160 m or more above, between, or below older layers, and it keeps the older layers. Each fold is a long arch in the ground. A separate uplift raises the whole belt. Then Erode steps wear the folds down. Hard layers erode slowly and stay as long ridges, and soft layers become valleys between them. The two ends of the belt are round. A worker thread does the work, and the card shows "Eroding" after the pen goes up until the stroke is done.
+The brush bends the rock layers that are there, and the ground bends with them. Where the rock is plain, the stroke first lays its own hard and soft layers. It also lays them in plain rock of 160 m or more above, between, or below older layers, and it keeps the older layers. Each fold is a long arch in the ground. A separate uplift raises the whole belt. Then Erode steps wear the folds down. Hard layers erode slowly and stay as long ridges, and soft layers become valleys between them. A worker thread does the work, and the card shows "Eroding" after the pen goes up until the stroke is done.
 
 - Uplift takes the place of Strength and sets the rise at the high side of the belt.
 - Fold height sets the height of a full fold in the ground. If Uplift and Fold height are both 0 m, only the rock changes.
@@ -182,6 +182,10 @@ The brush bends the rock layers that are there, and the ground bends with them. 
 - Length goes from short folds to long folds.
 - Skew turns the folds away from the line of the stroke. The sign sets the side. At 0 percent, the folds follow the line.
 - Asymmetry makes one side of the belt higher than the other. Above 0 percent, the high side is on the right of the stroke, and below 0 percent, it is on the left. At 0 percent, the high ground is in the middle. The default is 60 percent.
+- The Taper row shows On or Off, and it opens a page with the switch, the length, and the graph of the taper.
+- Taper makes the two ends of the belt long, narrow, and low. While it is off, the ends are round. Taper is off by default.
+- Taper length sets the length of each end, from 1 to 4 brush radii. If the stroke is shorter than the two ends, each end gets half of its length.
+- The taper graph has a curve for the width of the belt and a curve for its height, from the tip to the full belt. A drag moves a point, a tap on the curve adds a point, and a drag off the graph removes a point. A curve has up to 7 points that move. A button below the graph resets the curve that the graph edits. Each row of folds ends at its own place near the curves, so the outline of an end is uneven. The erosion gets weaker with the height.
 - Erosion sets the strength of the erosion. At 0 percent, the folds stay whole. This setting is separate from the Erosion of Uplift.
 - Wind and Rain shadow work as for Erode.
 - Seed.

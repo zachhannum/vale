@@ -9,17 +9,18 @@ use vale_terrain::{
     COMPRESS_CURVE_RANGE, COMPRESS_FEATHER_KM, COMPRESS_FEATHER_KM_RANGE, COMPRESS_TARGET_M,
     COMPRESS_TARGET_RANGE, ChannelShape, CompressArea, ELEV_LIMIT, Elevation, FLOODPLAIN_KM,
     FLOODPLAINS_KM, FOLDS_ASYMMETRY, FOLDS_EROSION, FOLDS_FOLD_M, FOLDS_HEIGHT_M, FOLDS_INTENSITY,
-    FOLDS_LENGTH, FarSide, FoldsSpec, GROUP_STAMPS, HOTSPOT_CHAIN_AGE_MYR, HOTSPOT_CHAIN_AGE_RANGE,
-    HOTSPOT_HEIGHT_M, HOTSPOT_HEIGHT_RANGE, HOTSPOT_RADIUS_KM, HOTSPOT_SPACING,
-    HOTSPOT_SPACING_RANGE, HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot, ISLAND_FOLLOW,
-    ISLAND_FOLLOW_RANGE, ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND, ISLANDS_RADIUS_KM,
-    ISLANDS_RIDGE, Inlet, InletKind, IslandArea, Islands, LINE_SPACING, Limits, MAX_BRUSH_RADIUS,
-    MAX_RIDGE_RADIUS, MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode, Momentum,
-    MountainArea, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, ParticleSettings,
-    Plateau, Rain, RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM,
-    SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp, StampPlan,
-    TILT_ANGLE, TILT_ANGLE_RANGE, TILT_DIRECTION, TILT_EROSION, TILT_HEIGHT_M, TILT_HEIGHT_RANGE,
-    TRENCH_DIP_DEG, TRENCH_LINE_RADIUS, TiltArea, Trench, TrenchMargin, TrenchSide, talus_levels,
+    FOLDS_LENGTH, FOLDS_TAPER_LENGTH, FarSide, FoldsSpec, GROUP_STAMPS, HOTSPOT_CHAIN_AGE_MYR,
+    HOTSPOT_CHAIN_AGE_RANGE, HOTSPOT_HEIGHT_M, HOTSPOT_HEIGHT_RANGE, HOTSPOT_RADIUS_KM,
+    HOTSPOT_SPACING, HOTSPOT_SPACING_RANGE, HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot,
+    ISLAND_FOLLOW, ISLAND_FOLLOW_RANGE, ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND,
+    ISLANDS_RADIUS_KM, ISLANDS_RIDGE, Inlet, InletKind, IslandArea, Islands, LINE_SPACING, Limits,
+    MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS, MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode,
+    Momentum, MountainArea, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE,
+    ParticleSettings, Plateau, Rain, RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS,
+    SCARP_WIDTH_KM, SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp,
+    StampPlan, TILT_ANGLE, TILT_ANGLE_RANGE, TILT_DIRECTION, TILT_EROSION, TILT_HEIGHT_M,
+    TILT_HEIGHT_RANGE, TRENCH_DIP_DEG, TRENCH_LINE_RADIUS, Taper, TaperCurve, TiltArea, Trench,
+    TrenchMargin, TrenchSide, talus_levels,
 };
 
 use super::PARTICLE_STEP_MYR;
@@ -377,6 +378,13 @@ pub struct BrushSettings {
     /// How much higher one side of the belt is, from -1 to 1. Above 0, the high
     /// side is on the right of the stroke.
     pub folds_asymmetry: f64,
+    /// The belt of the folds mode has long ends, which get narrow and low.
+    /// Else its ends are round.
+    pub folds_taper: bool,
+    /// The length of a long end in brush radii, and its curves.
+    pub folds_taper_length: f64,
+    pub folds_taper_width: TaperCurve,
+    pub folds_taper_height: TaperCurve,
     /// The strength of the erosion of the folds mode, from 0 to 1.
     pub folds_erosion: f64,
     /// The height of the highest peaks of the Mountains mode, in meters.
@@ -593,6 +601,10 @@ impl Default for BrushSettings {
             folds_length: FOLDS_LENGTH,
             folds_skew: 0.0,
             folds_asymmetry: FOLDS_ASYMMETRY,
+            folds_taper: false,
+            folds_taper_length: 4.0,
+            folds_taper_width: TaperCurve::new(&[[0.0, 0.0], [0.5, 0.5]]),
+            folds_taper_height: TaperCurve::new(&[[0.0, 0.0], [0.5, 0.5]]),
             folds_erosion: FOLDS_EROSION,
             mountains_height_m: MOUNTAINS_HEIGHT_M,
             mountains_plateau: 0.0,
@@ -720,6 +732,23 @@ fn clamped(value: f64, limits: std::ops::RangeInclusive<f64>) -> f64 {
 const MIN_LOCK_RADIUS: f64 = 1e-4;
 
 impl BrushSettings {
+    /// The width curve (0) or the height curve (1) of the taper.
+    fn taper_curve(&mut self, index: usize) -> &mut TaperCurve {
+        match index {
+            0 => &mut self.folds_taper_width,
+            _ => &mut self.folds_taper_height,
+        }
+    }
+
+    /// The taper curve is not the default one.
+    pub fn taper_changed(&mut self, index: usize) -> bool {
+        self.taper_curve(index) != Self::default().taper_curve(index)
+    }
+
+    pub fn reset_taper(&mut self, index: usize) {
+        *self.taper_curve(index) = *Self::default().taper_curve(index);
+    }
+
     /// The band of the area leaves the area.
     pub fn area_subtract(&self) -> bool {
         self.area_paint == AreaPaint::Subtract
@@ -1209,6 +1238,15 @@ impl BrushSettings {
             height_m: clamped(self.folds_height_m, self.folds_height_limits()),
             fold_m: clamped(self.folds_fold_m, self.folds_fold_limits()),
             erosion: self.folds_erosion.clamp(0.0, 1.0),
+            taper: Taper {
+                length: if self.folds_taper {
+                    clamped(self.folds_taper_length, FOLDS_TAPER_LENGTH)
+                } else {
+                    0.0
+                },
+                width: self.folds_taper_width,
+                height: self.folds_taper_height,
+            },
             seed,
             limits: self.limits(),
             rain,

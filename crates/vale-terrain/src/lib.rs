@@ -94,7 +94,7 @@ pub use flow::{
 };
 pub use folds::{
     FOLDS_ASYMMETRY, FOLDS_EROSION, FOLDS_FOLD_M, FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH,
-    FoldsSpec, FoldsStroke,
+    FOLDS_TAPER_LENGTH, FoldsSpec, FoldsStroke, Taper, TaperCurve,
 };
 #[cfg(feature = "gpu")]
 pub use gpu::{GROUP_STAMPS, GpuHeightmap, RIDGE_SLOTS, Readback, SEAMOUNT_SLOTS, STAMP_SLOTS};
