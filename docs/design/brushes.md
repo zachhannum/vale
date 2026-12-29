@@ -90,7 +90,7 @@ The water of a step runs on the GPU, in compute shaders: the particles, the blur
 - The CPU can also run the water, with the same bits. It does so if the device has no suitable GPU, while the shaders compile, while the app is in the background, and after a fault of the GPU. One small difference can send a particle into another valley, so an approximate result is not enough.
 - Each particle adds its water and its direction to a cell as whole numbers of 64 bits, with 16 bits after the point. The shader makes each one from two numbers of 32 bits. The order of the particles thus has no effect.
 - A shader compiler can fuse a product with a sum, or change the order of a sum. The shader hides each result from the compiler, so each operation rounds as on the CPU. It corrects each quotient and each square root with whole numbers. The logarithm and the power are series that the CPU and the GPU share.
-- The work goes to the GPU in submits of about 1 ms, and the worker waits for each one before the next. A frame of the globe thus waits only a short time.
+- The work goes to the GPU in submits of about 0.5 ms, and the worker waits for each one before the next. A frame of the globe thus waits only a short time.
 
 #### Routing
 

@@ -69,7 +69,7 @@ const MOST: usize = 160;
 
 /// The time of one submit on the GPU, in seconds. A frame of the globe waits
 /// at most this long for the particles.
-const SUBMIT_SECONDS: f64 = 0.001;
+const SUBMIT_SECONDS: f64 = 0.0005;
 
 /// The limits of the moves of the particles between two counts.
 const MOVES: std::ops::RangeInclusive<u32> = 4..=32;
@@ -81,7 +81,7 @@ const LOST: Duration = Duration::from_secs(10);
 static PAUSED: AtomicBool = AtomicBool::new(false);
 
 /// The time between two looks at the work of the GPU.
-const LOOK: Duration = Duration::from_micros(100);
+const LOOK: Duration = Duration::from_micros(30);
 
 const STORAGE_BUFFERS: u32 = 8;
 
