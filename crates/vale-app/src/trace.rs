@@ -7,28 +7,66 @@
 //! timestamp queries. The finer spans of egui and wgpu stay out, because they make the
 //! file too large.
 
+use std::fs::File;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Mutex, OnceLock, mpsc};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tracing::level_filters::LevelFilter;
 use tracing_chrome::{ChromeLayer, ChromeLayerBuilder, FlushGuard};
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::layer::{Layered, SubscriberExt};
-use tracing_subscriber::{Layer, Registry, reload};
+use tracing_subscriber::{Registry, reload};
 
 use crate::settings::GraphicsBackend;
 
-type Chrome = Layered<ChromeLayer<Registry>, Targets, Registry>;
+type Chrome = Layered<ChromeLayer<Registry>, Registry>;
+
+/// The parts of the trace that live as long as the process. Each thread
+/// keeps the channel of the first layer that it sends a span to. Thus all
+/// the traces use one layer, and only its file changes.
+struct Installed {
+    targets: reload::Handle<Targets, Chrome>,
+    guard: Mutex<FlushGuard>,
+}
+
+/// The file of a trace. The thread that writes the trace drops it when the
+/// file is complete, and `_done` then closes its channel.
+struct TraceFile {
+    file: File,
+    _done: mpsc::Sender<()>,
+}
+
+impl Write for TraceFile {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.file.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
 
 struct Running {
     path: PathBuf,
     start: Instant,
-    _guard: FlushGuard,
+    done: mpsc::Receiver<()>,
 }
 
-static HANDLE: OnceLock<reload::Handle<Option<Chrome>, Registry>> = OnceLock::new();
+/// The longest time that the end of a trace waits for its file.
+const FILE_TIME: Duration = Duration::from_secs(10);
+
+static INSTALLED: OnceLock<Installed> = OnceLock::new();
 static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
+
+impl Installed {
+    /// Finishes the file of the trace, and sends the next spans to `writer`.
+    fn write_to(&self, writer: Box<dyn Write + Send>) {
+        let guard = self.guard.lock().unwrap_or_else(|e| e.into_inner());
+        guard.start_new(Some(writer));
+    }
+}
 
 /// The targets that go to the file.
 fn targets() -> Targets {
@@ -47,9 +85,15 @@ fn targets() -> Targets {
 /// each span is off, and costs one check of its call site. Call it one
 /// time, at the start.
 pub fn install() {
-    let (layer, handle) = reload::Layer::new(None::<Chrome>);
-    if tracing::subscriber::set_global_default(Registry::default().with(layer)).is_ok() {
-        let _ = HANDLE.set(handle);
+    let (chrome, guard) = ChromeLayerBuilder::new()
+        .writer(std::io::sink())
+        .include_args(true)
+        .build();
+    let (off, targets) = reload::Layer::new(Targets::new());
+    let subscriber = Registry::default().with(chrome).with(off);
+    if tracing::subscriber::set_global_default(subscriber).is_ok() {
+        let guard = Mutex::new(guard);
+        let _ = INSTALLED.set(Installed { targets, guard });
     }
 }
 
@@ -70,19 +114,21 @@ fn file_name() -> String {
 
 /// Starts a trace in the folder `dir`. Returns the path of the file.
 pub fn start(dir: &Path) -> Result<PathBuf, String> {
-    let handle = HANDLE.get().ok_or("The trace is not installed.")?;
+    let installed = INSTALLED.get().ok_or("The trace is not installed.")?;
     let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(run) = running.as_ref() {
         return Ok(run.path.clone());
     }
     let path = dir.join(file_name());
-    std::fs::File::create(&path).map_err(|e| e.to_string())?;
-    let (layer, guard) = ChromeLayerBuilder::new()
-        .file(&path)
-        .include_args(true)
-        .build();
-    handle
-        .reload(Some(targets().and_then(layer)))
+    let file = File::create(&path).map_err(|e| e.to_string())?;
+    let (sender, done) = mpsc::channel();
+    installed.write_to(Box::new(TraceFile {
+        file,
+        _done: sender,
+    }));
+    installed
+        .targets
+        .reload(targets())
         .map_err(|e| e.to_string())?;
     crate::log_file::write(&format!("trace start {}", path.display()));
     if let Some(state) = crate::log_file::thermal_state() {
@@ -92,7 +138,7 @@ pub fn start(dir: &Path) -> Result<PathBuf, String> {
     *running = Some(Running {
         path: path.clone(),
         start: Instant::now(),
-        _guard: guard,
+        done,
     });
     Ok(path)
 }
@@ -100,12 +146,12 @@ pub fn start(dir: &Path) -> Result<PathBuf, String> {
 /// Stops the trace and finishes its file. Returns the path of the file.
 pub fn stop() -> Option<PathBuf> {
     let run = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).take()?;
-    if let Some(handle) = HANDLE.get() {
-        let _ = handle.reload(None);
+    if let Some(installed) = INSTALLED.get() {
+        let _ = installed.targets.reload(Targets::new());
+        installed.write_to(Box::new(std::io::sink()));
     }
-    let path = run.path.clone();
-    // The guard writes the end of the file when it drops.
-    drop(run);
+    let path = run.path;
+    let _ = run.done.recv_timeout(FILE_TIME);
     crate::log_file::write(&format!("trace stop {}", path.display()));
     Some(path)
 }
@@ -251,24 +297,43 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_trace_writes_the_spans_of_vale() {
-        install();
-        let dir = tempfile::tempdir().unwrap();
-        let path = start(dir.path()).unwrap();
-        {
-            let _span = tracing::info_span!("test_span", tiles = 3).entered();
-        }
-        assert_eq!(stop(), Some(path.clone()));
-        let text = std::fs::read_to_string(&path).unwrap();
+    /// The names of the events in the trace file at `path`.
+    fn names(path: &Path) -> Vec<String> {
+        let text = std::fs::read_to_string(path).unwrap();
         let events: serde_json::Value = serde_json::from_str(&text).unwrap();
-        let names: Vec<&str> = events
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|e| e["name"].as_str())
-            .collect();
-        assert!(names.contains(&"test_span"), "{names:?}");
-        assert_eq!(stop(), None);
+        let events = events.as_array().unwrap().iter();
+        events
+            .filter_map(|e| e["name"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn each_trace_has_the_spans_of_a_thread_that_stays() {
+        install();
+        let (ask, asked) = mpsc::channel::<()>();
+        let (tell, told) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            for () in asked {
+                drop(tracing::info_span!("worker_span").entered());
+                tell.send(()).unwrap();
+            }
+        });
+        for _ in 0..3 {
+            let dir = tempfile::tempdir().unwrap();
+            let path = start(dir.path()).unwrap();
+            drop(tracing::info_span!("test_span", tiles = 3).entered());
+            ask.send(()).unwrap();
+            told.recv().unwrap();
+            assert_eq!(stop(), Some(path.clone()));
+            let names = names(&path);
+            for name in ["test_span", "worker_span"] {
+                let count = names.iter().filter(|n| *n == name).count();
+                // One event begins the span, and one ends it.
+                assert_eq!(count, 2, "{name} in {names:?}");
+            }
+            assert_eq!(stop(), None);
+        }
+        drop(ask);
+        worker.join().unwrap();
     }
 }

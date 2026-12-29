@@ -1525,6 +1525,11 @@ pub(super) fn debug_controls(ui: &mut egui::Ui, state: &mut AppState) {
     ui.label(globe.stats.gpu_line());
     ui.label(globe.stats.frame_time_line());
     ui.checkbox(&mut globe.glass, "Glass cards");
+    if let Some(mut on) = globe.particles_on_gpu()
+        && ui.checkbox(&mut on, "Particles on GPU").changed()
+    {
+        globe.set_particles_on_gpu(on);
+    }
     match globe.stats.last() {
         Some(stroke) => {
             ui.label(stroke.title());

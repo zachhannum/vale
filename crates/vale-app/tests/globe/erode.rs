@@ -1029,3 +1029,127 @@ fn the_brush_panel_has_the_rivers_of_the_erode_mode_with_particles() {
     assert!(h.query_all_by_label("Bends").next().is_some());
     assert!(h.query_all_by_label("Deposition").next().is_none());
 }
+
+/// A stroke that moves, so that the window of the particles moves with it.
+fn particle_stroke(h: &mut Harness<'static, AppState>) -> Vec<u16> {
+    let c = h.state().globe.rect.center();
+    button(h, egui::PointerButton::Primary, c, true);
+    for i in 0..60 {
+        h.event(egui::Event::PointerMoved(
+            c + egui::vec2(3.0 * i as f32, 0.0),
+        ));
+        h.step();
+    }
+    button(h, egui::PointerButton::Primary, c, false);
+    while h.state().globe.busy() {
+        h.step();
+    }
+    h.run_steps(2);
+    all_levels(h)
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_stroke_with_particles_is_equal_on_the_gpu_and_on_the_cpu() {
+    let _gpu = one_gpu_test();
+    let mut h = island_harness_on(headless::hardware_setup(), 2048, 0.7, 2.0);
+    let globe = &mut h.state_mut().globe;
+    globe.tool = Tool::Brush;
+    globe.brush.mode = Mode::Erode;
+    globe.brush.size_points = 60.0;
+    globe.brush.erode_particles = true;
+    h.run_steps(2);
+    if h.state().globe.particles_on_gpu().is_none() {
+        eprintln!("skipped: no hardware GPU");
+        return;
+    }
+    let before = all_levels(&h);
+    let gpu = particle_stroke(&mut h);
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    let again = particle_stroke(&mut h);
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    h.state_mut().globe.set_particles_on_gpu(false);
+    let cpu = particle_stroke(&mut h);
+    assert!(gpu != before);
+    assert!(gpu == again, "two equal strokes differ");
+    assert!(gpu == cpu, "the GPU and the CPU differ");
+}
+
+/// Prints the frame times of a stroke with particles and a brush radius of
+/// 400 km, with the particles on the CPU and on the GPU.
+#[test]
+#[ignore = "manual"]
+fn manual_frame_times_of_particles() {
+    let _gpu = one_gpu_test();
+    let mut h = island_harness_on(headless::hardware_setup(), 8192, 0.7, 2.0);
+    h.state_mut().globe.tool = Tool::Brush;
+    choose_mode(&mut h, Mode::Erode);
+    let globe = &mut h.state_mut().globe;
+    globe.brush.erode_particles = true;
+    // The worker always has a step to do.
+    globe.brush.strength_m = *globe.brush.strength_limits().end();
+    globe.set_rivers_sync(false);
+    let per_point =
+        globe.brush.radius_km(globe.radius(), 6371.0) / f64::from(globe.brush.size_points);
+    globe.brush.size_points = (400.0 / per_point) as f32;
+    h.run_steps(5);
+    let c = h.state().globe.rect.center();
+    let frame = |h: &mut Harness<'static, AppState>, along: f32| {
+        let start = std::time::Instant::now();
+        h.event(egui::Event::PointerMoved(c + egui::vec2(along, 1.0)));
+        h.step();
+        let time = start.elapsed().as_secs_f64();
+        std::thread::sleep(std::time::Duration::from_secs_f64(
+            (1.0 / 60.0 - time).max(0.0),
+        ));
+        1000.0 * time
+    };
+    let print = |name: &str, mut times: Vec<f64>| {
+        times.sort_by(f64::total_cmp);
+        let at = |part: usize| times[(times.len() - 1) * part / 100];
+        eprintln!(
+            "{name}: frames of {:.1} ms (median), {:.1} ms (95 percent), {:.1} ms (longest), {} frames",
+            at(50),
+            at(95),
+            at(100),
+            times.len()
+        );
+    };
+    let idle = (0..240)
+        .map(|i| frame(&mut h, 60.0 * (i as f32 * 0.05).sin()))
+        .collect();
+    print("no stroke", idle);
+    for (name, on) in [
+        ("compile", true),
+        ("CPU", false),
+        ("GPU", true),
+        ("CPU", false),
+        ("GPU", true),
+    ] {
+        h.state_mut().globe.set_particles_on_gpu(on);
+        button(&mut h, egui::PointerButton::Primary, c, true);
+        let start = std::time::Instant::now();
+        let mut times = Vec::new();
+        while start.elapsed().as_secs_f64() < 6.0 {
+            times.push(frame(
+                &mut h,
+                60.0 * (3.0 * start.elapsed().as_secs_f32()).sin(),
+            ));
+        }
+        print(name, times);
+        let globe = &h.state().globe;
+        eprintln!(
+            "  a brush of {:.0} km on {} cells",
+            globe.brush.radius_km(globe.radius(), 6371.0),
+            globe.erode_window().map_or(0, |window| window.cells)
+        );
+        button(&mut h, egui::PointerButton::Primary, c, false);
+        while h.state().globe.busy() {
+            h.step();
+        }
+        assert!(h.state_mut().globe.undo());
+        h.run_steps(5);
+    }
+}

@@ -1,4 +1,7 @@
-//! The queue of a flood.
+//! The queues of a flood.
+
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
 /// The number of bits of a key.
 const BITS: usize = 64;
@@ -85,11 +88,99 @@ impl FloodQueue {
     }
 }
 
+/// The end of the list of a band.
+const NONE: u32 = u32::MAX;
+
+/// A `FloodQueue` for a flood that puts each cell in one time, from level 0
+/// up. It gives the cells in the same order in less time.
+///
+/// Each band of levels keeps a list of its cells. Only the lowest band with
+/// cells has them in order.
+pub(crate) struct BandQueue {
+    /// The number of bands for one meter.
+    scale: f64,
+    /// The last cell that went into each band.
+    bands: Vec<u32>,
+    /// The key of each cell, and the cell that went into its band before it.
+    cells: Vec<(u64, u32)>,
+    /// The open band.
+    band: usize,
+    /// The cells that the open band had at its start, from the highest one.
+    sorted: Vec<(u64, u32)>,
+    /// The cells that went into the open band later: the key, the number of
+    /// the push, and the cell.
+    late: BinaryHeap<Reverse<(u64, u32, u32)>>,
+    pushes: u32,
+}
+
+impl BandQueue {
+    /// A queue for the cells from 0 to `count`. `top` is about the highest
+    /// level. A cell can be higher.
+    pub(crate) fn new(count: usize, top: f64) -> BandQueue {
+        let bands = (count / 2).max(1);
+        let mut queue = BandQueue {
+            scale: bands as f64 / top.max(1.0),
+            bands: vec![NONE; bands],
+            cells: vec![(0, NONE); count],
+            band: 0,
+            sorted: Vec::new(),
+            late: BinaryHeap::new(),
+            pushes: 0,
+        };
+        queue.open(0);
+        queue
+    }
+
+    pub(crate) fn push(&mut self, at: f64, cell: u32) {
+        let band = ((at * self.scale) as usize).min(self.bands.len() - 1);
+        debug_assert!(band >= self.band, "a cell below the flood");
+        if band == self.band {
+            self.late.push(Reverse((key(at), self.pushes, cell)));
+            self.pushes += 1;
+        } else {
+            self.cells[cell as usize] = (key(at), self.bands[band]);
+            self.bands[band] = cell;
+        }
+    }
+
+    fn open(&mut self, band: usize) {
+        self.band = band;
+        let mut cell = self.bands[band];
+        while cell != NONE {
+            let (key, before) = self.cells[cell as usize];
+            self.sorted.push((key, cell));
+            cell = before;
+        }
+        // The list starts with the last cell, and the sort keeps the order of
+        // the cells at one level.
+        self.sorted.sort_by_key(|&(key, _)| Reverse(key));
+    }
+
+    pub(crate) fn pop(&mut self) -> Option<(f64, u32)> {
+        loop {
+            // A late cell went in after each sorted cell of its level.
+            let late = self.late.peek().map(|&Reverse((key, ..))| key);
+            if let Some(&(key, cell)) = self.sorted.last()
+                && late.is_none_or(|late| key <= late)
+            {
+                self.sorted.pop();
+                return Some((level(key), cell));
+            }
+            if let Some(Reverse((key, _, cell))) = self.late.pop() {
+                return Some((level(key), cell));
+            }
+            let next = self.bands[self.band + 1..]
+                .iter()
+                .position(|&c| c != NONE)?;
+            self.open(self.band + 1 + next);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::flow::Low;
-    use std::collections::BinaryHeap;
 
     #[test]
     fn the_queue_gives_the_cells_in_the_order_of_a_heap() {
@@ -126,6 +217,40 @@ mod tests {
                 }
             }
             assert_eq!(queue.pop(), None);
+        }
+    }
+
+    #[test]
+    fn the_bands_give_the_cells_in_the_order_of_the_flood_queue() {
+        for (seed, step) in [(1u32, 0.0), (2, 1e-4), (3, 0.5), (4, 40.0)] {
+            let count = 3000;
+            let mut random = seed;
+            let mut draw = || {
+                random = crate::flow::mix(random.wrapping_add(seed));
+                f64::from(random % 1000)
+            };
+            let mut flood = FloodQueue::new();
+            // Some cells are above the top.
+            let mut bands = BandQueue::new(count, 200.0);
+            let mut pushes = 0;
+            for _ in 0..500 {
+                let at = (draw() - 400.0).max(0.0) * 0.5;
+                flood.push(at, pushes);
+                bands.push(at, pushes);
+                pushes += 1;
+            }
+            while let Some((at, cell)) = flood.pop() {
+                assert_eq!(bands.pop(), Some((at, cell)));
+                for _ in 0..2 {
+                    if (pushes as usize) < count {
+                        let up = at + (draw() % 8.0) * step;
+                        flood.push(up, pushes);
+                        bands.push(up, pushes);
+                        pushes += 1;
+                    }
+                }
+            }
+            assert_eq!(bands.pop(), None);
         }
     }
 }

@@ -9,6 +9,7 @@
 mod particle_step;
 
 use std::f64::consts::FRAC_PI_2;
+use std::sync::Arc;
 
 pub use particle_step::ParticleBrush;
 
@@ -27,6 +28,7 @@ use crate::heightmap::{
 use crate::margin::{reach_window, window_reach};
 use crate::math::{V3, add, dot, normalize};
 use crate::par;
+use crate::particles::RunWater;
 use crate::rain::{Rain, TRACE_SPACING};
 use crate::rock::{ErodeRock, RockMap, same_rock};
 
@@ -1144,6 +1146,8 @@ pub struct Erosion {
     elevation: Elevation,
     /// The water of the steps with particles.
     water: Option<Box<particle_step::Water>>,
+    /// The device that runs the water. `None`: the CPU.
+    water_device: Option<Arc<dyn RunWater>>,
     /// The rock layers. `None`: all the ground erodes at one rate.
     rock: Option<ErodeRock>,
 }
@@ -1269,6 +1273,7 @@ impl Erosion {
             let moved = |water: &particle_step::Water| Box::new(water.moved(window.cells, from));
             erosion.water = self.water.as_deref().map(moved);
         }
+        erosion.water_device = self.water_device.clone();
         erosion.rock = self.rock.as_ref().map(ErodeRock::moved);
         erosion
     }
@@ -1312,6 +1317,7 @@ impl Erosion {
             dry: None,
             elevation,
             water: None,
+            water_device: None,
             rock: None,
         }
     }

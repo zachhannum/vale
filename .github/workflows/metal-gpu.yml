@@ -32,7 +32,9 @@ jobs:
           key: metal-gpu
 
       - name: Build the tests
-        run: cargo test -p vale-app --test globe --no-run
+        run: |
+          cargo test -p vale-app --test globe --no-run
+          cargo test -p vale-terrain --features gpu --test gpu --no-run
 
       # With `WGPU_BACKEND`, wgpu finds only Metal adapters, and a test fails
       # if there is none. Each test prints its adapter.
@@ -48,6 +50,12 @@ jobs:
             a_stroke_draws_again_only_its_rectangle \
             a_stroke_across_a_stop_line \
             2>&1 | tee "$RUNNER_TEMP/tests.txt"
+
+      - name: Compare the particles on Metal with the CPU
+        if: ${{ !cancelled() }}
+        env:
+          WGPU_BACKEND: metal
+        run: cargo test -p vale-terrain --features gpu --test gpu -- --ignored --skip manual_ --nocapture particles
 
       - name: Make sure that the tests used Metal
         if: ${{ !cancelled() }}
