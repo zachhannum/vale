@@ -1632,7 +1632,7 @@ fn the_terrain_cell_has_the_folds_mode_and_its_settings() {
 #[test]
 fn the_taper_graph_of_the_folds_mode_edits_its_curves() {
     use vale_app::ui::pad::{TAPER, TAPER_LENGTH, TAPER_PAGE};
-    use vale_app::ui::taper::{CURVES, GRAPH, place, plot};
+    use vale_app::ui::taper::{CURVES, GRAPH, RESETS, place, plot};
     let mut h = pad(BOARDS[0]);
     open_group(&mut h, ModeGroup::Terrain);
     show_section(&mut h, "Folds");
@@ -1654,6 +1654,7 @@ fn the_taper_graph_of_the_folds_mode_edits_its_curves() {
     let width = |h: &Pad| h.state().globe.brush.folds_taper_width;
     let height = |h: &Pad| h.state().globe.brush.folds_taper_height;
     let before = height(&h);
+    let default = width(&h);
     // A drag moves the point in the middle.
     let (from, to) = (at(&h, [0.5, 0.5]), at(&h, [0.3, 0.8]));
     drag(&mut h, from, to, None);
@@ -1684,6 +1685,13 @@ fn the_taper_graph_of_the_folds_mode_edits_its_curves() {
     assert!(tip[0] == 0.0 && (tip[1] - 0.4).abs() < 0.03, "{tip:?}");
     assert_eq!(width(&h), width_before);
     screenshot::save(&mut h, "pad-folds-taper-height");
+    // The reset changes only the curve that the graph edits.
+    tap(&mut h, RESETS[1]);
+    assert_eq!(height(&h), before);
+    assert_eq!(width(&h), width_before);
+    tap(&mut h, CURVES[0]);
+    tap(&mut h, RESETS[0]);
+    assert_eq!(width(&h), default);
     // The back button shows the settings of the mode.
     tap(&mut h, "Back to Brush");
     assert!(control(&h, GRAPH).is_none());

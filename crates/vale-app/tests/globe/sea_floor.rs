@@ -1791,7 +1791,7 @@ fn the_brush_panel_has_the_folds_mode_and_its_settings() {
 
 #[test]
 fn the_brush_panel_has_the_taper_graph_of_the_folds_mode() {
-    use vale_app::ui::taper::{GRAPH, place, plot};
+    use vale_app::ui::taper::{GRAPH, RESETS, place, plot};
     let mut h = harness();
     h.state_mut().globe.tool = Tool::Brush;
     h.state_mut().globe.brush.mode = Mode::Folds;
@@ -1829,6 +1829,10 @@ fn the_brush_panel_has_the_taper_graph_of_the_folds_mode() {
         (moved[0] - 0.4).abs() < 0.02 && (moved[1] - 0.8).abs() < 0.02,
         "{moved:?}"
     );
+    h.get_by_label(RESETS[0]).click();
+    h.run_steps(2);
+    let reset = h.state().globe.brush.folds_taper_width.points()[1];
+    assert_eq!(reset, [0.5, 0.5]);
 }
 
 /// A harness in the folds mode, on land.

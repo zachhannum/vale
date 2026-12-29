@@ -732,6 +732,23 @@ fn clamped(value: f64, limits: std::ops::RangeInclusive<f64>) -> f64 {
 const MIN_LOCK_RADIUS: f64 = 1e-4;
 
 impl BrushSettings {
+    /// The width curve (0) or the height curve (1) of the taper.
+    fn taper_curve(&mut self, index: usize) -> &mut TaperCurve {
+        match index {
+            0 => &mut self.folds_taper_width,
+            _ => &mut self.folds_taper_height,
+        }
+    }
+
+    /// The taper curve is not the default one.
+    pub fn taper_changed(&mut self, index: usize) -> bool {
+        self.taper_curve(index) != Self::default().taper_curve(index)
+    }
+
+    pub fn reset_taper(&mut self, index: usize) {
+        *self.taper_curve(index) = *Self::default().taper_curve(index);
+    }
+
     /// The band of the area leaves the area.
     pub fn area_subtract(&self) -> bool {
         self.area_paint == AreaPaint::Subtract

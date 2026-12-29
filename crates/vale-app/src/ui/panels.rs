@@ -517,6 +517,10 @@ fn taper_menu(ui: &mut egui::Ui, brush: &mut BrushSettings) {
         taper::set_active(ui.ctx(), active);
         let curves = [&mut brush.folds_taper_width, &mut brush.folds_taper_height];
         taper::editor(ui, None, &taper::DESKTOP, curves);
+        let reset = egui::Button::new(taper::RESETS[active]);
+        if ui.add_enabled(brush.taper_changed(active), reset).clicked() {
+            brush.reset_taper(active);
+        }
     });
 }
 

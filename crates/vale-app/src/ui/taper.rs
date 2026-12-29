@@ -12,6 +12,8 @@ use super::pad::widgets::{self, Controls};
 pub const GRAPH: &str = "Taper graph";
 /// The curves of the graph, in the order of their choices.
 pub const CURVES: [&str; 2] = ["Width", "Height"];
+/// The buttons that reset the curves, in the order of `CURVES`.
+pub const RESETS: [&str; 2] = ["Reset width", "Reset height"];
 
 /// A point that is dragged this far off the graph goes away on release.
 const PULL: f32 = 28.0;

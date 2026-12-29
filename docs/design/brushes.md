@@ -185,7 +185,7 @@ The brush bends the rock layers that are there, and the ground bends with them. 
 - The Taper row shows On or Off, and it opens a page with the switch, the length, and the graph of the taper.
 - Taper makes the two ends of the belt long, narrow, and low. While it is off, the ends are round. Taper is off by default.
 - Taper length sets the length of each end, from 1 to 4 brush radii. If the stroke is shorter than the two ends, each end gets half of its length.
-- The taper graph has a curve for the width of the belt and a curve for its height, from the tip to the full belt. A drag moves a point, a tap on the curve adds a point, and a drag off the graph removes a point. A curve has up to 7 points that move. Each row of folds ends at its own place near the curves, so the outline of an end is uneven. The erosion gets weaker with the height.
+- The taper graph has a curve for the width of the belt and a curve for its height, from the tip to the full belt. A drag moves a point, a tap on the curve adds a point, and a drag off the graph removes a point. A curve has up to 7 points that move. A button below the graph resets the curve that the graph edits. Each row of folds ends at its own place near the curves, so the outline of an end is uneven. The erosion gets weaker with the height.
 - Erosion sets the strength of the erosion. At 0 percent, the folds stay whole. This setting is separate from the Erosion of Uplift.
 - Wind and Rain shadow work as for Erode.
 - Seed.

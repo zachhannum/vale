@@ -4459,6 +4459,12 @@ fn taper_rows(ui: &mut egui::Ui, controls: &mut Controls, brush: &mut BrushSetti
     }
     let curves = [&mut brush.folds_taper_width, &mut brush.folds_taper_height];
     taper::editor(ui, Some(controls), &taper::PAD, curves);
+    let index = taper::active(ui.ctx());
+    let changed = brush.taper_changed(index);
+    ui.add_space(8.0);
+    if widgets::button_row(ui, controls, taper::RESETS[index], changed).clicked() {
+        brush.reset_taper(index);
+    }
 }
 
 /// Sets `value` to a new value of a control.
