@@ -15,7 +15,7 @@ Each mode has a largest radius, its cap. The cap is a distance on a world of the
 | --- | --- | --- |
 | Raise, Lower, Smooth, Flatten, Paint, Noise, Warp, Push, Ocean ridge | 1,911 km | 0.3 rad |
 | Erode, Compress | 1,000 km | 0.3 rad |
-| Uplift, Terrace, Shape, Island, Abyssal hills, Weather | 500 km | 0.3 rad |
+| Uplift, Terrace, Shape, Island, Tilt, Abyssal hills, Weather | 500 km | 0.3 rad |
 | Carve, Ridge, Deposit, Coastline, Range, Folds, Mountains, Seamounts, Margin | 300 km | 0.3 rad |
 | Basin | 400 km | 0.3 rad |
 | Plateau | 750 km | 0.3 rad |
@@ -399,6 +399,24 @@ Compress lowers the ground of a painted area and keeps the shape of its relief. 
 - Target is the new height of the peak.
 - Curve. At 0, each height above the base scales by one factor. At 100 percent, low ground keeps almost all its height and high ground drops most.
 - Feather is the width of a blend inside the edge of the area.
+
+#### Tilt
+
+Tilt lays tilted layers of rock under a painted area, raises the ground, and erodes it. The edges of the hard layers stay as long ridges. Each ridge has a steep side and a gentle side, and the gentle side follows the layer down. The soft layers between them become valleys. It is an area brush and a held stroke.
+
+Where the rock is plain, the stroke lays its own hard and soft layers, with random thicknesses and hardnesses from the seed. Where the rock has layers, the stroke tilts them, and its own layers fill the plain rock around them. The layers bend, and each one has its own bends, so the ridges are curved and are not parallel. Cracks and weak parts cross the hard layers, so rivers cut gaps through the ridges.
+
+The sizes of the bends and the thicknesses of the layers do not follow the brush radius. The layers keep their places while the area grows. While you paint, the worker makes the erosion with fewer steps. After the pen goes up, it builds the area with all the steps.
+
+- Height takes the place of Strength. It is the rise of the ground before the erosion. The rise fades out at the edge of the area and near the coast.
+- Angle is the angle between the layers and the horizontal. A small angle gives wide ridges that are far apart.
+- Direction is the compass direction in which the layers go down.
+- Erosion sets the strength of the erosion. It can cut valleys a short distance past the edge of the area.
+- Seed.
+
+If Height is 0 m and Erosion is 0 percent, only the rock changes, and the rock overlay turns on. A later Erode stroke then cuts the ridges out. If the rock layers are off, the stroke makes the same kind of ground, and it saves no rock.
+
+The mode has no Hardness and no Flow. The sea floor does not rise.
 
 #### Floor and Ceiling
 
