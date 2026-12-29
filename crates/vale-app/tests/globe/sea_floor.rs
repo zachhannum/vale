@@ -2996,6 +2996,7 @@ fn each_mode_paints_a_range_with_no_sea_or_no_land() {
         Mountains,
         Island,
         Compress,
+        Tilt,
         Push,
         Noise,
         Basin,

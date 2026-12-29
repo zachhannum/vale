@@ -1488,15 +1488,63 @@ fn the_tool_strip_has_the_range_mode() {
 }
 
 #[test]
+fn the_terrain_cell_has_the_tilt_mode_and_its_settings() {
+    use vale_app::strip::Slider;
+    use vale_app::ui::pad::{AREA_PAINT, TILT_DIRECTION, slider_label};
+    for board in [(1133.0, 744.0), BOARDS[0]] {
+        let mut h = pad(board);
+        choose_mode(&mut h, panels::TILT);
+        assert_eq!(h.state().globe.brush.mode, Mode::Tilt);
+        assert!(control(&h, "Strip size").is_some());
+        assert!(control(&h, "Strip angle").is_some());
+        assert!(control(&h, AREA_PAINT).is_some());
+        tap(&mut h, "Brush settings");
+        screenshot::save(&mut h, &format!("pad-tilt-{}", board.1));
+        check_controls(&h, "the Tilt mode");
+        for row in ["Brush hardness", "Brush flow"] {
+            assert!(row_of(&h, row).is_none(), "{row}");
+        }
+        assert_eq!(slider_label(Mode::Tilt, Slider::Strength), "Height");
+        for (row, text, value) in [
+            ("Brush strength", "0", 0.0),
+            ("Brush strength", "9000", 1000.0),
+            ("Brush angle", "0.5", 0.5),
+            ("Brush angle", "90", 5.0),
+            ("Brush erosion", "80", 0.8),
+        ] {
+            scroll_brush_to(&mut h, &format!("{row} value"));
+            type_value(&mut h, row, text);
+            let brush = h.state().globe.brush;
+            let got = match row {
+                "Brush strength" => brush.tilt_height_m,
+                "Brush angle" => brush.tilt_angle,
+                _ => brush.tilt_erosion,
+            };
+            assert!((got - value).abs() < 1e-6, "{row} {text}: {got}");
+        }
+        for row in [TILT_DIRECTION, "Brush seed value"] {
+            scroll_brush_to(&mut h, row);
+            assert!(control(&h, row).is_some(), "{row}");
+        }
+        // A tap at the right end of the dial is east.
+        scroll_brush_to(&mut h, TILT_DIRECTION);
+        let dial = control(&h, TILT_DIRECTION).unwrap();
+        crate::pad::dock::tap_at(&mut h, dial.right_center() - egui::vec2(24.0, 0.0));
+        assert_eq!(h.state().globe.brush.tilt_direction, 90.0);
+        screenshot::save(&mut h, &format!("pad-tilt-direction-{}", board.1));
+    }
+}
+
+#[test]
 fn the_terrain_cell_has_the_folds_mode_and_its_settings() {
     for board in [(1133.0, 744.0), BOARDS[0]] {
         let mut h = pad(board);
         open_group(&mut h, ModeGroup::Terrain);
         show_section(&mut h, "Folds");
-        // Each of the 9 modes of the section fits on the screen.
+        // Each of the 10 modes of the section fits on the screen.
         let screen = h.state().pad.rects.unwrap().screen;
         assert!(screen.contains_rect(menu_of(&h)), "{:?}", menu_of(&h));
-        for (name, ..) in &ModeGroup::Terrain.modes()[..9] {
+        for (name, ..) in &ModeGroup::Terrain.modes()[..10] {
             let row = control(&h, name).unwrap();
             assert!(menu_of(&h).contains_rect(row), "{name}: {row:?}");
         }

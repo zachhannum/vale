@@ -475,6 +475,39 @@ fn the_brush_panel_has_the_compress_mode_and_its_sliders() {
     assert_eq!(h.state().globe.brush.compress_feather_km, 120.0);
 }
 
+#[test]
+fn the_brush_panel_has_the_tilt_mode_and_its_settings() {
+    use vale_app::ui::panels::{TILT, TILT_DIRECTION};
+    let mut h = harness();
+    h.state_mut().globe.tool = Tool::Brush;
+    h.run_steps(2);
+    assert!(h.query_all_by_label(TILT_DIRECTION).next().is_none());
+    h.get_by_label(TILT).click();
+    h.run_steps(2);
+    assert_eq!(h.state().globe.brush.mode, Mode::Tilt);
+    for name in [
+        "Radius",
+        "Height",
+        "Angle",
+        TILT_DIRECTION,
+        "Erosion",
+        "Seed",
+        "Add",
+        "Subtract",
+    ] {
+        assert!(h.query_all_by_label(name).next().is_some(), "{name}");
+    }
+    for name in ["Hardness", "Flow", "Strength", "Wind", "Apply"] {
+        assert!(h.query_all_by_label(name).next().is_none(), "{name}");
+    }
+    set_slider(&mut h, "Angle", 2.0);
+    set_slider(&mut h, TILT_DIRECTION, 45.0);
+    set_slider(&mut h, "Height", 300.0);
+    let brush = h.state().globe.brush;
+    assert_eq!((brush.tilt_angle, brush.tilt_direction), (2.0, 45.0));
+    assert!((brush.tilt_height_m - 300.0).abs() < 1.0);
+}
+
 /// Writes an image of a ridge after warp strokes, for a person to look at.
 #[test]
 #[ignore]

@@ -164,7 +164,7 @@ impl Globe {
                             let _span = tracing::info_span!("heightmap.fill_coast_holes").entered();
                             self.map.fill_coast_holes();
                         }
-                        if let Some(rock) = active.folds.take().and_then(|f| f.rock) {
+                        if let Some(rock) = self.stroke_rock() {
                             self.map.set_rock(Some(rock));
                         }
                         self.request_rivers();

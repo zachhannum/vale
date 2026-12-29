@@ -329,7 +329,7 @@ fn the_handle_changes_the_width_of_the_dock_and_a_wide_dock_names_each_tab() {
 }
 
 /// A tap of a finger on the canvas, at `pos`.
-fn tap_at(h: &mut Pad, pos: Pos2) {
+pub(crate) fn tap_at(h: &mut Pad, pos: Pos2) {
     touch(h, egui::TouchPhase::Start, pos, None);
     h.step();
     touch(h, egui::TouchPhase::End, pos, None);

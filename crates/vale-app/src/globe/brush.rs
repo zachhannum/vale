@@ -18,7 +18,8 @@ use vale_terrain::{
     MountainArea, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, ParticleSettings,
     Plateau, Rain, RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM,
     SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp, StampPlan,
-    TRENCH_DIP_DEG, TRENCH_LINE_RADIUS, Trench, TrenchMargin, TrenchSide, talus_levels,
+    TILT_ANGLE, TILT_ANGLE_RANGE, TILT_DIRECTION, TILT_EROSION, TILT_HEIGHT_M, TILT_HEIGHT_RANGE,
+    TRENCH_DIP_DEG, TRENCH_LINE_RADIUS, TiltArea, Trench, TrenchMargin, TrenchSide, talus_levels,
 };
 
 use super::math::{V3, add, angle, arc_motion, normalize, scale};
@@ -145,6 +146,10 @@ pub const FOLDS_SKEW: std::ops::RangeInclusive<f64> = -1.0..=1.0;
 /// The limits of the asymmetry of the belt of the folds mode.
 pub const FOLDS_UNEVEN: std::ops::RangeInclusive<f64> = -1.0..=1.0;
 
+/// The limits of the angle of the Tilt mode in degrees, and of its height in
+/// meters.
+pub const TILT_ANGLES: std::ops::RangeInclusive<f64> = TILT_ANGLE_RANGE.0..=TILT_ANGLE_RANGE.1;
+pub const TILT_HEIGHT: std::ops::RangeInclusive<f64> = TILT_HEIGHT_RANGE.0..=TILT_HEIGHT_RANGE.1;
 /// The limits of the target of the Compress mode in meters, of its curve,
 /// and of its feather in kilometers.
 pub const COMPRESS_TARGET_LIMITS: std::ops::RangeInclusive<f64> =
@@ -459,6 +464,14 @@ pub struct BrushSettings {
     pub compress_target_m: f64,
     pub compress_curve: f64,
     pub compress_feather_km: f64,
+    /// The angle of the layers of the Tilt mode in degrees, and the direction
+    /// in which they go down, in degrees clockwise from north.
+    pub tilt_angle: f64,
+    pub tilt_direction: f64,
+    /// The rise of the ground of the Tilt mode in meters, and the strength of
+    /// its erosion, from 0 to 1. With both at 0, only the rock changes.
+    pub tilt_height_m: f64,
+    pub tilt_erosion: f64,
     /// The height of the top of the plateau mode above the floor when the
     /// plateau forms, in meters.
     pub plateau_height_m: f64,
@@ -614,6 +627,10 @@ impl Default for BrushSettings {
             compress_target_m: COMPRESS_TARGET_M,
             compress_curve: COMPRESS_CURVE,
             compress_feather_km: COMPRESS_FEATHER_KM,
+            tilt_angle: TILT_ANGLE,
+            tilt_direction: TILT_DIRECTION,
+            tilt_height_m: TILT_HEIGHT_M,
+            tilt_erosion: TILT_EROSION,
             plateau_height_m: PLATEAU_HEIGHT_M,
             plateau_age_myr: PLATEAU_AGE_MYR,
             trench_depth_m: 2000.0,
@@ -685,6 +702,7 @@ pub fn needs_height(mode: Mode) -> bool {
             | Mountains
             | Island
             | Compress
+            | Tilt
             | Coastline
     )
 }
@@ -704,10 +722,10 @@ impl BrushSettings {
     }
 
     /// The stroke paints a band of an area: a stroke of the Mountains,
-    /// Island, or Compress mode, or of the Basin mode with no river.
+    /// Island, Compress, or Tilt mode, or of the Basin mode with no river.
     pub fn paints_area(&self) -> bool {
         match self.mode {
-            Mode::Mountains | Mode::Island | Mode::Compress => true,
+            Mode::Mountains | Mode::Island | Mode::Compress | Mode::Tilt => true,
             Mode::Basin => self.area_paint != AreaPaint::River,
             _ => false,
         }
@@ -790,6 +808,8 @@ impl BrushSettings {
         let (uplift, fold) = (self.folds_height_limits(), self.folds_fold_limits());
         clamp(&mut self.folds_height_m, uplift);
         clamp(&mut self.folds_fold_m, fold);
+        let tilt = self.tilt_height_limits();
+        clamp(&mut self.tilt_height_m, tilt);
         clamp(&mut self.seamount_height_m, seamount);
         clamp(&mut self.margin_shelf_m, shelf);
         clamp(&mut self.hotspot_height_m, hotspot);
@@ -911,6 +931,11 @@ impl BrushSettings {
     /// The limits of the height of a full fold of the folds mode, in meters.
     pub fn folds_fold_limits(&self) -> std::ops::RangeInclusive<f64> {
         self.in_span(FOLDS_FOLD)
+    }
+
+    /// The limits of the height of the Tilt mode, in meters.
+    pub fn tilt_height_limits(&self) -> std::ops::RangeInclusive<f64> {
+        self.in_span(TILT_HEIGHT)
     }
 
     /// The limits of the height of the highest peaks of the Mountains mode, in
@@ -1227,6 +1252,23 @@ impl BrushSettings {
         }
     }
 
+    /// The settings of the area of the Tilt mode. `world_km` is the radius of
+    /// the world.
+    pub fn tilt_area(&self, rings: Vec<Vec<V3>>, anchor: V3, world_km: f64, seed: u32) -> TiltArea {
+        TiltArea {
+            rings,
+            anchor,
+            angle: clamped(self.tilt_angle, TILT_ANGLES),
+            direction: self.tilt_direction,
+            height_m: clamped(self.tilt_height_m, self.tilt_height_limits()),
+            erosion: self.tilt_erosion.clamp(0.0, 1.0),
+            world_km,
+            seed,
+            limits: self.limits(),
+            draft: false,
+        }
+    }
+
     /// The settings of a basin. `world_km` is the radius of the world. The
     /// height is the strength. The channels have the default width.
     pub fn basin_spec(&self, world_km: f64, seed: u32, rain: Rain) -> BasinSpec {
@@ -1416,7 +1458,7 @@ pub fn max_radius_km(mode: Mode) -> f64 {
         Mode::Coastline => 300.0,
         Mode::Compress => 1000.0,
         Mode::Range | Mode::Folds | Mode::Mountains => 300.0,
-        Mode::Island => 500.0,
+        Mode::Island | Mode::Tilt => 500.0,
         Mode::Basin => 400.0,
         Mode::Plateau => 750.0,
         Mode::Seamounts => 300.0,
@@ -1571,7 +1613,9 @@ impl Tip<'_> {
                 | Mode::Hotspot
                 | Mode::IslandChain
                 | Mode::Trench => (input / FIXED_FLOW).min(1.0) * self.brush.flow,
-                Mode::Mountains | Mode::Island | Mode::Compress => (input / FIXED_FLOW).min(1.0),
+                Mode::Mountains | Mode::Island | Mode::Compress | Mode::Tilt => {
+                    (input / FIXED_FLOW).min(1.0)
+                }
                 // These modes move toward a target, so each stamp does less.
                 Mode::Flatten => flow * self.brush.flatten_rate,
                 Mode::Smooth | Mode::Terrace | Mode::Deposit | Mode::Coastline => flow * 0.3,
@@ -1846,7 +1890,8 @@ fn stamp_cost(plan: &StampPlan) -> usize {
         | Mode::Coastline
         | Mode::Mountains
         | Mode::Island
-        | Mode::Compress => 1,
+        | Mode::Compress
+        | Mode::Tilt => 1,
     }
 }
 
@@ -2567,6 +2612,7 @@ mod tests {
             (Mode::Folds, 300.0, MAX_BRUSH_RADIUS),
             (Mode::Mountains, 300.0, MAX_BRUSH_RADIUS),
             (Mode::Island, 500.0, MAX_BRUSH_RADIUS),
+            (Mode::Tilt, 500.0, MAX_BRUSH_RADIUS),
             (Mode::Basin, 400.0, MAX_BRUSH_RADIUS),
             (Mode::Plateau, 750.0, MAX_BRUSH_RADIUS),
             (Mode::Seamounts, 300.0, MAX_BRUSH_RADIUS),
@@ -2826,6 +2872,31 @@ mod tests {
         (brush.island_height_m, brush.island_follow) = (0.0, -1.0);
         let a = area(&brush);
         assert_eq!((a.height_m, a.follow), (ISLANDS_HEIGHT_RANGE.0, 0.0));
+    }
+
+    #[test]
+    fn the_tilt_area_has_its_settings_in_their_limits() {
+        let mut brush = BrushSettings {
+            mode: Mode::Tilt,
+            ..BrushSettings::default()
+        };
+        assert!(brush.paints_area() && needs_height(Mode::Tilt));
+        let anchor = lonlat_to_dir(0.0, 0.0);
+        let values = |b: &BrushSettings| {
+            let a = b.tilt_area(Vec::new(), anchor, 6371.0, 7);
+            assert_eq!((a.anchor, a.world_km, a.seed), (anchor, 6371.0, 7));
+            [a.angle, a.direction, a.height_m, a.erosion]
+        };
+        let first = [TILT_ANGLE, TILT_DIRECTION, TILT_HEIGHT_M, TILT_EROSION];
+        assert_eq!(values(&brush), first);
+        (brush.tilt_angle, brush.tilt_direction) = (90.0, 45.0);
+        (brush.tilt_height_m, brush.tilt_erosion) = (1e6, 2.0);
+        let high = [TILT_ANGLE_RANGE.1, 45.0, TILT_HEIGHT_RANGE.1, 1.0];
+        assert_eq!(values(&brush), high);
+        (brush.tilt_angle, brush.tilt_height_m) = (0.0, -1.0);
+        brush.tilt_erosion = -1.0;
+        let low = [TILT_ANGLE_RANGE.0, 45.0, TILT_HEIGHT_RANGE.0, 0.0];
+        assert_eq!(values(&brush), low);
     }
 
     #[test]

@@ -263,9 +263,12 @@ const FRACTURE_REACH: f64 = 1.5;
 const AREA_GAP: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// True if the brush mode paints a held area that the worker of `area`
-/// builds: Mountains, Island, or Compress.
+/// builds: Mountains, Island, Compress, or Tilt.
 fn builds_area(mode: Mode) -> bool {
-    matches!(mode, Mode::Mountains | Mode::Island | Mode::Compress)
+    matches!(
+        mode,
+        Mode::Mountains | Mode::Island | Mode::Compress | Mode::Tilt
+    )
 }
 
 /// The settings of the area of `mode` with this brush.
@@ -280,6 +283,7 @@ fn relief_area(
     match mode {
         Mode::Island => ReliefArea::Island(brush.island_area(rings, anchor, km, seed)),
         Mode::Compress => ReliefArea::Compress(brush.compress_area(rings, anchor, km)),
+        Mode::Tilt => ReliefArea::Tilt(brush.tilt_area(rings, anchor, km, seed)),
         _ => ReliefArea::Mountains(brush.mountains_area(rings, anchor, km, seed)),
     }
 }
@@ -850,12 +854,12 @@ impl AreaStroke {
     }
 }
 
-/// The held area of the Mountains, Island, or Compress mode. While the pen
+/// The held area of the Mountains, Island, Compress, or Tilt mode. While the pen
 /// paints, the area with the band of the stroke so far goes to the worker,
 /// and the texels of each build go to the GPU. Each later stroke changes the
 /// same area, until it is applied or discarded. An applied island erodes.
 struct Mountaining {
-    /// `Mode::Mountains`, `Mode::Island`, or `Mode::Compress`.
+    /// `Mode::Mountains`, `Mode::Island`, `Mode::Compress`, or `Mode::Tilt`.
     mode: Mode,
     paint: AreaStroke,
     /// The last area of the stroke went to the worker.
@@ -874,6 +878,8 @@ struct Mountaining {
     /// went to the GPU.
     eroding: bool,
     eroded: bool,
+    /// The last build of a tilt changed only the rock.
+    rock_only: bool,
 }
 
 impl Mountaining {
@@ -889,6 +895,7 @@ impl Mountaining {
             settings: None,
             eroding: false,
             eroded: false,
+            rock_only: false,
         }
     }
 
@@ -1591,6 +1598,9 @@ enum HeldSpec {
     Island([f64; 2], u32),
     /// The target, the curve, and the feather of the Compress mode.
     Compress([f64; 3]),
+    /// The angle, the direction, the height, and the erosion of the Tilt
+    /// mode, and the seed.
+    Tilt([f64; 4], u32),
 }
 
 impl HeldSpec {
@@ -1619,6 +1629,10 @@ impl HeldSpec {
                 let a = brush.compress_area(Vec::new(), [0.0, 0.0, 1.0], km);
                 HeldSpec::Compress([a.target_m, a.curve, a.feather_km])
             }
+            Mode::Tilt => {
+                let a = brush.tilt_area(Vec::new(), [0.0, 0.0, 1.0], km, seed);
+                HeldSpec::Tilt([a.angle, a.direction, a.height_m, a.erosion], seed)
+            }
             _ => HeldSpec::mountains(brush, km, seed),
         }
     }
@@ -1631,7 +1645,8 @@ impl HeldSpec {
             HeldSpec::Basin(_)
             | HeldSpec::Mountains(..)
             | HeldSpec::Island(..)
-            | HeldSpec::Compress(..) => None,
+            | HeldSpec::Compress(..)
+            | HeldSpec::Tilt(..) => None,
         }
     }
 }

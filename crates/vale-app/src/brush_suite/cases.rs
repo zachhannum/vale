@@ -159,6 +159,8 @@ table! {
         settings: |brush| brush.compress_target_m = 500.0,
         ..plain(Pass::Upload, Ground::Hills)
     },
+    // The erosion cuts valleys past the edge of the paint.
+    Tilt => Case { reach: 1.5, ..plain(Pass::Upload, Ground::Hills) },
     Push => Case { tolerance: 2, ..plain(Pass::Neighbors, Ground::Hills) },
     Noise => Case { tolerance: 8, ..plain(Pass::Stamp, Ground::Hills) },
     Basin => plain(Pass::Upload, Ground::Hills),

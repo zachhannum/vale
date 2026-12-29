@@ -29,7 +29,8 @@ use crate::globe::brush::{
     NOISE_GRAIN, OPACITY as BRUSH_OPACITY, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM,
     RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, RIVER_BENDS, RIVER_SIZE, SCALE_KM, SCARP_DROP,
     SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M,
-    TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, range_spacing_limits, shape_text,
+    TILT_ANGLES, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, range_spacing_limits,
+    shape_text,
 };
 use crate::globe::combine::PolygonMode;
 use crate::globe::preview::RockLook;
@@ -88,8 +89,8 @@ pub const SCARP: &str = "Scarp";
 /// The name of the mountains mode of the brush.
 pub const MOUNTAINS: &str = "Mountains";
 /// The buttons of the tool bar that choose the area paint of the Mountains
-/// mode, the Island mode, the Compress mode, and the Basin mode. The
-/// Mountains, Island, and Compress modes have the first two.
+/// mode, the Island mode, the Compress mode, the Tilt mode, and the Basin
+/// mode. All but the Basin mode have the first two.
 pub const AREA_PAINTS: [(AreaPaint, &str); 3] = [
     (AreaPaint::Add, "Add"),
     (AreaPaint::Subtract, "Subtract"),
@@ -104,6 +105,10 @@ pub const COMPRESS: &str = "Compress";
 pub const COMPRESS_TARGET: &str = "Target";
 pub const COMPRESS_CURVE: &str = "Curve";
 pub const COMPRESS_FEATHER: &str = "Feather";
+/// The name of the tilt mode of the brush, and of the direction in which its
+/// layers go down.
+pub const TILT: &str = "Tilt";
+pub const TILT_DIRECTION: &str = "Direction";
 /// The name of the coastline mode of the brush, and of its inlets.
 pub const COASTLINE: &str = "Coastline";
 pub const INLETS: &str = "Inlets";
@@ -192,7 +197,7 @@ pub const SNAP_DISTANCE: &str = "Snap distance";
 fn area_buttons(ui: &mut egui::Ui, globe: &mut Globe) {
     let paints = match globe.brush.mode {
         _ if !globe.brushing() => return,
-        Mode::Mountains | Mode::Island | Mode::Compress => &AREA_PAINTS[..2],
+        Mode::Mountains | Mode::Island | Mode::Compress | Mode::Tilt => &AREA_PAINTS[..2],
         Mode::Basin => &AREA_PAINTS[..],
         _ => return,
     };
@@ -1640,6 +1645,7 @@ fn brush_modes(ui: &mut egui::Ui, current: &mut Mode, blocks: &super::block::Blo
             (Mode::Mountains, MOUNTAINS),
             (Mode::Range, RANGE),
             (Mode::Folds, FOLDS),
+            (Mode::Tilt, TILT),
             (Mode::Uplift, "Uplift"),
             (Mode::Basin, BASIN),
             (Mode::Island, ISLAND),
@@ -1784,7 +1790,8 @@ pub(super) fn strength_name(mode: Mode) -> &'static str {
         | Mode::Hotspot
         | Mode::IslandChain
         | Mode::Plateau
-        | Mode::Island => "Height",
+        | Mode::Island
+        | Mode::Tilt => "Height",
         Mode::Mountains => "Relief",
         Mode::Compress => COMPRESS_TARGET,
         Mode::Trench => "Depth",
@@ -1843,12 +1850,13 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             | Mode::Mountains
             | Mode::Island
             | Mode::Compress
+            | Mode::Tilt
     ) {
         number::slider("Hardness", &mut globe.brush.hardness, 0.0..=1.0).show(ui);
     }
     if !matches!(
         globe.brush.mode,
-        Mode::Folds | Mode::Basin | Mode::Mountains | Mode::Island | Mode::Compress
+        Mode::Folds | Mode::Basin | Mode::Mountains | Mode::Island | Mode::Compress | Mode::Tilt
     ) {
         number::slider("Flow", &mut globe.brush.flow, FLOW).show(ui);
     }
@@ -2174,6 +2182,12 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
                 .factor(scale)
                 .format(text)
                 .show(ui);
+        } else if brush.mode == Mode::Tilt {
+            let limits = brush.tilt_height_limits();
+            number::slider("Height", &mut brush.tilt_height_m, limits)
+                .factor(scale)
+                .format(text)
+                .show(ui);
         } else if brush.mode == Mode::Compress {
             let target = &mut brush.compress_target_m;
             number::slider(COMPRESS_TARGET, target, COMPRESS_TARGET_LIMITS)
@@ -2292,6 +2306,18 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             .suffix(" km")
             .show(ui);
     }
+    if globe.brush.mode == Mode::Tilt {
+        let brush = &mut globe.brush;
+        number::slider("Angle", &mut brush.tilt_angle, TILT_ANGLES)
+            .log()
+            .decimals(2)
+            .suffix("°")
+            .show(ui);
+        compass_slider(ui, TILT_DIRECTION, &mut brush.tilt_direction);
+        number::slider("Erosion", &mut brush.tilt_erosion, 0.0..=1.0)
+            .percent()
+            .show(ui);
+    }
     if globe.brush.mode == Mode::Island {
         number::slider(ISLAND_FIDELITY, &mut globe.brush.island_follow, 0.0..=1.0)
             .percent()
@@ -2299,7 +2325,7 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
     }
     if matches!(
         state.globe.brush.mode,
-        Mode::Seamounts | Mode::Plateau | Mode::Scarp | Mode::Mountains | Mode::Island
+        Mode::Seamounts | Mode::Plateau | Mode::Scarp | Mode::Mountains | Mode::Island | Mode::Tilt
     ) {
         seed(ui, state);
     }
@@ -2395,21 +2421,7 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         // The wind and the rain shadow are properties of the world, so each
         // brush gets the same rain.
         let world = &mut state.doc.project.world;
-        let wind = egui::Slider::new(&mut world.wind_deg, 0.0..=360.0)
-            .step_by(1.0)
-            .custom_formatter(|deg, _| {
-                let point = super::pad::widgets::compass_point(deg as f32);
-                format!("{deg:.0}\u{b0} {point}")
-            })
-            .custom_parser(|text| {
-                let number: String = text
-                    .chars()
-                    .take_while(|c| c.is_ascii_digit() || *c == '.')
-                    .collect();
-                number.parse().ok()
-            })
-            .text("Wind");
-        ui.add(wind);
+        compass_slider(ui, "Wind", &mut world.wind_deg);
         let mut shadow = world.rain_shadow.clamp(0.0, 1.0);
         let slider = number::slider("Rain shadow", &mut shadow, 0.0..=1.0)
             .percent()
@@ -2425,6 +2437,25 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             .suffix("°")
             .show(ui);
     }
+}
+
+/// A slider of a compass direction, in degrees clockwise from north.
+fn compass_slider(ui: &mut egui::Ui, label: &str, degrees: &mut f64) {
+    let slider = egui::Slider::new(degrees, 0.0..=360.0)
+        .step_by(1.0)
+        .custom_formatter(|deg, _| {
+            let point = super::pad::widgets::compass_point(deg as f32);
+            format!("{deg:.0}\u{b0} {point}")
+        })
+        .custom_parser(|text| {
+            let number: String = text
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect();
+            number.parse().ok()
+        })
+        .text(label);
+    ui.add(slider);
 }
 
 /// The seed of the warp mode, the noise mode, the range mode, and the basin

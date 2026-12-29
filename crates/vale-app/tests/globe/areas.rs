@@ -22,7 +22,12 @@ fn the_tool_bar_has_the_area_paint_of_the_mountains_the_island_and_the_basin() {
             .count()
     };
     assert_eq!(buttons(&h), 0);
-    for (mode, count) in [(Mode::Basin, 3), (Mode::Island, 2), (Mode::Mountains, 2)] {
+    for (mode, count) in [
+        (Mode::Basin, 3),
+        (Mode::Island, 2),
+        (Mode::Mountains, 2),
+        (Mode::Tilt, 2),
+    ] {
         h.state_mut().globe.brush.mode = mode;
         h.state_mut().globe.brush.area_paint = AreaPaint::Add;
         h.run_steps(2);
@@ -314,6 +319,132 @@ fn a_change_of_the_settings_builds_the_held_compress_area_again() {
     let (mut h, _) = compress_harness();
     compress_stroke(&mut h, 2.0, 12.0);
     assert!(apply_mountains(&mut h) != direct);
+}
+
+/// A harness in the Tilt mode on a plain with rock layers.
+fn tilt_harness() -> Harness<'static, AppState> {
+    let mut h = uplift_harness();
+    let globe = &mut h.state_mut().globe;
+    globe.map.fill(Elevation::default().level(300.0));
+    globe.map.set_rock_detail(Some(1));
+    globe.map.set_undo_steps(false);
+    globe.map.set_undo_steps(true);
+    globe.brush.mode = Mode::Tilt;
+    h.run_steps(2);
+    h
+}
+
+fn tilt_stroke(h: &mut Harness<'static, AppState>, from: f64, to: f64) {
+    pen_line_of(h, mountains_samples(from, to), |_| {});
+    wait_held(h);
+    assert_eq!(h.state().globe.holding(), Some(Mode::Tilt));
+}
+
+/// The table of the types and the cells of the rock.
+fn rock_cells(h: &Harness<'static, AppState>) -> impl PartialEq + use<> {
+    let rock = h.state().globe.map.rock().unwrap();
+    let tiles: Vec<_> = (rock.tiles().into_iter())
+        .map(|key| (key, rock.tile(key)))
+        .collect();
+    (rock.types().clone(), tiles)
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_held_tilt_is_one_undo_step_of_the_ground_and_the_rock() {
+    let _gpu = one_gpu_test();
+    let mut h = tilt_harness();
+    let before = all_levels(&h);
+    let edits = h.state().globe.edits();
+    tilt_stroke(&mut h, 0.0, 10.0);
+    tilt_stroke(&mut h, 9.0, 16.0);
+    // The held tilt changes no ground and no rock of the heightmap.
+    assert!(all_levels(&h) == before);
+    assert!(h.state().globe.map.rock().unwrap().is_empty());
+    assert!(!h.state().globe.preview.rock);
+    let after = apply_mountains(&mut h);
+    assert!(after != before);
+    let globe = &h.state().globe;
+    assert_eq!(globe.edits(), edits + 1);
+    let rock = globe.map.rock().unwrap().clone();
+    assert!(!rock.is_empty());
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == before);
+    assert!(h.state().globe.map.rock().unwrap().is_empty());
+    assert!(!h.state().globe.can_undo());
+    assert!(h.state_mut().globe.redo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == after);
+    assert!(h.state().globe.map.rock().unwrap().same(&rock));
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_tilt_with_no_height_and_no_erosion_changes_only_the_rock_and_shows_it() {
+    let _gpu = one_gpu_test();
+    let mut h = tilt_harness();
+    let brush = &mut h.state_mut().globe.brush;
+    (brush.tilt_height_m, brush.tilt_erosion) = (0.0, 0.0);
+    let before = (all_levels(&h), canvas_image(&mut h));
+    tilt_stroke(&mut h, 0.0, 10.0);
+    // The overlay shows the rock of the held area.
+    assert!(h.state().globe.rock_overlay());
+    h.run_steps(4);
+    let held = canvas_image(&mut h);
+    assert!(held.as_raw() != before.1.as_raw());
+    // The user can turn the overlay off, and it stays off.
+    h.state_mut().globe.preview.rock = false;
+    tilt_stroke(&mut h, 9.0, 16.0);
+    assert!(!h.state().globe.rock_overlay());
+    let edits = h.state().globe.edits();
+    assert!(apply_mountains(&mut h) == before.0);
+    assert_eq!(h.state().globe.edits(), edits + 1);
+    assert!(!h.state().globe.map.rock().unwrap().is_empty());
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(h.state().globe.map.rock().unwrap().is_empty());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn discard_of_a_held_tilt_changes_nothing() {
+    let _gpu = one_gpu_test();
+    let mut h = tilt_harness();
+    let before = (all_levels(&h), canvas_image(&mut h));
+    tilt_stroke(&mut h, 0.0, 10.0);
+    h.state_mut().globe.discard_held();
+    run_until_idle(&mut h);
+    assert!(h.state().globe.holding().is_none());
+    assert!(all_levels(&h) == before.0);
+    assert!(h.state().globe.map.rock().unwrap().is_empty());
+    assert!(!h.state().globe.can_undo());
+    assert!(canvas_image(&mut h).as_raw() == before.1.as_raw());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_change_of_the_settings_builds_the_held_tilt_again() {
+    let _gpu = one_gpu_test();
+    let change = |h: &mut Harness<'static, AppState>| {
+        let brush = &mut h.state_mut().globe.brush;
+        (brush.tilt_angle, brush.tilt_direction) = (1.0, 45.0);
+        (brush.tilt_height_m, brush.tilt_erosion) = (250.0, 0.3);
+    };
+    let mut h = tilt_harness();
+    tilt_stroke(&mut h, 0.0, 10.0);
+    change(&mut h);
+    h.step();
+    assert!(h.state().globe.held_updating());
+    wait_held(&mut h);
+    let rebuilt = (apply_mountains(&mut h), rock_cells(&h));
+    drop(h);
+    // One stroke with the new settings gives the same result.
+    let mut h = tilt_harness();
+    change(&mut h);
+    tilt_stroke(&mut h, 0.0, 10.0);
+    let direct = (apply_mountains(&mut h), rock_cells(&h));
+    assert!(rebuilt == direct);
 }
 
 /// Prints the times of a large held Compress area: the frames while the

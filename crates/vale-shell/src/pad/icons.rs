@@ -54,6 +54,8 @@ pub enum Icon {
     Island,
     /// A low range under an arrow that points down.
     Compress,
+    /// Tilted layers of rock under two ridges with one steep side.
+    Tilt,
     /// A ragged coast seen from above, with a long inlet into the land and
     /// two small islands off the coast.
     Coastline,
@@ -269,6 +271,7 @@ impl Icon {
                  M3.5 16c2.5-.5 4-3 5.5-6l3-5 2.5 4 1.5-1c1.5 2.5 3 6.5 4.5 8"
             }
             Icon::Compress => "M2 20l6-7 3 3 4-6 7 10M15 2v6M12.5 5.5l2.5 2.5 2.5-2.5",
+            Icon::Tilt => "M2 14l8-7v5l9-8v6h3M2 20l6-5M9 20l7-6M16 20l5-4.5",
             Icon::Coastline => {
                 "M13 2l-2 3 2 2.5-1 2.5-7 1.5 7 1.5 1 2.5-2 2.5 2 2.5-2 2.5\
                  M17.5 5.5l2 1-1 2-2-1zM17.5 16l2.5.5-.5 2-2.5-.5z"
@@ -763,6 +766,7 @@ mod tests {
             Icon::Mountains,
             Icon::Island,
             Icon::Compress,
+            Icon::Tilt,
             Icon::Coastline,
             Icon::Land,
             Icon::Erosion,
