@@ -23,8 +23,9 @@ use crate::globe::brush::{
     FOLDS_UNEVEN, HILL_BEND, HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS,
     HOTSPOT_SPEED, INLET_WIDTH_KM, NOISE_GRAIN, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM,
     RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, RIVER_SIZE, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT,
-    SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TRENCH_BEND,
-    TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, range_spacing_limits, shape_text,
+    SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TILT_ANGLES,
+    TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, range_spacing_limits,
+    shape_text,
 };
 use crate::globe::brush::{AreaPaint, BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
@@ -256,10 +257,11 @@ pub const SCULPT_MODES: [(&str, Icon, Mode); 8] = [
     ("Noise", Icon::Noise, Mode::Noise),
 ];
 /// The modes of the Terrain cell, by section: land, erosion, and sea floor.
-pub const TERRAIN_MODES: [(&str, Icon, Mode); 24] = [
+pub const TERRAIN_MODES: [(&str, Icon, Mode); 25] = [
     (panels::MOUNTAINS, Icon::Mountains, Mode::Mountains),
     (panels::RANGE, Icon::Range, Mode::Range),
     (panels::FOLDS, Icon::Folds, Mode::Folds),
+    (panels::TILT, Icon::Tilt, Mode::Tilt),
     ("Uplift", Icon::Uplift, Mode::Uplift),
     (panels::BASIN, Icon::Basin, Mode::Basin),
     (panels::ISLAND, Icon::Island, Mode::Island),
@@ -290,9 +292,9 @@ pub const TERRAIN_MODES: [(&str, Icon, Mode); 24] = [
 /// tooltip shows, the name of the control, the icon, and the modes in
 /// `TERRAIN_MODES`. Each section opens a submenu.
 pub const TERRAIN_SECTIONS: [Section; 3] = [
-    ("Land", "Land modes", Icon::Land, 0..9),
-    ("Erosion", "Erosion modes", Icon::Erosion, 9..16),
-    ("Sea floor", "Sea floor modes", Icon::SeaFloor, 16..24),
+    ("Land", "Land modes", Icon::Land, 0..10),
+    ("Erosion", "Erosion modes", Icon::Erosion, 10..17),
+    ("Sea floor", "Sea floor modes", Icon::SeaFloor, 17..25),
 ];
 /// A section of the flyout of a brush cell.
 pub type Section = (&'static str, &'static str, Icon, std::ops::Range<usize>);
@@ -1941,12 +1943,12 @@ pub(crate) fn strip_controls(
 }
 
 /// The choices of the area paint of the brush: the first two of
-/// `AREA_PAINTS` in the Mountains, Island, and Compress modes, all three in the
-/// Basin mode, and none in the other modes and the other tools.
+/// `AREA_PAINTS` in the Mountains, Island, Compress, and Tilt modes, all three in
+/// the Basin mode, and none in the other modes and the other tools.
 fn area_paints(globe: &crate::globe::Globe) -> Option<&'static [(&'static str, Icon, AreaPaint)]> {
     match globe.brush.mode {
         _ if !globe.brushing() => None,
-        Mode::Mountains | Mode::Island | Mode::Compress => Some(&AREA_PAINTS[..2]),
+        Mode::Mountains | Mode::Island | Mode::Compress | Mode::Tilt => Some(&AREA_PAINTS[..2]),
         Mode::Basin => Some(&AREA_PAINTS[..]),
         _ => None,
     }
@@ -3679,6 +3681,17 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         }
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
+    if mode == Mode::Tilt {
+        row(ui, controls, state, Slider::Angle);
+        let brush = &mut state.globe.brush;
+        let mut degrees = brush.tilt_direction as f32;
+        let label = panels::TILT_DIRECTION;
+        if widgets::compass_row(ui, controls, TILT_DIRECTION, label, &mut degrees) {
+            brush.tilt_direction = f64::from(degrees.round());
+        }
+        row(ui, controls, state, Slider::Erosion);
+        seed_stepper(ui, controls, &mut state.doc.project.world.seed);
+    }
     if mode == Mode::Compress {
         let brush = &mut state.globe.brush;
         let defaults = BrushSettings::default();
@@ -3736,9 +3749,8 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
     let brush = &mut state.globe.brush;
-    let particles = mode == Mode::Erode && brush.erode_particles;
-    if mode == Mode::Erode {
-        let on = &mut brush.erode_particles;
+    let particles = brush.has_particles();
+    if let Some(on) = brush.particles_mut() {
         widgets::switch_row(ui, controls, "Brush particles", "Particles", on);
     }
     if particles {
@@ -3935,6 +3947,7 @@ pub fn slider_name(slider: Slider) -> &'static str {
         Slider::Intensity => "Brush intensity",
         Slider::Skew => "Brush skew",
         Slider::Asymmetry => "Brush asymmetry",
+        Slider::Angle => "Brush angle",
     }
 }
 
@@ -3975,6 +3988,7 @@ pub fn slider_label(mode: Mode, slider: Slider) -> &'static str {
         Slider::Intensity => "Intensity",
         Slider::Skew => "Skew",
         Slider::Asymmetry => "Asymmetry",
+        Slider::Angle => "Angle",
     }
 }
 
@@ -4093,6 +4107,20 @@ pub(super) fn brush_slider(
                     .log()
                     .default(defaults.mountains_height_m);
                 set(number, &mut brush.mountains_height_m);
+            }
+            Slider::Strength if mode == Mode::Tilt => {
+                let number = meters(brush.tilt_height_m, brush.tilt_height_limits())
+                    .step(10.0)
+                    .default(defaults.tilt_height_m);
+                set(number, &mut brush.tilt_height_m);
+            }
+            Slider::Angle => {
+                let number = Number::new(name, brush.tilt_angle, TILT_ANGLES)
+                    .label(label)
+                    .unit("°")
+                    .log()
+                    .default(defaults.tilt_angle);
+                set(number, &mut brush.tilt_angle);
             }
             Slider::Strength if mode == Mode::Compress => {
                 let number = meters(brush.compress_target_m, COMPRESS_TARGET_LIMITS)
@@ -4293,6 +4321,10 @@ pub(super) fn brush_slider(
                     deposition.default(defaults.deposition),
                     &mut brush.deposition,
                 );
+            }
+            Slider::Erosion if mode == Mode::Tilt => {
+                let number = fraction(brush.tilt_erosion, 0.0..=1.0).default(defaults.tilt_erosion);
+                set(number, &mut brush.tilt_erosion);
             }
             Slider::Erosion if mode == Mode::Folds => {
                 let number =
@@ -4537,6 +4569,8 @@ pub const MOUNTAINS_VALLEYS: &str = "Brush mountains valleys";
 pub const MOUNTAINS_VARIANCE: &str = "Brush mountains variance";
 /// The name of the fidelity slider of the Island mode.
 pub const ISLAND_FIDELITY: &str = "Brush island fidelity";
+/// The name of the compass dial of the Tilt mode.
+pub const TILT_DIRECTION: &str = "Brush direction";
 /// The names of the curve and feather sliders of the Compress mode. Its
 /// target is the strength slider.
 pub const COMPRESS_CURVE: &str = "Brush compress curve";

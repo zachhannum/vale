@@ -564,8 +564,9 @@ enum Job<B: AreaBrush> {
 }
 
 /// A result of the worker: the number of its area, the number of its
-/// request, the texels that changed, and the highest level of the relief.
-type Result = (u64, u64, ChainTexels, Option<u16>);
+/// request, the texels that changed, the highest level of the relief, and
+/// the relief.
+type Result<B> = (u64, u64, ChainTexels, Option<u16>, Option<Arc<B>>);
 
 pub struct AreaWorker<B: AreaBrush> {
     /// A request computes its result on the thread that asks, so the result
@@ -575,8 +576,8 @@ pub struct AreaWorker<B: AreaBrush> {
     build: Option<Build<B>>,
     /// The jobs of the worker. The worker starts at the first request.
     jobs: Option<mpsc::Sender<Job<B>>>,
-    done: mpsc::Sender<Result>,
-    results: mpsc::Receiver<Result>,
+    done: mpsc::Sender<Result<B>>,
+    results: mpsc::Receiver<Result<B>>,
     /// The number of the area. The worker skips a job of an older area.
     newest: Arc<AtomicU64>,
     area: u64,
@@ -589,6 +590,8 @@ pub struct AreaWorker<B: AreaBrush> {
     arrived: u64,
     /// The highest level of the relief of the last result that arrived.
     peak: Option<u16>,
+    /// The relief of the last result that arrived.
+    relief: Option<Arc<B>>,
     /// The area has a ground.
     begun: bool,
     /// The number of strokes that keep their relief.
@@ -615,6 +618,7 @@ impl<B: AreaBrush> AreaWorker<B> {
             request: 0,
             arrived: 0,
             peak: None,
+            relief: None,
             begun: false,
             cap,
         }
@@ -662,7 +666,8 @@ impl<B: AreaBrush> AreaWorker<B> {
                 && let Some(texels) = build.run(area, step, &|| false)
             {
                 let peak = build.peak();
-                let _ = self.done.send((self.area, self.request, texels, peak));
+                let relief = build.old.clone();
+                let _ = (self.done).send((self.area, self.request, texels, peak, relief));
             }
             return;
         }
@@ -723,7 +728,7 @@ impl<B: AreaBrush> AreaWorker<B> {
                                     continue;
                                 };
                                 let peak = b.peak();
-                                let _ = done.send((area, id, texels, peak));
+                                let _ = done.send((area, id, texels, peak, b.old.clone()));
                             }
                         }
                     }
@@ -742,10 +747,10 @@ impl<B: AreaBrush> AreaWorker<B> {
     /// last poll. Each result holds the changes after the result before it,
     /// so each one must go to the GPU.
     pub fn poll(&mut self) -> Option<ChainTexels> {
-        while let Ok((area, id, texels, peak)) = self.results.try_recv() {
+        while let Ok((area, id, texels, peak, relief)) = self.results.try_recv() {
             if area == self.area && self.begun {
                 self.arrived = id;
-                self.peak = peak;
+                (self.peak, self.relief) = (peak, relief);
                 return Some(texels);
             }
         }
@@ -774,6 +779,12 @@ impl<B: AreaBrush> AreaWorker<B> {
         self.peak
     }
 
+    /// The relief of the last result that arrived. `None` with no area, or
+    /// for an area with no paint.
+    pub fn relief(&self) -> Option<&B> {
+        self.relief.as_deref()
+    }
+
     /// True if the result of the last request arrived.
     pub fn idle(&self) -> bool {
         self.arrived == self.request
@@ -785,7 +796,7 @@ impl<B: AreaBrush> AreaWorker<B> {
         self.area += 1;
         self.newest.store(self.area, Ordering::Relaxed);
         (self.request, self.arrived) = (0, 0);
-        self.peak = None;
+        (self.peak, self.relief) = (None, None);
         self.begun = false;
         self.build = None;
     }
@@ -995,6 +1006,7 @@ mod tests {
             (Mode::Mountains, 200.0),
             (Mode::Island, -3000.0),
             (Mode::Compress, 3000.0),
+            (Mode::Tilt, 200.0),
         ] {
             let ground = Heightmap::new(128, Elevation::default().level(meters));
             let brush = brush(mode);

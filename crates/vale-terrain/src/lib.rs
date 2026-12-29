@@ -59,6 +59,7 @@ mod stamp_pipelines;
 mod swatch;
 #[cfg(feature = "gpu")]
 mod tiles;
+mod tilt;
 mod trench;
 mod zonal;
 
@@ -164,6 +165,10 @@ pub use stamp_pipelines::{MakePipeline, StampPipelines};
 pub use swatch::swatches;
 #[cfg(feature = "gpu")]
 pub use tiles::{GpuTiles, TILES_WGSL, tiles_layout};
+pub use tilt::{
+    TILT_ANGLE, TILT_ANGLE_RANGE, TILT_DIRECTION, TILT_EROSION, TILT_HEIGHT_M, TILT_HEIGHT_RANGE,
+    Tilt, TiltArea,
+};
 pub use trench::{
     ARC_ERODE_RATE, ARC_ERODE_STEPS, FarSide, MAX_TRENCH_RADIUS, TRENCH_BEND_RANGE, TRENCH_DIP_DEG,
     TRENCH_GAP_KM_RANGE, TRENCH_LINE_RADIUS, Trench, TrenchLine, TrenchMargin, TrenchPlan,

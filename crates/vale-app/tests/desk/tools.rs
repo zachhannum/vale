@@ -310,7 +310,12 @@ fn the_area_cell_opens_its_flyout_for_mountains_island_and_basin() {
     s.globe.tool = Tool::Brush;
     let mut h = desk_with(s, WINDOW);
     let open = |h: &Desk| h.state().pad.flyouts.open == Some(Flyout::AreaPaint);
-    for (mode, rows) in [(Mode::Mountains, 2), (Mode::Island, 2), (Mode::Basin, 3)] {
+    for (mode, rows) in [
+        (Mode::Mountains, 2),
+        (Mode::Island, 2),
+        (Mode::Tilt, 2),
+        (Mode::Basin, 3),
+    ] {
         h.state_mut().globe.brush.mode = mode;
         h.state_mut().globe.brush.area_paint = AreaPaint::Add;
         h.run_steps(3);
@@ -429,6 +434,48 @@ fn a_held_stroke_has_its_card_on_the_desktop_canvas() {
     }
     assert!(h.state().globe.holding().is_none());
     assert!(h.state().globe.can_undo());
+}
+
+/// Pictures of a held tilt and of one that changes only the rock, for a
+/// person to look at.
+#[test]
+#[ignore = "manual"]
+fn manual_pictures_of_a_held_tilt() {
+    use vale_app::globe::view::GlobeView;
+    use vale_app::headless;
+    use vale_terrain::Elevation;
+    let setup = egui_kittest::wgpu::default_wgpu_setup();
+    let size = (f64::from(WINDOW.0), f64::from(WINDOW.1));
+    let mut h = headless::ui_harness(state(), size, 1.0, setup);
+    h.set_render_every_step(true);
+    h.state_mut().add_height();
+    let globe = &mut h.state_mut().globe;
+    globe.map.fill(Elevation::default().level(150.0));
+    globe.map.set_rock_detail(Some(1));
+    globe.tool = Tool::Brush;
+    globe.brush.mode = Mode::Tilt;
+    globe.view = GlobeView::centered(0.0, 0.0);
+    globe.view.zoom = 5.0;
+    h.run_steps(4);
+    for (height, erosion, particles, name) in [
+        (150.0, 0.5, false, "desk-tilt"),
+        (150.0, 0.5, true, "desk-tilt-particles"),
+        (0.0, 0.0, false, "desk-tilt-rock"),
+    ] {
+        let brush = &mut h.state_mut().globe.brush;
+        (brush.tilt_height_m, brush.tilt_erosion) = (height, erosion);
+        brush.tilt_particles = particles;
+        h.run_steps(4);
+        pen_places(&mut h, (0..=12).map(|i| (-3.0 + 0.5 * f64::from(i), 0.0)));
+        for _ in 0..200 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            h.step();
+        }
+        assert_eq!(h.state().globe.holding(), Some(Mode::Tilt));
+        crate::screenshot::save(&mut h, name);
+        h.state_mut().globe.discard_held();
+        h.run_steps(4);
+    }
 }
 
 #[test]

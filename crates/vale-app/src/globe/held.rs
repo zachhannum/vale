@@ -296,6 +296,7 @@ impl Globe {
             HeldSpec::Mountains(..) => HeldSpec::mountains(&self.brush, km, seed),
             HeldSpec::Island(..) => HeldSpec::area(Mode::Island, &self.brush, km, seed),
             HeldSpec::Compress(..) => HeldSpec::area(Mode::Compress, &self.brush, km, seed),
+            HeldSpec::Tilt(..) => HeldSpec::area(Mode::Tilt, &self.brush, km, seed),
             HeldSpec::Ridge(_) => HeldSpec::Ridge(self.brush.ridge_spec(held.radius, km, seed)),
             HeldSpec::Basin(_) => HeldSpec::Basin(self.brush.basin_spec(km, seed, self.world_rain)),
             HeldSpec::Trench(_) => HeldSpec::Trench(self.brush.trench_spec(km, seed)),
@@ -314,10 +315,13 @@ impl Globe {
         if !held.apply && !settled {
             return;
         }
-        // A Mountains, Island, or Compress area builds again with the new
+        // A Mountains, Island, Compress, or Tilt area builds again with the new
         // settings.
         if let (
-            HeldSpec::Mountains(..) | HeldSpec::Island(..) | HeldSpec::Compress(..),
+            HeldSpec::Mountains(..)
+            | HeldSpec::Island(..)
+            | HeldSpec::Compress(..)
+            | HeldSpec::Tilt(..),
             Some(paint),
         ) = (spec, &mut active.mountains)
         {

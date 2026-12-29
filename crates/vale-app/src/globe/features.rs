@@ -4,12 +4,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use vale_globe::gpu::{LineOp, Op};
-use vale_terrain::{Mode, WindowHeights, hotspot_windows, margin_window, trench_window};
+use vale_terrain::{Mode, RockMap, WindowHeights, hotspot_windows, margin_window, trench_window};
 
 use super::draw::union;
 use super::erode::{Ground, Lift, near_side, range_window};
 use super::folds::Folded;
-use super::island::Relief;
+use super::island::{Relief, ReliefArea};
 use super::islands::ChainErosion;
 use super::mountains::Step as MountainStep;
 use super::{
@@ -201,6 +201,18 @@ impl Globe {
                 let face = face as u32;
                 self.link.push(tag, Op::Upload { face, rect, data });
             }
+            // A tilt that leaves the ground as it is shows its rock.
+            let rock_only = match self.mountaineer.relief() {
+                Some(Relief::Tilt(tilt)) => {
+                    let area = tilt.area();
+                    tilt.rock().is_some() && area.height_m <= 0.0 && area.erosion <= 0.0
+                }
+                _ => false,
+            };
+            if rock_only && !mountains.rock_only {
+                self.preview.rock = true;
+            }
+            mountains.rock_only = rock_only;
         }
         let last_waits = active.ended && !mountains.last;
         if !self.mountaineer.idle() && !last_waits {
@@ -259,7 +271,13 @@ impl Globe {
             return;
         };
         let rings = area::ring_dirs(&paint.area);
-        let area = mountains.area(&self.brush, rings, anchor, km, seed);
+        let mut area = mountains.area(&self.brush, rings, anchor, km, seed);
+        if let ReliefArea::Tilt(tilt) = &mut area {
+            tilt.area.draft = step == MountainStep::Part;
+            if tilt.area.particles.is_some() {
+                tilt.water = self.eroder.particle_gpu.get(self.mountaineer.sync());
+            }
+        }
         self.mountaineer.request(Some(area), step);
     }
 
@@ -513,6 +531,25 @@ impl Globe {
             self.link.push(tag, Op::Upload { face, rect, data });
         }
         basin.done = true;
+    }
+
+    /// The rock of the held area of the Tilt mode, after its last build.
+    /// `None` in another mode, or if the layer has no rock layers.
+    pub(super) fn tilted_rock(&self) -> Option<&RockMap> {
+        let paint = self.stroke.as_ref()?.mountains.as_ref()?;
+        match self.mountaineer.relief()? {
+            Relief::Tilt(tilt) if paint.mode == Mode::Tilt => tilt.rock(),
+            _ => None,
+        }
+    }
+
+    /// The rock after a folds stroke or a tilt. The heightmap gets it at the
+    /// end of the stroke.
+    pub(super) fn stroke_rock(&self) -> Option<RockMap> {
+        let folds = self.stroke.as_ref().and_then(|a| a.folds.as_ref());
+        (folds.and_then(|f| f.rock.as_ref()))
+            .or_else(|| self.tilted_rock())
+            .cloned()
     }
 
     /// Sends the texels of the steps of a folds stroke to the GPU when they

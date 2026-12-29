@@ -139,7 +139,7 @@ impl Globe {
         let rects: Vec<(usize, TexelRect)> = rects.filter_map(|(f, r)| Some((f, (*r)?))).collect();
         if rects.is_empty() {
             // A folds stroke can change only the rock.
-            if let Some(rock) = active.folds.take().and_then(|f| f.rock) {
+            if let Some(rock) = self.stroke_rock() {
                 self.map.set_rock(Some(rock));
             }
             self.edits += u64::from(self.map.end_stroke());

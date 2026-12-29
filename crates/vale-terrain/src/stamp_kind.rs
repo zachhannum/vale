@@ -133,6 +133,7 @@ impl StampKind {
             Mode::Trench => &[Trench, Erode],
             Mode::Scarp => &[Scarp],
             Mode::Folds
+            | Mode::Tilt
             | Mode::Mountains
             | Mode::Island
             | Mode::Compress
@@ -166,6 +167,7 @@ impl StampKind {
             | Mode::OceanRidge
             | Mode::Range
             | Mode::Folds
+            | Mode::Tilt
             | Mode::Mountains
             | Mode::Island
             | Mode::Compress

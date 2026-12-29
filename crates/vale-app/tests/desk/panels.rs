@@ -103,6 +103,21 @@ fn the_tool_panel_has_the_rivers_of_the_erode_brush_with_particles() {
 }
 
 #[test]
+fn the_tool_panel_has_the_rivers_of_the_tilt_brush_with_particles() {
+    let mut h = desk();
+    h.state_mut().add_height();
+    h.state_mut().globe.tool = Tool::Brush;
+    h.state_mut().globe.brush.mode = Mode::Tilt;
+    for on in [false, true] {
+        h.state_mut().globe.brush.tilt_particles = on;
+        h.run_steps(3);
+        assert!(control(&h, "Brush particles").is_some());
+        assert_eq!(control(&h, "Brush river size value").is_some(), on);
+        assert_eq!(control(&h, "Brush bends value").is_some(), on);
+    }
+}
+
+#[test]
 fn the_tool_panel_has_the_branching_of_the_basin_brush() {
     let mut h = desk();
     h.state_mut().add_height();
@@ -113,6 +128,30 @@ fn the_tool_panel_has_the_branching_of_the_basin_brush() {
     h.state_mut().globe.brush.mode = Mode::Basin;
     h.run_steps(3);
     assert!(control(&h, "Brush branching").is_some());
+}
+
+#[test]
+fn the_tool_panel_has_the_settings_of_the_tilt_brush() {
+    use vale_app::ui::pad::TILT_DIRECTION;
+    let mut h = desk();
+    h.state_mut().add_height();
+    h.state_mut().globe.tool = Tool::Brush;
+    h.run_steps(3);
+    assert!(control(&h, TILT_DIRECTION).is_none());
+    h.state_mut().globe.brush.mode = Mode::Tilt;
+    h.run_steps(3);
+    for row in [
+        "Brush size",
+        "Brush strength",
+        "Brush angle",
+        TILT_DIRECTION,
+        "Brush erosion",
+    ] {
+        assert!(control(&h, row).is_some(), "{row}");
+    }
+    for row in ["Brush hardness", "Brush flow"] {
+        assert!(control(&h, row).is_none(), "{row}");
+    }
 }
 
 #[test]
