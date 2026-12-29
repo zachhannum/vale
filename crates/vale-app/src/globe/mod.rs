@@ -189,7 +189,7 @@ const ERODE_SYNC_SECONDS: f64 = 1.0 / 30.0;
 
 /// The time that a second of an erode stroke with particles stands for, in
 /// million years for a strength of one meter.
-const PARTICLE_RATE: f64 = 0.002;
+const PARTICLE_RATE: f64 = 0.004;
 
 /// The time of one step with particles, in million years.
 const PARTICLE_STEP_MYR: f64 = 0.1;
