@@ -1154,6 +1154,9 @@ pub struct Erosion {
     /// The rise of each cell in the stroke, in meters, for the steps with
     /// particles. Empty: the stroke raises no land.
     risen: Vec<f32>,
+    /// How fast each cell erodes in the steps with particles if the layer has
+    /// no rock. Empty: plain rock.
+    hidden_rock: Vec<f32>,
     /// The device that runs the water. `None`: the CPU.
     water_device: Option<Arc<dyn RunWater>>,
     /// The rock layers. `None`: all the ground erodes at one rate.
@@ -1326,6 +1329,7 @@ impl Erosion {
             elevation,
             water: None,
             risen: Vec::new(),
+            hidden_rock: Vec::new(),
             water_device: None,
             rock: None,
         }

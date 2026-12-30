@@ -30,8 +30,8 @@ const GROUP_REACH: f64 = 0.5;
 
 /// The number of steps of the particles after each stamp of an uplift, and
 /// after the last one.
-const STAMP_RUNS: usize = 2;
-const LAST_RUNS: usize = 24;
+const STAMP_RUNS: usize = 3;
+const LAST_RUNS: usize = 16;
 
 /// The particles of an uplift erode the stamps up to this distance behind the
 /// newest one, in brush radii.
@@ -90,6 +90,12 @@ const MOST_UNEVEN: f64 = 0.8;
 
 /// Keeps this noise apart from the noise that turns the water.
 const SALT_UNEVEN: u32 = 0x5bd1;
+
+/// The hidden rock of an uplift on a layer without rock: the difference in
+/// hardness between the hardest and the softest places, and the size of the
+/// places, in kilometers.
+const HIDDEN_ROCK: (f64, f64) = (0.5, 25.0);
+const SALT_ROCK: u32 = 0x3c6e;
 
 /// The largest size of these blocks, in brush radii.
 const UNEVEN_REACH: f64 = 0.7;
@@ -283,6 +289,13 @@ impl RisingStroke {
         }));
         let mut sum: Option<ErodeStep> = None;
         let uneven = self.uneven(UPLIFT_UNEVEN, middle.radius);
+        let soft = Uneven {
+            most: HIDDEN_ROCK.0,
+            size: HIDDEN_ROCK.1 / self.spec.world_km,
+            seed: self.spec.branching.0 ^ SALT_ROCK,
+        };
+        let erosion = self.erosion.as_mut().expect("the stroke has a window");
+        erosion.hide_rock(&soft);
         for stamp in stamps {
             let brush = ErodeBrush {
                 center: stamp.center,

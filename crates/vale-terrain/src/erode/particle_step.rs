@@ -10,6 +10,7 @@ use crate::islands::gradient;
 use crate::math::V3;
 use crate::par;
 use crate::particles::{ParticleSettings, Particles, RunWater};
+use crate::rock::rate;
 
 /// The size of the features of the noise that turns the water, in kilometers.
 const NOISE_KM: f64 = 60.0;
@@ -42,6 +43,9 @@ pub(crate) struct Uneven {
     pub size: f64,
     pub seed: u32,
 }
+
+/// The hardness of the hardest hidden rock.
+const HARDEST: f64 = 0.65;
 
 /// How fast the lost part changes with the noise.
 const STEEP: f64 = 0.8;
@@ -133,6 +137,16 @@ impl Erosion {
             &mut drops,
         );
         [rises, drops]
+    }
+
+    /// Gives the ground hard and soft places, for a layer without rock. A
+    /// place that loses more of `soft` has softer rock.
+    pub(crate) fn hide_rock(&mut self, soft: &Uneven) {
+        if self.hidden_rock.is_empty() {
+            self.hidden_rock = par::cells(self.side * self.side, |i| {
+                rate(HARDEST - soft.lost(self.cell_dir(i))) as f32
+            });
+        }
     }
 
     #[cfg(test)]
@@ -233,7 +247,8 @@ impl Erosion {
             let factors = rock.map(|rock| {
                 par::cells(side * side, |i| rock.factor(i, f64::from(level[i])) as f32)
             });
-            water.particles.set_rock(factors.unwrap_or_default());
+            let hidden = || self.hidden_rock.clone();
+            water.particles.set_rock(factors.unwrap_or_else(hidden));
             water.particles.step();
         }
         let level = water.particles.level();
