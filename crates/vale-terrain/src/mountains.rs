@@ -13,6 +13,7 @@
 use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::sync::Arc;
 
 use crate::area::{AreaGrid, Plane, bilinear, chamfer, max_filter};
 use crate::cube::{Elevation, FACES};
@@ -24,11 +25,15 @@ use crate::line::{smoothstep, unit};
 use crate::margin::circle_window;
 use crate::math::{V3, add, angle, normalize, scale};
 use crate::par;
+use crate::particles::RunWater;
 
 mod strata;
+mod water;
 
 pub use strata::MountainRock;
 use strata::{Lattice, Strata};
+use water::Carved;
+pub use water::MountainWater;
 
 /// The height of the highest peak above the ground from before the stroke,
 /// in meters, and its limits.
@@ -463,6 +468,9 @@ pub struct MountainArea {
     /// The rock that the mountains lay and follow. `None`: they do nothing
     /// with the rock.
     pub rock: Option<MountainRock>,
+    /// The particles of water that cut the valleys. `None`: the network alone
+    /// shapes the mountains.
+    pub water: Option<MountainWater>,
 }
 
 /// One piece of a river: a straight bed from one node to the node below
@@ -539,6 +547,8 @@ pub struct Mountains {
     ground: Ground,
     /// The rock that the mountains follow. `None`: they do not read the rock.
     strata: Option<Strata>,
+    /// The ground from the particles. `None`: there are no particles.
+    carved: Option<Carved>,
     /// The middle of the area and the largest angle from it to the area.
     middle: V3,
     reach: f64,
@@ -628,7 +638,7 @@ impl Mountains {
     /// Near the change, the flood runs again, and the new rivers join the
     /// old ones.
     pub fn grow(area: MountainArea, map: &Heightmap, old: Option<&Mountains>) -> Mountains {
-        Mountains::grow_until(area, map, old, &|| false).expect("the mountains do not stop")
+        Mountains::grow_until(area, map, old, None, &|| false).expect("the mountains do not stop")
     }
 
     /// Grows the mountains, as `grow` does, so that they follow the rock.
@@ -639,21 +649,23 @@ impl Mountains {
         old: Option<&Mountains>,
         rock: MountainRock,
     ) -> Mountains {
-        Mountains::grow_with(area, map, old, Some(rock), &|| false)
+        Mountains::grow_with(area, map, old, Some(rock), None, &|| false)
             .expect("the mountains do not stop")
     }
 
     /// Grows the mountains, as `grow` does, and stops when `stop` returns
     /// true. `stop` is called between the steps of the work. Mountains that
-    /// stop are `None`.
+    /// stop are `None`. `device` runs the water of the particles. Without it, the
+    /// CPU runs the water, and the mountains are equal.
     pub fn grow_until(
         area: MountainArea,
         map: &Heightmap,
         old: Option<&Mountains>,
+        device: Option<Arc<dyn RunWater>>,
         stop: &(dyn Fn() -> bool + Sync),
     ) -> Option<Mountains> {
         let rock = area.rock;
-        Mountains::grow_with(area, map, old, rock, stop)
+        Mountains::grow_with(area, map, old, rock, device, stop)
     }
 
     fn grow_with(
@@ -661,6 +673,7 @@ impl Mountains {
         map: &Heightmap,
         old: Option<&Mountains>,
         rock: Option<MountainRock>,
+        device: Option<Arc<dyn RunWater>>,
         stop: &(dyn Fn() -> bool + Sync),
     ) -> Option<Mountains> {
         let area = MountainArea {
@@ -1377,6 +1390,7 @@ impl Mountains {
             elevation: map.elevation(),
             ground,
             strata,
+            carved: None,
             middle,
             reach: reach + pad,
             area,
@@ -1393,6 +1407,9 @@ impl Mountains {
         mountains.scale = BED_SCALE * h / CALIBRATION_M;
         mountains.hill *= (h / HILL_FULL_M).min(1.0);
         mountains.find_peaks();
+        if let Some(water) = mountains.area.water {
+            mountains.carved = Some(mountains.carve(map, &pos, &water, device, stop)?);
+        }
         Some(mountains)
     }
 
@@ -1578,9 +1595,16 @@ impl Mountains {
             * (MASSIF_LOW + (MASSIF_TOP - MASSIF_LOW) * (0.5 + 0.5 * massif).clamp(0.0, 1.0));
         let gain = target / self.peak_at(x, y).max(1.0);
         let part = gain * self.foothills(x, y, width) * top / setting;
-        let h = self.relief_with(x, y, Some(part));
+        let h = match &self.carved {
+            Some(carved) => carved.at(x, y) - under,
+            None => self.relief_with(x, y, Some(part)),
+        };
         let detail = DETAIL * top * fractal_with(p, DETAIL_SIZE * s, self.seed ^ SALT_DETAIL, 4, 2);
         let m = under + h + detail * smoothstep(0.0, 0.3 * top, h);
+        if self.carved.is_some() {
+            // `carve` limits the summits.
+            return old_m + (m - old_m) * inside;
+        }
         let cap = (CAP * top).min(most_relief(self.elevation.max, under));
         // The cap leaves the ground below the knee as it is, and it bends
         // the ground above it toward the cap, so only the summits come
@@ -1634,8 +1658,14 @@ impl Mountains {
     /// mountains of the same area before the last paint. With no `old`, it
     /// is the whole lattice.
     pub fn changes(&self, old: Option<&Mountains>) -> MountainChanges {
-        let Some(old) = old.filter(|o| o.cell == self.cell && o.plane.center == self.plane.center)
-        else {
+        // The water of the particles changes the whole range.
+        let near = |o: &&Mountains| {
+            o.cell == self.cell
+                && o.plane.center == self.plane.center
+                && o.carved.is_none()
+                && self.carved.is_none()
+        };
+        let Some(old) = old.filter(near) else {
             let mut rects = vec![self.whole()];
             if let Some(old) = old {
                 rects.push(old.whole());
@@ -1820,6 +1850,7 @@ mod tests {
             valleys: 0.3,
             variance: 0.6,
             rock: None,
+            water: None,
         }
     }
 

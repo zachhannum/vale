@@ -261,7 +261,7 @@ impl Strata {
         strata
     }
 
-    fn at(&self, values: &[f64], x: f64, y: f64) -> f64 {
+    pub fn at(&self, values: &[f64], x: f64, y: f64) -> f64 {
         bilinear(values, self.origin, self.cell, self.size, x, y)
     }
 
@@ -446,6 +446,7 @@ mod tests {
             valleys: 0.3,
             variance: 0.5,
             rock: None,
+            water: None,
         }
     }
 

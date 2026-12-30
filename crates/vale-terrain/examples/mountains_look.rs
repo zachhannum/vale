@@ -13,6 +13,11 @@
 //! `keep`, plain rock gets no layers. With `over=folds`, a Folds belt is there
 //! before the stroke.
 //!
+//! With `particles`, particles of water cut the valleys. `size` and `bends`
+//! are factors on the width and the turns of their rivers, and `draft` makes
+//! the quick version that shows while the user paints. `plateau`, `basins`,
+//! and `variance` are the settings of the brush.
+//!
 //! `shape` is `arc`, `round`, or `narrow`. `zoom` makes a near view, and `at`
 //! is its place along the range, from 0 to 1. The section goes across the
 //! range there. With `real`, the command draws the heights of a 16-bit
@@ -28,8 +33,9 @@ use image::{Rgb, RgbImage};
 use vale_terrain::{
     CoarseHeights, Elevation, Erosion, FOLDS_ASYMMETRY, FOLDS_EROSION, FOLDS_FOLD_M,
     FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH, FoldsSpec, FoldsStroke, Heightmap, Mode,
-    MountainArea, MountainRock, Mountains, ROCK_LIFT_KM, RockReader, Taper, TexelRect,
-    WindowHeights, erode_mountains, face_dir, mountains_window, unwarp,
+    MountainArea, MountainRock, MountainWater, Mountains, ParticleSettings, ROCK_LIFT_KM,
+    RockReader, Taper, TexelRect, WindowHeights, erode_mountains, face_dir, mountains_window,
+    unwarp,
 };
 
 const N: usize = 8192;
@@ -249,11 +255,22 @@ fn main() {
         world_km: WORLD_KM,
         seed: seed as u32,
         limits: Default::default(),
-        plateau: 0.0,
-        basins: 0.0,
+        plateau: value("plateau", 0.0),
+        basins: value("basins", 0.0),
         valleys: 0.3,
-        variance: 0.5,
+        variance: value("variance", 0.5),
         rock: None,
+        water: (args.iter().any(|a| a == "particles")).then(|| {
+            let d = ParticleSettings::default();
+            MountainWater {
+                settings: ParticleSettings {
+                    width_km: d.width_km * value("size", 1.0) as f32,
+                    turn_km: d.turn_km * value("bends", 1.0) as f32,
+                    ..d
+                },
+                draft: args.iter().any(|a| a == "draft"),
+            }
+        }),
     };
     let mut times = Vec::new();
     let begin = Instant::now();

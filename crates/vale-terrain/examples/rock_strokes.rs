@@ -152,6 +152,7 @@ fn mountains(map: &mut Heightmap, seed: u32, k: u32) {
         valleys: 0.3,
         variance: 0.5,
         rock: None,
+        water: None,
     };
     let mountains = Mountains::new(area, map);
     let window = mountains_window(&mountains, N);
