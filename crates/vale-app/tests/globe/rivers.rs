@@ -544,7 +544,7 @@ fn difference(a: &image::RgbaImage, b: &image::RgbaImage) -> f64 {
 
 #[test]
 #[ignore = "gpu"]
-fn the_width_and_the_opacity_change_the_flow_style() {
+fn the_opacity_changes_the_flow_style_and_the_width_does_not() {
     let _gpu = one_gpu_test();
     let mut h = island_harness(1024, 0.35, 8.0);
     let lines = canvas_image(&mut h);
@@ -556,17 +556,9 @@ fn the_width_and_the_opacity_change_the_flow_style() {
     let flow = canvas_image(&mut h);
     save(&flow, "rivers-flow");
     assert!(difference(&lines, &flow) > 0.5);
-    let pixels = |h: &mut Harness<'static, AppState>, width: f32| {
-        h.state_mut().globe.preview.river_width = width;
-        let img = canvas_image(h);
-        river_pixels(h, &img)
-    };
-    let (thin, normal, wide) = (
-        pixels(&mut h, 0.5),
-        pixels(&mut h, 1.0),
-        pixels(&mut h, 3.0),
-    );
-    assert!(thin < normal && normal < wide, "{thin}, {normal}, {wide}");
+    // The width is for the lines only.
+    h.state_mut().globe.preview.river_width = 3.0;
+    assert!(canvas_image(&mut h) == flow);
     h.state_mut().globe.preview.river_opacity = 0.0;
     let img = canvas_image(&mut h);
     assert_eq!(river_pixels(&h, &img), 0);

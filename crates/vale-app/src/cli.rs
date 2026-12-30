@@ -296,7 +296,7 @@ pub struct Args {
     /// `flow`.
     #[arg(long, value_name = "STYLE")]
     pub river_style: Option<RiverStyleArg>,
-    /// The factor of the width of the rivers.
+    /// The factor of the width of the lines of the rivers.
     #[arg(long, value_name = "F", requires = "river_style")]
     pub river_width: Option<f32>,
     /// Headless: write a PNG and exit.

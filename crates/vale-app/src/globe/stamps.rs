@@ -187,9 +187,7 @@ impl Globe {
             None => ([0.0; 4], 1),
         };
         let (flow, flow_look) = match layer {
-            Some(layer) if rivers.is_some() && layer.window => {
-                self.flow.uniforms(self.preview.river_width)
-            }
+            Some(layer) if rivers.is_some() && layer.window => self.flow.uniforms(scale),
             _ => Default::default(),
         };
         let window_size = (2 * vale_terrain::WINDOW_CELLS) as f32;

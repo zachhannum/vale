@@ -404,10 +404,12 @@ fn the_rivers_page_sets_the_style_of_the_rivers() {
         assert_eq!(style(&h), RiverStyle::Lines, "{size:?}");
         tap(&mut h, RiverStyle::Flow.name());
         assert_eq!(style(&h), RiverStyle::Flow, "{size:?}");
+        assert!(control(&h, raster::RIVER_WIDTH).is_none(), "{size:?}");
         check_controls(&h, "the river style");
         screenshot::save(&mut h, &format!("pad-river-style-{}", size.0));
         tap(&mut h, RiverStyle::Lines.name());
         assert_eq!(style(&h), RiverStyle::Lines, "{size:?}");
+        assert!(control(&h, raster::RIVER_WIDTH).is_some(), "{size:?}");
     }
 }
 

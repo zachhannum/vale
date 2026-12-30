@@ -313,18 +313,21 @@ pub fn rivers_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Contr
         if let Some(index) = widgets::choice_row(ui, controls, RIVER_STYLE, &names, active) {
             preview.river_style = RiverStyle::ALL[index];
         }
-        let range = elevation::RIVER_WIDTH;
-        let range = f64::from(*range.start())..=f64::from(*range.end());
-        let width = Number::new(RIVER_WIDTH, f64::from(preview.river_width), range)
-            .label("Width")
-            .log()
-            .step(0.01)
-            .unit("×")
-            .text(|w| format!("{w:.2}×"))
-            .default(1.0)
-            .slider(ui, controls);
-        if let Some(width) = width {
-            preview.river_width = width as f32;
+        // The flow has a width of its own.
+        if preview.river_style == RiverStyle::Lines {
+            let range = elevation::RIVER_WIDTH;
+            let range = f64::from(*range.start())..=f64::from(*range.end());
+            let width = Number::new(RIVER_WIDTH, f64::from(preview.river_width), range)
+                .label("Width")
+                .log()
+                .step(0.01)
+                .unit("×")
+                .text(|w| format!("{w:.2}×"))
+                .default(1.0)
+                .slider(ui, controls);
+            if let Some(width) = width {
+                preview.river_width = width as f32;
+            }
         }
         let opacity = Number::new(RIVER_OPACITY, f64::from(preview.river_opacity), 0.0..=1.0)
             .label("Opacity")

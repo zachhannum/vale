@@ -592,6 +592,23 @@ impl Particles {
         &self.fill
     }
 
+    pub(crate) fn side(&self) -> usize {
+        self.side
+    }
+
+    pub(crate) fn cell_km(&self) -> f32 {
+        self.cell_km
+    }
+
+    pub(crate) fn to(&self) -> &[u32] {
+        &self.to
+    }
+
+    /// The cells from the outlets up, after `flood`.
+    pub(crate) fn order(&self) -> &[u32] {
+        &self.order
+    }
+
     /// The deviation of the bell for a river of this width, in cells. The
     /// bell has the height of a box with the width of the river.
     fn sigma(&self, width_km: f32) -> f32 {
@@ -608,12 +625,6 @@ impl Particles {
     fn width(&self, area: f32) -> f32 {
         let width = self.settings.width_km * (area.max(0.0) / REFERENCE_KM2).sqrt();
         width.max(self.least_km())
-    }
-
-    /// The deviation of the bell of the river that drains `area` square
-    /// kilometers, in cells.
-    pub(crate) fn bed_sigma(&self, area: f32) -> f32 {
-        self.sigma(self.width(area))
     }
 
     /// The deviation of the bell that smooths the ground under the water, in
@@ -1421,14 +1432,6 @@ impl Particles {
 /// What a device needs of the water.
 #[cfg(feature = "gpu")]
 impl Particles {
-    pub(crate) fn side(&self) -> usize {
-        self.side
-    }
-
-    pub(crate) fn cell_km(&self) -> f32 {
-        self.cell_km
-    }
-
     pub(crate) fn settings(&self) -> &ParticleSettings {
         &self.settings
     }
@@ -1439,10 +1442,6 @@ impl Particles {
 
     pub(crate) fn along(&self) -> &[Vec<f32>; 2] {
         &self.along
-    }
-
-    pub(crate) fn to(&self) -> &[u32] {
-        &self.to
     }
 
     pub(crate) fn rank(&self) -> &[u32] {

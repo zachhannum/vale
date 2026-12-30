@@ -175,7 +175,7 @@ pub use trench::{
     TRENCH_GAP_KM_RANGE, TRENCH_LINE_RADIUS, Trench, TrenchLine, TrenchMargin, TrenchPlan,
     TrenchSide, arc_front_km, erode_trench, outer_rise_km, trench_window,
 };
-pub use water::{WATER_WIDTHS, WaterWindow, window_water};
+pub use water::{SMALLEST_RIVER, WaterWindow, window_water};
 pub use zonal::{Zonal, level_areas, line_zonal, polygon_zonal, rects_meet};
 
 // A worker thread makes the pipelines, and the main thread uses them.

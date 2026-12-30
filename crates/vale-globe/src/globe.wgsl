@@ -123,8 +123,7 @@ const MODE_SMOOTH: i32 = 2;
 @group(0) @binding(3) var backdrop: texture_2d<f32>;
 
 // The water of the rivers for each slot, in 4 numbers of 16 bits for each
-// cell: the logarithm of the discharge for each width of `WATER_WIDTHS` of
-// `vale-terrain`, and 0.
+// cell, as in `WaterWindow::cells` of `vale-terrain`.
 @group(0) @binding(4) var<storage, read> water: array<vec2<u32>>;
 
 // The stops for `edged` of `field.wgsl`.
@@ -359,41 +358,80 @@ fn river(d: vec3<f32>, pixel: f32) -> f32 {
 const WATER_CELLS: i32 = 512;
 const WATER_FROM: f32 = 4.0;
 const WATER_TO: f32 = 14.0;
-// The smallest factor of the width that the cells can show. A smaller one
-// makes the color weaker, as for a line that is thinner than a pixel.
-const WATER_THIN: f32 = 0.5;
+// `SMALLEST_RIVER` of `vale-terrain`.
+const WATER_SMALLEST: f32 = 3.8;
+// Half of the width of the smallest and of the largest river in points, and
+// the smallest half width in cells. A thinner river has steps.
+const WATER_HALF: vec2<f32> = vec2<f32>(0.6, 2.4);
+const WATER_HALF_CELLS: f32 = 0.5;
+// The largest step of the logarithm of the discharge along one river, from
+// one cell to the next, that has a smooth blend.
+const WATER_STEP: f32 = 0.7;
+// The square of the largest distance in the 4 x 4 cells around a place that
+// has only one main river. It is above that of each place that a river covers,
+// and below that of the cells where one main river changes to another.
+const WATER_ONE: f32 = 25.0;
 
-// The weights of the cubic B-spline for the 4 cells around a place.
+// The weights of a Catmull-Rom spline for the 4 cells around a place. It is
+// exact for the square of a distance.
 fn spline(t: f32) -> vec4<f32> {
     let s = 1.0 - t;
-    let near = 4.0 - 6.0 * t * t + 3.0 * t * t * t;
-    let far = 4.0 - 6.0 * s * s + 3.0 * s * s * s;
-    return vec4<f32>(s * s * s, near, far, t * t * t) / 6.0;
+    let near = 1.0 + t * t * (1.5 * t - 2.5);
+    let far = 1.0 + s * s * (1.5 * s - 2.5);
+    return vec4<f32>(-0.5 * t * s * s, near, far, -0.5 * s * t * t);
 }
 
-// The logarithm of the discharge at a place of a slot, in cells, for each
-// width of `WATER_WIDTHS`.
-fn water_at(slot: i32, at: vec2<f32>) -> vec3<f32> {
+// The logarithms of the discharge of the main river and of the nearest river
+// at a place of a slot, and then the distances to them in cells.
+fn water_at(slot: i32, at: vec2<f32>) -> vec4<f32> {
     let c = at - 0.5;
     let i = vec2<i32>(floor(c)) - 1;
     let t = c - floor(c);
     let wx = spline(t.x);
     let wy = spline(t.y);
-    var sum = vec3<f32>(0.0);
+    // The size changes at once from one river to the next, so it has a plain
+    // blend of the 4 nearest cells. A small river does not get the size of a
+    // large one beside it.
+    let lx = vec4<f32>(0.0, 1.0 - t.x, t.x, 0.0);
+    let ly = vec4<f32>(0.0, 1.0 - t.y, t.y, 0.0);
+    var size = vec2<f32>(0.0);
+    var least = vec2<f32>(100.0);
+    var square = vec2<f32>(0.0);
+    var most = 0.0;
     for (var y = 0; y < 4; y++) {
         let row = (slot * WATER_CELLS + i.y + y) * WATER_CELLS + i.x;
         for (var x = 0; x < 4; x++) {
-            let v = water[row + x];
-            let two = unpack2x16float(v.x);
-            sum += wx[x] * wy[y] * vec3<f32>(two, unpack2x16float(v.y).x);
+            let cell = water[row + x];
+            let main = unpack2x16float(cell.x);
+            let near = unpack2x16float(cell.y);
+            let sizes = vec2<f32>(main.x, near.x);
+            size += lx[x] * ly[y] * sizes;
+            if x % 3 != 0 && y % 3 != 0 {
+                least = min(least, sizes);
+            }
+            most = max(most, main.y);
+            square += wx[x] * wy[y] * vec2<f32>(main.y, near.y);
         }
     }
-    return sum;
+    size = min(size, least + WATER_STEP);
+    if most > WATER_ONE {
+        size.x = 0.0;
+    }
+    return vec4<f32>(size, sqrt(max(square, vec2<f32>(0.0))));
+}
+
+// The part of a pixel that a river covers, times its color. `size` is the
+// logarithm of its discharge, `far` is the distance to it in cells, and
+// `cell` is the size of a cell in pixels.
+fn water_line(size: f32, far: f32, cell: f32) -> f32 {
+    let look = clamp((size - WATER_SMALLEST) * u.flow_look.zw, vec2<f32>(0.0), vec2<f32>(1.0));
+    let half = max(mix(WATER_HALF.x, WATER_HALF.y, look.y) * u.flow_look.y, WATER_HALF_CELLS * cell);
+    return look.x * clamp(half + 0.5 - far * cell, 0.0, 1.0);
 }
 
 // The part of the color of a river in one slot. `lines` is the part that the
 // lines give, for the ground that the slot does not cover.
-fn water_part(slot: i32, d: vec3<f32>, lines: f32) -> f32 {
+fn water_part(slot: i32, d: vec3<f32>, pixel: f32, lines: f32) -> f32 {
     let window = u.flow[slot];
     if window.w < 0.5 {
         return lines;
@@ -405,19 +443,10 @@ fn water_part(slot: i32, d: vec3<f32>, lines: f32) -> f32 {
     if inside <= 0.0 {
         return lines;
     }
-    let log = water_at(slot, at);
-    // The logarithm of a bell is a parabola over the square of its width, so
-    // two widths give all the others.
-    let width = max(u.flow_look.w, WATER_THIN);
-    let part = 1.0 - 1.0 / (width * width);
-    var flow = log.x;
-    if width < 1.0 {
-        flow += (log.y - log.x) / (1.0 - 1.0 / 2.25) * part;
-    } else {
-        flow += (log.z - log.x) / (1.0 - 1.0 / 16.0) * part;
-    }
-    let thin = min(u.flow_look.w / WATER_THIN, 1.0);
-    let color = clamp((flow - u.flow_look.y) * u.flow_look.z, 0.0, 1.0) * thin;
+    let river = water_at(slot, at);
+    // The size of one cell in pixels.
+    let cell = window.z * PI / 2.0 / u.params.x / pixel;
+    let color = max(water_line(river.x, river.z, cell), water_line(river.y, river.w, cell));
     return mix(lines, color, inside);
 }
 
@@ -431,10 +460,10 @@ fn river_part(d: vec3<f32>, pixel: f32) -> f32 {
     let part = u.flow_look.x;
     var color = 0.0;
     if part < 1.0 {
-        color += (1.0 - part) * water_part(0, d, lines);
+        color += (1.0 - part) * water_part(0, d, pixel, lines);
     }
     if part > 0.0 {
-        color += part * water_part(1, d, lines);
+        color += part * water_part(1, d, pixel, lines);
     }
     return color;
 }

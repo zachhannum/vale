@@ -5,15 +5,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use vale_globe::gpu::WATER_SLOTS;
-use vale_terrain::{WaterWindow, Window};
+use vale_terrain::{SMALLEST_RIVER, WaterWindow, Window};
 
 /// The time of a fade.
 const FADE: Duration = Duration::from_millis(200);
 
-/// The logarithm of the discharge where a river starts to show, and the
-/// logarithm where it has the full color. The unit is the water of one cell.
-const SHOWS_FROM: f32 = 3.8;
-const SHOWS_FULL: f32 = 7.4;
+/// The logarithms of the discharge where a river has the full color and the
+/// full width. The unit is the water of one cell.
+const FULL_COLOR: f32 = 7.4;
+const FULL_WIDTH: f32 = 14.0;
 
 /// The water of one window, or `None` for the lines.
 type Picture = Option<Arc<WaterWindow>>;
@@ -82,9 +82,9 @@ impl FlowView {
         self.slots[self.current]
     }
 
-    /// The numbers of the shader: the windows of the slots, and the look for
-    /// rivers that are `width` times as wide.
-    pub fn uniforms(&self, width: f32) -> ([[f32; 4]; WATER_SLOTS], [f32; 4]) {
+    /// The numbers of the shader: the windows of the slots, and the look.
+    /// `pixels` is the number of pixels of one point.
+    pub fn uniforms(&self, pixels: f32) -> ([[f32; 4]; WATER_SLOTS], [f32; 4]) {
         let slot = |window: Option<Window>| match window {
             Some(w) => [w.x0 as f32, w.y0 as f32, w.cell as f32, w.face as f32 + 1.0],
             None => [0.0; 4],
@@ -94,8 +94,9 @@ impl FlowView {
         } else {
             1.0 - self.part
         };
-        let scale = 1.0 / (SHOWS_FULL - SHOWS_FROM);
-        (self.slots.map(slot), [second, SHOWS_FROM, scale, width])
+        let scale = |full: f32| 1.0 / (full - SMALLEST_RIVER);
+        let look = [second, pixels, scale(FULL_COLOR), scale(FULL_WIDTH)];
+        (self.slots.map(slot), look)
     }
 }
 

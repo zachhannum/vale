@@ -609,6 +609,7 @@ fn river_style(ui: &mut egui::Ui, preview: &mut Preview, enabled: bool) {
 
 /// The slider of the width of the rivers.
 fn river_width(ui: &mut egui::Ui, preview: &mut Preview, enabled: bool) {
+    let enabled = enabled && preview.river_style == RiverStyle::Lines;
     number::slider(
         pad::raster::RIVER_WIDTH,
         &mut preview.river_width,

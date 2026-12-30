@@ -96,9 +96,9 @@ pub struct Uniforms {
     /// window, the texels along one side of a cell, and its face plus 1, or 0
     /// for a slot that shows the lines.
     pub flow: [[f32; 4]; WATER_SLOTS],
-    /// The part of slot 1 in the picture, from 0 to 1, the logarithm of the
-    /// discharge where a river starts to show, 1 over the logarithms up to
-    /// the full color, and the factor of the width.
+    /// The part of slot 1 in the picture, from 0 to 1, the pixels of a
+    /// point, and 1 over the logarithms of the discharge from the smallest
+    /// river up to the full color and up to the full width.
     pub flow_look: [f32; 4],
 }
 
@@ -1984,9 +1984,7 @@ impl Resources {
         self.damage(Damage::All);
         assert_eq!(water.window().cells, WINDOW_CELLS, "the window size");
         let cells = water.cells().iter();
-        let data: Vec<[u16; 4]> = cells
-            .map(|&[one, wide, widest]| [half(one), half(wide), half(widest), 0])
-            .collect();
+        let data: Vec<[u16; 4]> = cells.map(|&cell| cell.map(half)).collect();
         let offset = (slot * WATER_BYTES) as u64;
         queue.write_buffer(&self.water, offset, bytemuck::cast_slice(&data));
     }
