@@ -31,7 +31,7 @@ impl Default for MountainRock {
     fn default() -> MountainRock {
         MountainRock {
             lay: true,
-            flood: 0.4,
+            flood: 0.7,
             climb: 0.5,
             hill: 0.7,
             lift: 0.5,
@@ -45,10 +45,10 @@ const DIP: f64 = 140.0;
 /// the zone of the sheets, in the foot, and in the schist. The starts are
 /// heights in meters.
 const LAYERS: [(f64, [f64; 3]); 4] = [
-    (0.0, [0.15, 0.2, 0.25]),
-    (900.0, [0.85, 0.2, 0.7]),
-    (1600.0, [0.25, 0.2, 0.25]),
-    (2300.0, [0.6, 0.55, 0.3]),
+    (0.0, [0.15, 0.2, 0.2]),
+    (900.0, [0.85, 0.2, 0.85]),
+    (1600.0, [0.25, 0.2, 0.2]),
+    (2300.0, [0.6, 0.55, 0.5]),
 ];
 /// The layer that ends in places.
 const ENDS: i64 = 1;
@@ -58,7 +58,7 @@ const SHIFT_M: f64 = 260.0;
 /// The height of a fold in meters, its width in kilometers, and its least width
 /// in lattice cells.
 const FOLD_M: f64 = 1100.0;
-const FOLD_KM: f64 = 18.0;
+const FOLD_KM: f64 = 26.0;
 const FOLD_CELLS: f64 = 10.0;
 /// The sheets differ in hardness by up to this number, in `VARIANTS` steps.
 const VARIETY: f64 = 0.1;
@@ -66,8 +66,17 @@ const VARIANTS: usize = 3;
 const KINDS: usize = 3 * LAYERS.len() * VARIANTS;
 const CORE_HARDNESS: f64 = 0.95;
 /// The distance from the edge over which its effect on the direction of the
-/// sheets gets small, in `SIZE_KM`.
-const EDGE: f64 = 0.6;
+/// sheets gets small, in a narrow area and in a wide one, in `SIZE_KM`.
+const EDGE: (f64, f64) = (1.5, 0.45);
+/// In a wide area, the sheets lie in one direction from the seed. The first
+/// number is the strength of that direction, and the second one is the distance
+/// in `SIZE_KM` over which it stays the same. The last number is the noise in
+/// it, in kilometers.
+const TURN: (f64, f64, f64) = (0.5, 3.0, 35.0);
+/// The rock changes the network from the first part of the half-width of the
+/// area on, and it has its full effect at the second part. Near the foot, the
+/// rivers thus go straight out of the area.
+const FLOOD_FROM: (f64, f64) = (0.2, 0.65);
 /// The hardness that changes no slope and no weight.
 const NEUTRAL: f64 = 0.45;
 
@@ -130,7 +139,7 @@ impl Strata {
         let smooth = box_blur(&box_blur(foot, nx, ny, reach), nx, ny, reach);
         // The sheets follow a smoother edge, so they have no sharp bend in the
         // middle of the area.
-        let reach = ((0.15 * s / cell).round() as usize).max(1);
+        let reach = ((0.08 * s / cell).round() as usize).max(1);
         let strike = box_blur(&box_blur(foot, nx, ny, reach), nx, ny, reach);
         let (sin, cos) = (std::f64::consts::TAU * unit(hash(seed, 3, 0, 0))).sin_cos();
         let at = |k: usize| {
@@ -146,12 +155,17 @@ impl Strata {
         let places: Vec<[f64; 3]> = par::cells(nx * ny, |k| {
             let (x, y) = at(k);
             let f = smooth[k];
-            // Deep inside a wide area, the edge has little effect, so the sheets
-            // do not make rings.
-            let deep = EDGE * s * (1.0 - (-strike[k].max(0.0) / (EDGE * s)).exp());
+            // Deep inside a wide area, the edge has little effect, and the
+            // sheets lie in one direction, so they do not make rings.
+            let wide = smoothstep(0.8 * s, 1.5 * s, half[k]);
+            let far = TURN.1 * s;
+            let turn = TURN.0 * far * km * ((x * cos + y * sin) / far).sin()
+                + TURN.2 * smooth2(x, y, 1.5 * s, seed ^ 8);
+            let edge = (EDGE.0 + (EDGE.1 - EDGE.0) * wide) * s;
+            let deep = edge * (1.0 - (-strike[k].max(0.0) / edge).exp());
             let across = deep * km
-                + 0.35 * km * (x * cos + y * sin)
-                + 14.0 * smooth2(x, y, 0.7 * s, seed ^ 1)
+                + wide * turn
+                + 8.0 * smooth2(x, y, 0.7 * s, seed ^ 1)
                 + 5.0 * smooth2(x, y, 0.3 * s, seed ^ 2);
             let ground_m = ground.at(x, y);
             // A fold ends where its height goes through 0, and it goes on as
@@ -260,12 +274,13 @@ impl Strata {
 
     /// The weight that the rock adds to the flood at a lattice point, and the
     /// part of the seeded long valleys that stays there.
-    pub fn flood_at(&self, k: usize, foot: f64) -> (f64, f64) {
-        let near = smoothstep(0.0, 0.05 * self.s, foot);
+    pub fn flood_at(&self, k: usize, foot: f64, half: f64) -> (f64, f64) {
+        let half = half.clamp(1e-9, FULL_WIDTH * self.s);
+        let near = smoothstep(FLOOD_FROM.0, FLOOD_FROM.1, foot / half);
         let part = (2.0 * self.spec.flood).min(1.0);
         (
             self.spec.flood * (self.hard[k] - NEUTRAL) * near,
-            1.0 - part * smoothstep(0.35, 0.6, self.hard[k]),
+            1.0 - near * part * smoothstep(0.35, 0.6, self.hard[k]),
         )
     }
 
