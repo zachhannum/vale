@@ -108,6 +108,7 @@ const LOST = 6u;
 const LEAD = 0x80000000u;
 const AHEAD = 4u;
 const EDGE = 0xffffffffu;
+const SINK_FILL = -1.0;
 const LARGEST = 0x1.fffffep+127f;
 
 fn fence(x: f32) -> f32 {
@@ -462,6 +463,9 @@ fn move_walker(w: ptr<function, Walker>, water: f32) -> bool {
     }
     let i = u32(y) * n + u32(x);
     let place = places[i];
+    if place.fill == SINK_FILL {
+        return false;
+    }
     let top = max(place.level, place.fill);
     let pool = place.fill > add(place.level, 0.01);
     if top < sub((*w).low, 1e-4) {

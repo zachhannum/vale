@@ -168,6 +168,10 @@ const FLAT_COST: f64 = 1e-4;
 /// The number of cells that a particle looks ahead on standing water.
 const AHEAD: usize = 4;
 
+/// The surface of a cell where the water ends, for the particles. All other
+/// surfaces are at sea level or above it.
+const SINK_FILL: f32 = -1.0;
+
 /// The cells of a receiver that is outside of the grid.
 pub(crate) const EDGE: u32 = u32::MAX;
 
@@ -288,6 +292,9 @@ pub struct Particles {
     /// How fast the rock of each cell erodes. 1 is plain rock. Empty: all the
     /// rock is plain.
     rock: Vec<f32>,
+    /// The cells where the water ends. Empty: it ends at the sea and at the
+    /// border.
+    sinks: Vec<bool>,
     settings: ParticleSettings,
     seed: u32,
     steps: usize,
@@ -353,7 +360,7 @@ fn add_rows<'a>(out: &mut [f32], bell: &[f32], row: impl Fn(usize) -> &'a [f32])
 }
 
 /// Blurs `data` with a bell of the standard deviation `sigma`, in cells.
-fn blur(data: &[f32], side: usize, sigma: f32) -> Vec<f32> {
+pub(crate) fn blur(data: &[f32], side: usize, sigma: f32) -> Vec<f32> {
     if sigma <= 0.0 {
         return data.to_vec();
     }
@@ -409,6 +416,7 @@ impl Particles {
             inflow: Vec::new(),
             noise: Vec::new(),
             rock: Vec::new(),
+            sinks: Vec::new(),
             settings: ParticleSettings::default(),
             seed,
             steps: 0,
@@ -498,6 +506,27 @@ impl Particles {
         } else {
             blur(risen, self.side, AROUND_KM / self.cell_km)
         };
+    }
+
+    /// Sets the cells where the water ends, besides the sea and the border. The
+    /// ground of these cells must have a weight of 0.
+    pub(crate) fn set_sinks(&mut self, sinks: Vec<bool>) {
+        assert_eq!(sinks.len(), self.level.len(), "the number of cells");
+        self.sinks = sinks;
+    }
+
+    fn is_sink(&self, i: usize) -> bool {
+        self.sinks.get(i).is_some_and(|&sink| sink)
+    }
+
+    /// The surface of a cell for the particles: `SINK_FILL` where the water
+    /// ends.
+    pub(crate) fn walked(&self, i: usize) -> f32 {
+        if self.is_sink(i) {
+            SINK_FILL
+        } else {
+            self.fill[i]
+        }
     }
 
     /// Sets the device that runs the water. `None`: the CPU.
@@ -652,7 +681,8 @@ impl Particles {
         let mut queue = BandQueue::new(count, f64::from(top));
         for i in 0..count {
             let (x, y) = (i % n, i / n);
-            if level[i] <= 0.0 || x == 0 || y == 0 || x == n - 1 || y == n - 1 {
+            let border = x == 0 || y == 0 || x == n - 1 || y == n - 1;
+            if level[i] <= 0.0 || border || self.is_sink(i) {
                 fill[i] = level[i].max(0.0);
                 queue.push(f64::from(fill[i]), i as u32);
             }
@@ -851,7 +881,7 @@ impl Particles {
                     (z(x, y1) - z(x, y0)) / (y1 - y0) as f32,
                 ],
                 level: self.level[i],
-                fill: self.fill[i],
+                fill: self.walked(i),
                 area: self.area[i],
                 along: [self.along[0][i], self.along[1][i]],
                 keep: self.keep(self.area[i].max(rain)),
@@ -1001,6 +1031,9 @@ impl Particles {
             let i = y as usize * n + x as usize;
             let place = &places[i];
             let (ground, fill) = (place.level, place.fill);
+            if fill == SINK_FILL {
+                return;
+            }
             let pool = fill > ground + 0.01;
             // A lake, a pit, or a dam that has grown after the flood.
             if ground.max(fill) < low - 1e-4 {
