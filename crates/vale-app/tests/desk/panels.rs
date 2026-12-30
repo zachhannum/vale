@@ -155,6 +155,9 @@ fn the_tool_panel_has_the_rock_choice_of_the_mountain_brushes_on_rock_layers() {
         for choice in ROCK_CHOICES {
             assert_eq!(control(&h, choice).is_some(), shown, "{mode:?} {choice}");
         }
+        if shown {
+            crate::screenshot::save(&mut h, &format!("desk-rock-choice-{mode:?}"));
+        }
     }
 }
 

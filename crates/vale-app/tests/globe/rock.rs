@@ -466,3 +466,58 @@ fn the_overlay_uses_memory_on_the_gpu_only_while_it_shows() {
     overlay_image(&mut h);
     assert_eq!(tile_bytes(&render_state), 0);
 }
+
+/// Paints an uplift and a range on a plain with rock layers, and saves the
+/// ground and the rock overlay, for a person to look at. Prints the time from
+/// the pen up to the end of the stroke.
+#[test]
+#[ignore = "gpu"]
+fn manual_screenshots_of_the_rock_of_mountains() {
+    let _gpu = one_gpu_test();
+    for (name, mode, height) in [
+        ("dome", Mode::Uplift, 500.0),
+        ("alps", Mode::Uplift, 2500.0),
+        ("range", Mode::Range, 1500.0),
+    ] {
+        let mut state = state();
+        state.globe.set_face_size(8192);
+        add_height(&mut state);
+        let id = state.selected_raster().unwrap();
+        assert_eq!(state.set_rock_detail(id, Some(1)), Ok(true));
+        let globe = &mut state.globe;
+        globe.preview.graticule = false;
+        globe.view = GlobeView::centered(0.0, 0.0);
+        globe.view.zoom = 9.0;
+        globe.map.fill(Elevation::default().level(300.0));
+        let setup = egui_kittest::wgpu::default_wgpu_setup();
+        let mut h = headless::ui_harness(state, (1000.0, 800.0), 1.0, setup);
+        h.set_render_every_step(true);
+        h.run_steps(3);
+        h.state_mut().globe.tool = Tool::Brush;
+        choose_mode(&mut h, mode);
+        h.state_mut().globe.brush.strength_m = height;
+        h.state_mut().globe.pen_down();
+        for i in 0..=60 {
+            let t = f64::from(i) / 60.0 - 0.5;
+            let sample = vale_app::globe::brush::Sample {
+                dir: Some(lonlat_to_dir(6.0 * t, 1.2 * (4.0 * t).sin())),
+                flow: 1.0,
+                radius: 0.021,
+            };
+            let globe = &mut h.state_mut().globe;
+            globe.pen_sample(sample, std::time::Instant::now());
+            h.step();
+        }
+        h.state_mut().globe.pen_up();
+        let start = std::time::Instant::now();
+        while h.state().globe.busy() {
+            h.step();
+        }
+        println!("{name}: {:.2} s", start.elapsed().as_secs_f64());
+        for overlay in [false, true] {
+            h.state_mut().globe.preview.rock = overlay;
+            let image = overlay_image(&mut h);
+            save(&image, &format!("mountain-rock-{name}-{overlay}"));
+        }
+    }
+}

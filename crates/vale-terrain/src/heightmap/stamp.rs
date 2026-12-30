@@ -1,6 +1,7 @@
 //! The stamps of the brush modes, the erosion steps, and the levels from before a stroke.
 
 use super::*;
+use crate::par;
 
 impl Heightmap {
     /// The texels that a stamp can touch.
@@ -107,6 +108,62 @@ impl Heightmap {
             }
         }
         visited
+    }
+
+    /// Applies stamps of the uplift mode, in order, on all threads. The result
+    /// is that of `stamp`.
+    pub(crate) fn uplift_all(&mut self, stamps: &[Stamp]) {
+        let plans: Vec<StampPlan> = stamps.iter().map(|stamp| self.stamp_plan(stamp)).collect();
+        debug_assert!(plans.iter().all(|plan| plan.stamp.mode == Mode::Uplift));
+        let rects = plans.iter().flat_map(|plan| {
+            let rects = plan.rects.iter().enumerate();
+            rects.filter_map(|(face, rect)| Some((face, (*rect)?)))
+        });
+        let rects: Vec<_> = rects.collect();
+        self.rewrite_tiles(&rects, |map, face, tile| {
+            let mut map = map.snapshot();
+            for plan in &plans {
+                if let Some(rect) = plan.rects[face].and_then(|rect| rect.common(tile)) {
+                    map.stamp_face(face, rect, &plan.stamp, plan.reach);
+                }
+            }
+            let mut levels = Vec::new();
+            map.read_rect(face, tile, &mut levels);
+            levels
+        });
+    }
+
+    /// Sets each tile that has a part of `rects` to the levels of `f`, on all
+    /// threads. `f` gets this map from before the call, the face, and the
+    /// rectangle of the tile.
+    pub(crate) fn rewrite_tiles(
+        &mut self,
+        rects: &[(usize, TexelRect)],
+        f: impl Fn(&Heightmap, usize, TexelRect) -> Vec<u16> + Sync,
+    ) {
+        let (t, n) = (self.tile, self.n);
+        let mut tiles = BTreeSet::new();
+        for &(face, rect) in rects {
+            for row in rect.y0 / t..rect.y1.div_ceil(t) {
+                tiles.extend((rect.x0 / t..rect.x1.div_ceil(t)).map(|column| (face, row, column)));
+            }
+        }
+        let tiles: Vec<(usize, TexelRect)> = (tiles.into_iter())
+            .map(|(face, row, column)| {
+                let rect = TexelRect {
+                    x0: column * t,
+                    y0: row * t,
+                    x1: ((column + 1) * t).min(n),
+                    y1: ((row + 1) * t).min(n),
+                };
+                (face, rect)
+            })
+            .collect();
+        let map = &*self;
+        let levels = par::tasks(tiles.len(), |k| f(map, tiles[k].0, tiles[k].1));
+        for ((face, rect), levels) in tiles.into_iter().zip(levels) {
+            self.store_rect_changed(face, rect, &levels);
+        }
     }
 
     fn stamp_face(&mut self, face: usize, rect: TexelRect, stamp: &Stamp, reach: usize) -> usize {

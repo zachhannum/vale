@@ -491,6 +491,17 @@ pub struct TexelRect {
 
 impl TexelRect {
     /// The smallest rectangle around both.
+    /// The part that is in both rectangles, or `None`.
+    pub(crate) fn common(self, o: TexelRect) -> Option<TexelRect> {
+        let rect = TexelRect {
+            x0: self.x0.max(o.x0),
+            y0: self.y0.max(o.y0),
+            x1: self.x1.min(o.x1),
+            y1: self.y1.min(o.y1),
+        };
+        (rect.x0 < rect.x1 && rect.y0 < rect.y1).then_some(rect)
+    }
+
     pub fn union(self, o: TexelRect) -> TexelRect {
         TexelRect {
             x0: self.x0.min(o.x0),

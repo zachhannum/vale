@@ -113,7 +113,7 @@ fn range(map: &Heightmap, lay: bool, parts: u32) -> Heightmap {
     let mut strata = Strata::new(map.snapshot(), shape, RADIUS, 4, lay).unwrap();
     let mut after = map.snapshot();
     after.begin_stroke_with(Mode::Range.rock_rule(), 0, 0.0);
-    after.range(&line.plan(0));
+    after.range(&line.plan_between(0.0..line.length()));
     let at = |k: u32| line.length() * f64::from(k) / f64::from(parts);
     for k in 0..parts {
         strata.range(&line, at(k)..at(k + 1));
@@ -279,6 +279,24 @@ fn the_erosion_of_an_uplift_cuts_soft_rock_faster() {
 
 fn ground_drop(before: &Heightmap, after: &Heightmap, x: usize, y: usize) -> f64 {
     ground(before, x, y) - ground(after, x, y)
+}
+
+#[test]
+fn the_raised_ground_is_that_of_the_brush() {
+    let map = layered();
+    let levels = |map: &Heightmap| -> Vec<u16> {
+        let texels = places().map(|(x, y)| map.get(0, x as i64, y as i64));
+        texels.collect()
+    };
+    let mut strata = dome(&map, true);
+    strata.uplift(&stamps(&map));
+    assert!(levels(&strata.raised) == levels(&uplift(&map, true)));
+    let line = line(&map);
+    let mut strata = Strata::new(map.snapshot(), StrataShape::Belt, RADIUS, 4, true).unwrap();
+    let middle = 0.4 * line.length();
+    strata.range(&line, 0.0..middle);
+    strata.range(&line, middle..line.length());
+    assert!(levels(&strata.raised) == levels(&range(&map, true, 1)));
 }
 
 #[test]

@@ -457,6 +457,7 @@ fn folds(map: &mut Heightmap, seed: u64, path: impl Fn(f64) -> [f64; 3]) {
         height_m: FOLDS_HEIGHT_M,
         fold_m: FOLDS_FOLD_M,
         erosion: FOLDS_EROSION,
+        taper: vale_terrain::Taper::ROUND,
         seed: seed as u32,
         limits: Default::default(),
         rain: Default::default(),

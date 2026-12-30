@@ -120,6 +120,13 @@ The rate of the uplift changes from place to place, from a seeded noise with fea
 - Erosion sets the rate of the erosion. At 0 percent, the result is that of Raise. Below 50 percent, the change of the uplift rate fades out.
 - Angle, Branching, Wind, and Rain shadow work as for Weather and Erode. Uplift has no Deposition, because the deposit buries the new land.
 
+On a layer with rock layers, the brush has the setting Rock:
+
+- Lay layers lays hard and soft layers on the mean of the ground, and the uplift bends them. A low uplift makes a dome with rings of hard ridges and soft valleys around an older core, as in the Black Hills. From 300 m to 1500 m of Uplift, the dome becomes high mountains, as in the Alps. Their layers are in tight folds, and the hardness changes less from one layer to the next. This is the default.
+- Keep rock lays no layers. On plain rock, the stroke gives the ground of a layer with no rock layers, and it adds no rock.
+
+With both choices, older layers go up with the ground, and the erosion of the stroke cuts soft rock faster than hard rock. New layers go only into plain rock of 160 m or more, as for Folds. `heightmap.md` describes how the rock changes.
+
 A slower worker makes other sets of stamps, so two equal strokes can differ in small ways.
 
 #### Warp
@@ -168,6 +175,7 @@ While you paint, the worker of Uplift erodes the belt, so the rivers run along t
 - Height takes the place of Strength and sets the height of the core.
 - Spacing is the mean distance between two bands of ridges. The lowest spacing is three pixels of the layer, so each ridge is a few pixels wide. The highest spacing is 300 km.
 - Erosion, Wind, and Rain shadow work as for Uplift.
+- Rock works as for Uplift. Lay layers makes a core of old hard rock along the belt, as in the Front Range of the Rocky Mountains. At its sides, younger layers go up toward the core, and each foothill ridge has a hard edge. The erosion is then six times as strong and has cells of half the width, so branched valleys cut through the ridges.
 - Seed.
 
 #### Folds

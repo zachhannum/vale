@@ -15,7 +15,7 @@ use std::ops::Range;
 use crate::folds::MeanGround;
 use crate::heightmap::{Heightmap, Stamp, TILE_SIZE, hash, noise3, noise3x};
 use crate::line::{LinePlace, smoothstep, unit};
-use crate::math::{V3, scale};
+use crate::math::{V3, angle, scale};
 use crate::range::{RangeLine, RangePlan};
 use crate::rock::{FoldPlace, LayerSet, RockMap, texel_past};
 
@@ -128,6 +128,26 @@ fn set(layers: &[(f64, f64)], seed: u32) -> LayerSet {
     }
 }
 
+/// The plan with only the segments that can reach a tile.
+fn near_tile(map: &Heightmap, plan: &RangePlan, (face, column, row): Key) -> RangePlan {
+    let n = map.face_size();
+    let at = |column: usize, row: usize| {
+        let texel = |k: usize| k.min(n - 1);
+        map.texel_dir(face, texel(column), texel(row))
+    };
+    let (x, y) = (column * TILE_SIZE, row * TILE_SIZE);
+    let center = at(x + TILE_SIZE / 2, y + TILE_SIZE / 2);
+    let ends = [0, TILE_SIZE - 1];
+    let corners = ends.into_iter().flat_map(|i| ends.map(|j| (x + i, y + j)));
+    let room = corners
+        .map(|(x, y)| angle(center, at(x, y)))
+        .fold(0.0, f64::max);
+    RangePlan {
+        range: plan.range,
+        line: plan.near(center, 1.01 * room),
+    }
+}
+
 /// How much an uplift of a height in meters makes high mountains and not a
 /// dome, from 0 to 1.
 fn alpine(height: f64) -> f64 {
@@ -179,7 +199,6 @@ impl Strata {
         }
         let mut raised = before.snapshot();
         raised.clear_changes();
-        raised.begin_stroke();
         Some(Strata {
             raised,
             tiles: BTreeSet::new(),
@@ -207,9 +226,7 @@ impl Strata {
 
     /// Raises the rock by the next stamps of an uplift.
     pub fn uplift(&mut self, stamps: &[Stamp]) {
-        for stamp in stamps {
-            self.raised.stamp(stamp);
-        }
+        self.raised.uplift_all(stamps);
         self.raise(None);
     }
 
@@ -217,10 +234,39 @@ impl Strata {
     /// it for each part of the line, in order. New points must not change the
     /// levels of the part.
     pub fn range(&mut self, line: &RangeLine, u: Range<f64>) {
-        self.raised.range(&line.plan_between(u.clone()));
+        self.lay(&line.plan_between(u.clone()));
         let from = (u.start - BELT_BACK * line.spec().radius).max(0.0);
         self.raise(Some(&line.plan_between(from..u.end)));
         self.line = Some(line.clone());
+    }
+
+    /// Lays a range on the ground from before the stroke, as
+    /// `Heightmap::range` does.
+    fn lay(&mut self, plan: &RangePlan) {
+        let before = &self.before;
+        let rects = plan.rects.iter().enumerate();
+        let rects: Vec<_> = rects.filter_map(|(face, r)| Some((face, (*r)?))).collect();
+        self.raised.rewrite_tiles(&rects, |raised, face, tile| {
+            let key = (face, tile.x0 / TILE_SIZE, tile.y0 / TILE_SIZE);
+            let plan = near_tile(before, plan, key);
+            let mut levels = Vec::new();
+            raised.read_rect(face, tile, &mut levels);
+            let Some(part) = plan.rects[face].and_then(|rect| rect.common(tile)) else {
+                return levels;
+            };
+            for y in part.y0..part.y1 {
+                for x in part.x0..part.x1 {
+                    let start = before.get(face, x as i64, y as i64);
+                    let level = match plan.place(before.texel_dir(face, x, y)) {
+                        LinePlace::Far => continue,
+                        LinePlace::Off => start,
+                        LinePlace::On(at) => plan.level(start, at),
+                    };
+                    levels[(y - tile.y0) * (tile.x1 - tile.x0) + x - tile.x0] = level;
+                }
+            }
+            levels
+        });
     }
 
     /// Makes the mean ground of some tiles.
@@ -248,6 +294,7 @@ impl Strata {
         self.raised.clear_changes();
         self.tiles.extend(&keys);
         self.add_means(&keys);
+        let plans = self.plans(plan, &keys);
         let mut rock = self.rock.clone();
         let header = rock.untouched();
         rock.set_folds(
@@ -255,7 +302,7 @@ impl Strata {
             &self.set,
             &keys,
             |key| (self.before.rock_ground(&header, key), None),
-            |face, x, y| self.place(plan, face, x, y),
+            |face, x, y| self.place(&plans, face, x, y),
         );
         self.rock = rock;
     }
@@ -279,6 +326,7 @@ impl Strata {
         self.add_means(&keys);
         let line = self.line.as_ref();
         let plan = line.map(|line| line.plan_between(0.0..line.length()));
+        let plans = self.plans(plan.as_ref(), &keys);
         let mut rock = self.old.for_layers(self.old.cell_size(), &self.set);
         let header = rock.untouched();
         rock.set_folds(
@@ -289,15 +337,24 @@ impl Strata {
                 let ground = |map: &Heightmap| map.rock_ground(&header, key);
                 (ground(&self.before), Some(ground(after)))
             },
-            |face, x, y| self.place(plan.as_ref(), face, x, y),
+            |face, x, y| self.place(&plans, face, x, y),
         );
         rock
+    }
+
+    /// The plan of a range for each tile.
+    fn plans(&self, plan: Option<&RangePlan>, keys: &[Key]) -> HashMap<Key, RangePlan> {
+        let near = |plan| {
+            let tile = |&key: &Key| (key, near_tile(&self.before, plan, key));
+            keys.iter().map(tile).collect()
+        };
+        plan.filter(|_| self.lays()).map_or_else(HashMap::new, near)
     }
 
     /// The bend of the layers at a texel. `None`: the ground did not rise.
     fn place(
         &self,
-        plan: Option<&RangePlan>,
+        plans: &HashMap<Key, RangePlan>,
         face: usize,
         x: usize,
         y: usize,
@@ -317,7 +374,8 @@ impl Strata {
             return Some(place);
         }
         let dir = self.before.texel_dir(face, x, y);
-        let mean = self.means.get(&(face, x / TILE_SIZE, y / TILE_SIZE))?;
+        let key = (face, x / TILE_SIZE, y / TILE_SIZE);
+        let mean = self.means.get(&key)?;
         let (lift, part) = match self.shape {
             StrataShape::Dome(full) => {
                 let gain = (DOME_M / full.max(1.0)).max(1.0);
@@ -345,7 +403,7 @@ impl Strata {
                 (lift, smoothstep(DOME_EDGE_M[0], DOME_EDGE_M[1], up))
             }
             StrataShape::Belt => {
-                let (lift, part) = self.belt(plan?, dir)?;
+                let (lift, part) = self.belt(plans.get(&key)?, dir)?;
                 (up + lift, part)
             }
         };
