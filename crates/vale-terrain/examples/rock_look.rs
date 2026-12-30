@@ -60,6 +60,7 @@ fn land(strokes: u32, height_m: f64, rock_seed: Option<u64>, particles: bool) ->
             radius: 80.0 * KM,
             height: height_m / elevation.meters_per_level(),
             spacing: 20.0 * KM,
+            uniformity: 0.0,
             seed: k + 1,
             limits: Limits::default(),
         };

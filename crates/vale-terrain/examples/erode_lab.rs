@@ -442,6 +442,7 @@ fn paint_range(map: &mut Heightmap, radius_texels: f64, v: &Variant, erode: bool
         spacing: std::env::var("RANGE_TEXELS").map_or(RANGE_SPACING_KM / WORLD_KM, |t| {
             t.parse::<f64>().unwrap() * FRAC_PI_2 / N as f64
         }),
+        uniformity: 0.0,
         seed: seed(),
         limits: Limits::default(),
     };

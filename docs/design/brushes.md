@@ -168,12 +168,15 @@ The ground farther from the line than 1.5 brush radii does not change.
 
 #### Range
 
-Range makes a mountain belt from one stroke. It is a line brush, and the belt shows while you paint. A belt has a high core along its axis, lower foothills at its sides, and many long ridges side by side. The brush radius is the half-width of the belt.
+Range makes a mountain belt from one stroke. It is a line brush, and the belt shows while you paint. A belt has a high core along its axis, lower foothills at its sides, and many long ridges side by side. The brush radius is the largest half-width of the belt.
 
-While you paint, the worker of Uplift erodes the belt, so the rivers run along the belt and leave it through saddles.
+Seeded noise makes the belt uneven. The width, the height, and the place of the core change along the stroke, so high massifs and low saddles follow each other. The ridges bend, join, and end at different places, and each piece of a ridge has its own width and height. Small knobs give the side valleys their first places.
 
-- Height takes the place of Strength and sets the height of the core.
+While you paint, the worker of Uplift erodes the belt, so the rivers run along the belt and leave it through saddles. The erosion stays one brush radius behind the raised ground, so no river cuts along its open end.
+
+- Height takes the place of Strength and sets the height of the highest crests.
 - Spacing is the mean distance between two bands of ridges. The lowest spacing is three pixels of the layer, so each ridge is a few pixels wide. The highest spacing is 300 km.
+- Uniformity goes from a varied belt to an even one. At 0 percent, the default, the noise has its full effect. At 100 percent, the ridges are straight and alike, and the width and the height do not change along the stroke.
 - Erosion, Wind, and Rain shadow work as for Uplift.
 - Rock works as for Uplift. Lay layers makes a core of old hard rock along the belt, as in the Front Range of the Rocky Mountains. At its sides, younger layers go up toward the core, and each foothill ridge has a hard edge. The erosion is then six times as strong and has cells of half the width, so branched valleys cut through the ridges.
 - Seed.

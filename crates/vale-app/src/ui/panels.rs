@@ -2323,6 +2323,10 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             .log()
             .suffix(" km")
             .show(ui);
+        let uniformity = &mut globe.brush.range_uniformity;
+        number::slider("Uniformity", uniformity, 0.0..=1.0)
+            .percent()
+            .show(ui);
         seed(ui, state);
     }
     let globe = &mut state.globe;

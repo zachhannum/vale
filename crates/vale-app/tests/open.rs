@@ -149,6 +149,7 @@ fn belt(map: &mut Heightmap) {
         radius: 80.0 / 6371.0,
         height: 5000.0 / map.elevation().meters_per_level(),
         spacing: 20.0 / 6371.0,
+        uniformity: 0.0,
         seed: 1,
         limits: Limits::default(),
     };

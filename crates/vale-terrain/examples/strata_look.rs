@@ -3,13 +3,14 @@
 //! and a cross section below them.
 //!
 //! ```sh
-//! cargo run --release -p vale-terrain --example strata_look -- [brush=uplift] [rock=lay] [seed=1] [radius=110] [height=1500] [erosion=0.5] [long=0.5] [spacing=30] [detail=1] [zoom=1] [over=folds] [then-erode] [name=look] [real=<png>]
+//! cargo run --release -p vale-terrain --example strata_look -- [brush=uplift] [rock=lay] [seed=1] [radius=110] [height=1500] [erosion=0.5] [long=0.5] [spacing=30] [uniformity=0] [detail=1] [zoom=1] [over=folds] [then-erode] [name=look] [real=<png>]
 //! ```
 //!
 //! `brush` is `uplift` or `range`. With `rock=lay`, the stroke lays a set of
 //! layers. With `rock=keep`, it keeps the rock. With `rock=random`, random
 //! layers come in below the ground, and the erosion does not read them. The
 //! radius is in texels, the height is in meters, and the spacing is in km.
+//! `uniformity` is a number from 0 to 1 for the range.
 //! `long` is the length of the stroke, as a part of the picture. `zoom` makes
 //! a near view of the middle. With `over=folds`, the stroke goes over a belt
 //! of the folds brush. With `then-erode`, the Erode mode goes over the land
@@ -244,6 +245,7 @@ fn main() {
             radius,
             height: height / e.meters_per_level(),
             spacing: value("spacing", 30.0) / WORLD_KM,
+            uniformity: value("uniformity", 0.0),
             seed: seed as u32,
             limits: Default::default(),
         };

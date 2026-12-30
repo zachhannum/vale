@@ -113,7 +113,7 @@ const POLYGON_MODES: [(PolygonMode, &str); 3] = [
 type Field<T> = (&'static str, fn(&mut BrushSettings) -> &mut T);
 
 /// The brush settings that one mode uses and all modes share.
-const FLOATS: [Field<f64>; 90] = [
+const FLOATS: [Field<f64>; 91] = [
     ("noise_raise_m", |b| &mut b.noise_raise_m),
     ("noise_lower_m", |b| &mut b.noise_lower_m),
     ("talus_deg", |b| &mut b.talus_deg),
@@ -144,6 +144,7 @@ const FLOATS: [Field<f64>; 90] = [
     ("ridge_length", |b| &mut b.ridge_length),
     ("ridge_bend", |b| &mut b.ridge_bend),
     ("range_spacing_km", |b| &mut b.range_spacing_km),
+    ("range_uniformity", |b| &mut b.range_uniformity),
     ("folds_height_m", |b| &mut b.folds_height_m),
     ("folds_fold_m", |b| &mut b.folds_fold_m),
     ("folds_intensity", |b| &mut b.folds_intensity),
@@ -1017,6 +1018,7 @@ mod tests {
         globe.brush.tilt_particles = true;
         globe.brush.basin_particles = true;
         globe.brush.lay_layers = false;
+        globe.brush.range_uniformity = 0.3;
         globe.brush.mountains_height_m = 4500.0;
         globe.brush.mountains_plateau = 0.4;
         globe.brush.mountains_basins = 0.6;
@@ -1117,6 +1119,7 @@ mod tests {
         assert_eq!(next.brush.tilt_erosion, 0.8);
         assert!(next.brush.basin_particles);
         assert!(next.brush.tilt_particles && !next.brush.lay_layers);
+        assert_eq!(next.brush.range_uniformity, 0.3);
         assert_eq!(next.brush.mountains_height_m, 4500.0);
         assert_eq!(next.brush.mountains_plateau, 0.4);
         assert_eq!(next.brush.mountains_basins, 0.6);

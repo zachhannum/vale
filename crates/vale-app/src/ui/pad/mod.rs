@@ -3637,6 +3637,7 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     }
     if mode == Mode::Range {
         row(ui, controls, state, Slider::Spacing);
+        row(ui, controls, state, Slider::Uniformity);
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
     if state.globe.lays_rock() {
@@ -3975,6 +3976,7 @@ pub fn slider_name(slider: Slider) -> &'static str {
         Slider::Step => "Brush step",
         Slider::Shape => "Brush shape",
         Slider::Spacing => "Brush spacing",
+        Slider::Uniformity => "Brush uniformity",
         Slider::Density => "Brush density",
         Slider::Age => "Brush age",
         Slider::Lakes => "Brush lakes",
@@ -4016,6 +4018,7 @@ pub fn slider_label(mode: Mode, slider: Slider) -> &'static str {
         Slider::Step => "Step",
         Slider::Shape => "Shape",
         Slider::Spacing => "Spacing",
+        Slider::Uniformity => "Uniformity",
         Slider::Density => "Density",
         Slider::Age => "Age",
         Slider::Lakes => "Lakes",
@@ -4310,6 +4313,11 @@ pub(super) fn brush_slider(
                     .log()
                     .default(defaults.range_spacing_km);
                 set(number, &mut brush.range_spacing_km);
+            }
+            Slider::Uniformity => {
+                let number =
+                    fraction(brush.range_uniformity, 0.0..=1.0).default(defaults.range_uniformity);
+                set(number, &mut brush.range_uniformity);
             }
             Slider::Density if mode == Mode::Seamounts => {
                 let number = Number::new(name, brush.seamount_density, SEAMOUNT_DENSITY)

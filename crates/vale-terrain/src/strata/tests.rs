@@ -95,6 +95,7 @@ fn line(map: &Heightmap) -> RangeLine {
         radius: RADIUS,
         height: 1500.0 / map.elevation().meters_per_level(),
         spacing: 0.03,
+        uniformity: 0.0,
         seed: 4,
         limits: Default::default(),
     };

@@ -363,6 +363,8 @@ pub struct BrushSettings {
     /// The mean distance between two ridges of the range mode, in
     /// kilometers.
     pub range_spacing_km: f64,
+    /// How even the belt of the range mode is, from 0 to 1.
+    pub range_uniformity: f64,
     /// The rise of the ground at the high side of the belt of the folds mode,
     /// in meters.
     pub folds_height_m: f64,
@@ -599,6 +601,7 @@ impl Default for BrushSettings {
             ridge_bend: 0.0,
             ridge_fit: true,
             range_spacing_km: 30.0,
+            range_uniformity: 0.0,
             folds_height_m: FOLDS_HEIGHT_M,
             folds_fold_m: FOLDS_FOLD_M,
             folds_intensity: FOLDS_INTENSITY,
@@ -1239,6 +1242,7 @@ impl BrushSettings {
             radius,
             height: self.levels(self.strength()),
             spacing: self.range_spacing_km / world_km,
+            uniformity: self.range_uniformity,
             seed,
             limits: self.limits(),
         }

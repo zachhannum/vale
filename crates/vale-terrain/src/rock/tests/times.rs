@@ -23,6 +23,7 @@ fn manual_times_of_the_rock() {
                 radius: 0.15,
                 height: 9000.0,
                 spacing: 0.006,
+                uniformity: 0.0,
                 seed: k,
                 limits: Limits::default(),
             };

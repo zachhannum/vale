@@ -1766,9 +1766,10 @@ fn the_taper_graph_of_the_folds_mode_edits_its_curves() {
 }
 
 /// The rows of the range mode in the brush panel.
-const RANGE_ROWS: [&str; 6] = [
+const RANGE_ROWS: [&str; 7] = [
     "Brush strength",
     "Brush spacing",
+    "Brush uniformity",
     "Brush seed",
     "Brush erosion",
     "Brush wind",
@@ -1875,6 +1876,9 @@ fn the_brush_panel_has_the_sliders_of_the_range_mode() {
     assert!((h.state().globe.brush.range_spacing_km - lowest).abs() < 1e-9);
     slide_to_end(&mut h, "Brush spacing", true);
     assert!((h.state().globe.brush.range_spacing_km - 300.0).abs() < 1e-6);
+    assert_eq!(h.state().globe.brush.range_uniformity, 0.0);
+    slide_to_end(&mut h, "Brush uniformity", true);
+    assert_eq!(h.state().globe.brush.range_uniformity, 1.0);
     // The seed stepper sets the seed of the world, as in the Warp mode.
     type_value(&mut h, "Brush seed", "999");
     assert_eq!(h.state().doc.project.world.seed, 999);

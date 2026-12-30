@@ -143,8 +143,8 @@ fn near_tile(map: &Heightmap, plan: &RangePlan, (face, column, row): Key) -> Ran
         .map(|(x, y)| angle(center, at(x, y)))
         .fold(0.0, f64::max);
     RangePlan {
-        range: plan.range,
         line: plan.near(center, 1.01 * room),
+        ..plan.clone()
     }
 }
 
@@ -257,10 +257,11 @@ impl Strata {
             for y in part.y0..part.y1 {
                 for x in part.x0..part.x1 {
                     let start = before.get(face, x as i64, y as i64);
-                    let level = match plan.place(before.texel_dir(face, x, y)) {
+                    let dir = before.texel_dir(face, x, y);
+                    let level = match plan.place(dir) {
                         LinePlace::Far => continue,
                         LinePlace::Off => start,
-                        LinePlace::On(at) => plan.level(start, at),
+                        LinePlace::On(at) => plan.level(start, at, dir),
                     };
                     levels[(y - tile.y0) * (tile.x1 - tile.x0) + x - tile.x0] = level;
                 }
@@ -428,22 +429,18 @@ impl Strata {
             return None;
         };
         let spacing = plan.range.spacing;
-        let d = plan.distance(at);
+        let form = plan.form(at, dir);
         let ends = plan.taper(at) * at.flow;
         let noise = |size: f64, salt: u32| noise3(scale(dir, 1.0 / size), self.seed ^ salt);
         // The edge of the layers is not smooth, also at the ends of the belt.
         let edge = 0.5 + 0.5 * self.fractal(dir, 0.35 * plan.range.radius, 0x4d);
-        let part = smoothstep(
-            0.0,
-            0.12,
-            RangePlan::envelope(d) * ends - 0.1 * edge.max(0.0),
-        );
+        let part = smoothstep(0.0, 0.12, form.envelope * ends - 0.1 * edge.max(0.0));
         let [a, b, _] = noise(0.6 * plan.range.radius, 0x71);
         let shift = CORE_SHIFT * a;
-        let core = 1.0 - smoothstep(CORE[0] + shift, CORE[1] + shift, d);
+        let core = 1.0 - smoothstep(CORE[0] + shift, CORE[1] + shift, form.core);
         // The sheets are at the sides of the core.
-        let (v, along) = plan.sheet(at.u, at.across);
-        let t = (0.5 - v * at.across.signum()).clamp(0.0, 1.0);
+        let (v, along) = plan.sheet(form.u, form.across);
+        let t = (0.5 - v * form.side.signum()).clamp(0.0, 1.0);
         let texels = spacing / FRAC_PI_2 * self.before.face_size() as f64;
         let fine = smoothstep(SHEET_TEXELS[0], SHEET_TEXELS[1], texels);
         let [wave, ..] = noise(1.7 * spacing, 0x1b);
