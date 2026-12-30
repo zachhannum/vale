@@ -119,6 +119,13 @@ The rate of the uplift changes from place to place, from a seeded noise with fea
 - Uplift takes the place of Strength and sets the rate of the uplift.
 - Erosion sets the rate of the erosion. At 0 percent, the result is that of Raise. Below 50 percent, the change of the uplift rate fades out.
 - Angle, Branching, Wind, and Rain shadow work as for Weather and Erode. Uplift has no Deposition, because the deposit buries the new land.
+- Particles erodes the new land with the particles of Erode. It is off by default. River size and Bends work as in Erode, and the modes share their values. Wind and Rain shadow have no effect with Particles, so the panel does not show them.
+
+With Particles, the land rises by one stamp at a time, and the particles run 2 steps after each stamp. The water thus keeps its rivers while the land grows. The erosion covers the land from the newest stamp to one brush radius behind it. When the pen goes up, 8 more steps run, and then the Weather stamps. Erosion sets the time of a step, up to 0.2 million years.
+
+- The lowest slope of a valley comes from the land that rises. Its steepness, which Erode above defines, is at least the rise of the land in the stroke divided by 40 km. A higher uplift thus keeps steeper valleys and higher peaks, and a long stroke on flat ground does not wear down to a plain.
+- In one step, a valley can grow by more than one cell. In Erode, it cannot, but the rivers of land that rises must keep up with the rise. Lakes and the sea still hold the rivers at their surface.
+- The size of the cells comes from the world, as in Erode, until the window of 3.8 brush radii needs more than 768 cells.
 
 On a layer with rock layers, the brush has the setting Rock:
 
@@ -127,7 +134,7 @@ On a layer with rock layers, the brush has the setting Rock:
 
 With both choices, older layers go up with the ground, and the erosion of the stroke cuts soft rock faster than hard rock. New layers go only into plain rock of 160 m or more, as for Folds. `heightmap.md` describes how the rock changes.
 
-A slower worker makes other sets of stamps, so two equal strokes can differ in small ways.
+A slower worker makes other sets of stamps, so two equal strokes can differ in small ways. With Particles, only the stamps set the work of the worker, so equal strokes give equal ground. The globe shows the steps while you paint. At the end of the stroke, it takes the ground of the worker.
 
 #### Warp
 
@@ -178,6 +185,7 @@ While you paint, the worker of Uplift erodes the belt, so the rivers run along t
 - Spacing is the mean distance between two bands of ridges. The lowest spacing is three pixels of the layer, so each ridge is a few pixels wide. The highest spacing is 300 km.
 - Uniformity goes from a varied belt to an even one. At 0 percent, the default, the noise has its full effect. At 100 percent, the ridges are straight and alike, and the width and the height do not change along the stroke.
 - Erosion, Wind, and Rain shadow work as for Uplift.
+- Particles works as for Uplift. It is a separate switch. The belt gets its full height in parts of half a brush radius, and the particles run 4 steps after each part. They stay 1.25 brush radii behind the raised ground. The window has 4.3 brush radii. The erosion has the same strength on new rock layers and on plain rock.
 - Rock works as for Uplift. Add rock makes a core of old hard rock along the belt, as in the Front Range of the Rocky Mountains. At its sides, younger layers go up toward the core, and each foothill ridge has a hard edge. The erosion is then six times as strong and has cells of half the width, so branched valleys cut through the ridges.
 - Seed.
 
