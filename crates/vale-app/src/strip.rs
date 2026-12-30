@@ -43,10 +43,11 @@ pub enum Slider {
     Skew,
     Asymmetry,
     Angle,
+    Roughness,
 }
 
 /// The sliders, with their names in the file of the tools.
-pub const NAMES: [(Slider, &str); 34] = [
+pub const NAMES: [(Slider, &str); 35] = [
     (Slider::Size, "size"),
     (Slider::Hardness, "hardness"),
     (Slider::Flow, "flow"),
@@ -81,6 +82,7 @@ pub const NAMES: [(Slider, &str); 34] = [
     (Slider::Skew, "skew"),
     (Slider::Asymmetry, "asymmetry"),
     (Slider::Angle, "angle"),
+    (Slider::Roughness, "roughness"),
 ];
 
 /// The most sliders that the strip shows.
@@ -145,7 +147,7 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
         // The strength of a trench is its depth.
         Mode::Trench => out.extend([Strength, Age]),
         Mode::Warp => out.extend([Strength, Scale]),
-        Mode::Flatten => out.push(Rate),
+        Mode::Flatten => out.extend([Rate, Roughness, Scale]),
         Mode::AbyssalHills => out.extend([Rate, Hills, Scale, Length, Bend]),
         Mode::Paint => out.extend([Opacity, Value]),
         // The raise and the lower of the Coastline mode are its land and

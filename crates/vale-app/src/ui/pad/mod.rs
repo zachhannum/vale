@@ -3484,7 +3484,11 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         }
         // The motion of the pen and the flow set the distance of a push.
         Mode::Push => {}
-        Mode::Flatten => row(ui, controls, state, Slider::Rate),
+        Mode::Flatten => {
+            for slider in [Slider::Rate, Slider::Roughness, Slider::Scale] {
+                row(ui, controls, state, slider);
+            }
+        }
         Mode::AbyssalHills => {
             row(ui, controls, state, Slider::Rate);
             row(ui, controls, state, Slider::Hills);
@@ -4001,6 +4005,7 @@ pub fn slider_name(slider: Slider) -> &'static str {
         Slider::Skew => "Brush skew",
         Slider::Asymmetry => "Brush asymmetry",
         Slider::Angle => "Brush angle",
+        Slider::Roughness => "Brush roughness",
     }
 }
 
@@ -4043,6 +4048,7 @@ pub fn slider_label(mode: Mode, slider: Slider) -> &'static str {
         Slider::Skew => "Skew",
         Slider::Asymmetry => "Asymmetry",
         Slider::Angle => "Angle",
+        Slider::Roughness => "Roughness",
     }
 }
 
@@ -4225,6 +4231,18 @@ pub(super) fn brush_slider(
                     .log()
                     .default(defaults.coast_scale_km);
                 set(number, &mut brush.coast_scale_km);
+            }
+            Slider::Scale if mode == Mode::Flatten => {
+                let number = km(brush.flatten_scale_km, SCALE_KM)
+                    .log()
+                    .default(defaults.flatten_scale_km);
+                set(number, &mut brush.flatten_scale_km);
+            }
+            Slider::Roughness => {
+                let number = meters(brush.flatten_roughness_m, brush.roughness_limits())
+                    .scale(Scale::Square)
+                    .default(defaults.flatten_roughness_m);
+                set(number, &mut brush.flatten_roughness_m);
             }
             Slider::Scale => {
                 let number = km(brush.scale_km, SCALE_KM)

@@ -4,7 +4,7 @@
 
 The brush is a circle on the sphere with a radius in kilometers and a soft edge. It paints the active raster layer. Its basic modes are Raise, Lower, Smooth, Flatten, and Paint. The tool column, the mode groups, and the strip sliders of each mode are in `ipad.md`.
 
-- Flatten moves the ground toward the value under the start of the stroke, or toward a value that you set or pick from the globe. Its Rate sets how far one stamp moves the ground.
+- Flatten moves the ground toward the value under the start of the stroke, or toward a value that you set or pick from the globe. Its Rate sets how far one stamp moves the ground. Its Roughness adds fractal noise to that target, up to a distance in meters above and below the level, and its Scale sets the size of the largest features. The noise is in the target, so more strokes settle on one surface and do not add height. It comes from the direction of each texel and the seed of the world, so strokes that touch join with no seam. The target of a level on land stays on land, and the target of a level in the sea stays in the sea.
 - Paint paints the value of its Value slider, as a paint brush paints a color. It works on each raster layer. In one stroke, the change builds up to the opacity and not past it. The next stroke starts again from the new values. A hard brush with full flow and full opacity sets the exact value.
 
 A pen sets the flow from pressure. A mouse uses a fixed flow. The brush size follows the zoom unless you lock it. The size lock holds the radius as an angle on the sphere.

@@ -1211,7 +1211,7 @@ fn the_brush_panel_locks_the_size_and_sets_the_flatten_level() {
 }
 
 #[test]
-fn the_brush_panel_sets_the_paint_value_its_opacity_and_the_flatten_rate() {
+fn the_brush_panel_sets_the_paint_value_its_opacity_and_the_flatten_settings() {
     use vale_app::ui::pad::{FLATTEN_LEVEL, PAINT_VALUE, PICK_LEVEL, STROKE_START};
     let mut h = pad(BOARDS[1]);
     tap(&mut h, "Brush settings");
@@ -1221,6 +1221,13 @@ fn the_brush_panel_sets_the_paint_value_its_opacity_and_the_flatten_rate() {
     assert!(control(&h, PAINT_VALUE).is_none());
     type_value(&mut h, "Brush rate", "60");
     assert!((h.state().globe.brush.flatten_rate - 0.6).abs() < 1e-9);
+    type_value(&mut h, "Brush roughness", "120");
+    type_value(&mut h, "Brush scale", "40");
+    let brush = &h.state().globe.brush;
+    assert!((brush.flatten_roughness_m - 120.0).abs() < 1e-9);
+    assert!((brush.flatten_scale_km - 40.0).abs() < 1e-9);
+    // The scale of the Warp and Noise modes is another setting.
+    assert_eq!(brush.scale_km, 200.0);
     h.state_mut().globe.brush.flatten_level = Some(100);
 
     open_group(&mut h, group_of("Paint"));

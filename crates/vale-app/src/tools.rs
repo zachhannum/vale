@@ -113,7 +113,7 @@ const POLYGON_MODES: [(PolygonMode, &str); 3] = [
 type Field<T> = (&'static str, fn(&mut BrushSettings) -> &mut T);
 
 /// The brush settings that one mode uses and all modes share.
-const FLOATS: [Field<f64>; 92] = [
+const FLOATS: [Field<f64>; 94] = [
     ("noise_raise_m", |b| &mut b.noise_raise_m),
     ("noise_lower_m", |b| &mut b.noise_lower_m),
     ("talus_deg", |b| &mut b.talus_deg),
@@ -205,6 +205,8 @@ const FLOATS: [Field<f64>; 92] = [
     ("shape", |b| &mut b.shape),
     ("terrace_step_m", |b| &mut b.terrace_step_m),
     ("flatten_rate", |b| &mut b.flatten_rate),
+    ("flatten_roughness_m", |b| &mut b.flatten_roughness_m),
+    ("flatten_scale_km", |b| &mut b.flatten_scale_km),
     ("paint_opacity", |b| &mut b.opacity),
 ];
 
@@ -1190,10 +1192,12 @@ mod tests {
     }
 
     #[test]
-    fn the_paint_mode_its_opacity_and_the_flatten_rate_stay_after_a_write_and_a_read() {
+    fn the_paint_mode_its_opacity_and_the_flatten_settings_stay_after_a_write_and_a_read() {
         let mut globe = Globe::new();
         globe.choose(Choice::Brush(Mode::Paint));
         globe.brush.flatten_rate = 0.65;
+        globe.brush.flatten_roughness_m = 120.0;
+        globe.brush.flatten_scale_km = 40.0;
         globe.brush.opacity = 0.4;
         globe.brush.flatten_level = Some(1234);
         globe.brush.paint_level = 50_000;
@@ -1209,6 +1213,8 @@ mod tests {
         assert_eq!(tool, Tool::Brush);
         assert_eq!(next.brush.mode, Mode::Paint);
         assert_eq!(next.brush.flatten_rate, 0.65);
+        assert_eq!(next.brush.flatten_roughness_m, 120.0);
+        assert_eq!(next.brush.flatten_scale_km, 40.0);
         assert_eq!(next.brush.opacity, 0.4);
         assert_eq!(next.brush.flatten_level, Some(1234));
         assert_eq!(next.brush.paint_level, 50_000);
