@@ -2377,8 +2377,10 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         number::slider("Lakes", &mut globe.brush.basin_lakes, BASIN_LAKES).show(ui);
         let cut = &mut globe.brush.basin_river_cut;
         number::slider("River cut", cut, BASIN_RIVER_CUT).show(ui);
-        let deposition = &mut globe.brush.basin_deposition;
-        number::slider("Deposition", deposition, BASIN_DEPOSITION).show(ui);
+        if !globe.brush.basin_particles {
+            let deposition = &mut globe.brush.basin_deposition;
+            number::slider("Deposition", deposition, BASIN_DEPOSITION).show(ui);
+        }
         ui.checkbox(&mut globe.brush.basin_uplift, "Uplift");
         seed(ui, state);
     }
@@ -2423,7 +2425,8 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             | Mode::Hotspot
             | Mode::IslandChain
             | Mode::Island
-    ) {
+    ) && !(globe.brush.mode == Mode::Basin && particles)
+    {
         number::slider("Erosion", &mut globe.brush.erosion, EROSION).show(ui);
     }
     if matches!(
@@ -2435,7 +2438,8 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             | Mode::Hotspot
             | Mode::IslandChain
             | Mode::Island
-    ) {
+    ) && !(globe.brush.mode == Mode::Basin && particles)
+    {
         let brush = &mut globe.brush;
         let branching = if brush.mode == Mode::Basin {
             &mut brush.basin_branching

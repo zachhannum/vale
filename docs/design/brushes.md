@@ -228,7 +228,12 @@ Each step of the erosion carries the sediment down the rivers. Where the load of
 - Lakes adds lakes behind dams on the streams. A dam stands only in a valley, and it is not above the two sides of the valley.
 - Deposition sets the part of the excess sediment that a cell keeps. At 0 percent, the basin only erodes.
 - Branching works as for Erode. At 0 percent, the basin is the same as with no noise.
+- Particles erodes with the particles of Erode in place of stream power. It is off by default. River size and Bends work as in Erode, and the modes share their values.
 - Seed.
+
+With Particles, the start surface wears down for the time that Age gives, from 1 to 9 million years. The particles start on the streams of the network. A trench along each drawn river holds the water on its line. The trench turns the water, and it does not change the ground. Each drawn river gets the lowest ground beside its line, and its bed falls from its source to its end. The change does not fade out at the coast, so a river falls all the way to the sea. Erosion, Deposition, Branching, Wind, and Rain shadow have no effect with Particles, so the panel does not show them.
+
+An area with Particles has at most 768 cells along each side. The particles take a cell smaller than 1.2 km as a cell of 1.2 km, so a small area has as many valleys as a large one. Then the texels take the change of the cells with finer noise. The water runs on the GPU, as in Erode.
 
 Basin has no Hardness, Flow, or Channel width setting. Equal ground, an equal area, and equal settings give the same basin.
 

@@ -215,6 +215,17 @@ struct Way {
     can: f32,
 }
 
+/// A piece of a stream that is known before the first run.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Stream {
+    /// The place, in cells from the corner of cell 0.
+    pub at: [f32; 2],
+    /// The way of the water through this piece, in cells.
+    pub way: [f32; 2],
+    /// The drained area, in square kilometers.
+    pub area: f32,
+}
+
 /// The maps of the water after a run.
 pub struct WaterMaps {
     area: Vec<f32>,
@@ -693,6 +704,29 @@ impl Particles {
         // Without a run before, the maps are the mean of these runs.
         let blend = |k: usize| if known { 0.5 } else { 1.0 / (k + 1) as f32 };
         self.run(&(0..steps).map(blend).collect::<Vec<_>>());
+    }
+
+    /// Puts the water of known streams into the maps, as after a run that
+    /// follows these streams. It takes the place of `settle`. The sediment
+    /// must follow `Water::River`.
+    pub(crate) fn start_on(&mut self, streams: &[Stream]) {
+        let n = self.side as f32;
+        for stream in streams {
+            let [x, y] = stream.at;
+            if x < 0.0 || y < 0.0 || x >= n || y >= n {
+                continue;
+            }
+            let [east, south] = stream.way;
+            let water = stream.area / self.cell_km;
+            let sums = &self.sums[y as usize * self.side + x as usize].0;
+            let parts = [(east * east + south * south).sqrt(), east, south];
+            for (sum, part) in sums.iter().zip(parts) {
+                sum.fetch_add((water * part * WATER_SCALE) as i64, Relaxed);
+            }
+        }
+        self.maps_id = None;
+        self.finish(1.0);
+        self.steps += 1;
     }
 
     /// One step of the erosion.
@@ -1315,6 +1349,26 @@ impl Particles {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_water_starts_on_the_known_streams() {
+        const SIDE: usize = 64;
+        let mut water = Particles::new(vec![100.0; SIDE * SIDE], SIDE, 1.2, 1);
+        let streams: Vec<Stream> = (0..SIDE)
+            .map(|x| Stream {
+                at: [x as f32 + 0.5, 32.5],
+                way: [1.0, 0.0],
+                area: 50_000.0,
+            })
+            .collect();
+        water.start_on(&streams);
+        let on = 32 * SIDE + 32;
+        let area = water.area()[on];
+        assert!((area / 50_000.0 - 1.0).abs() < 0.2, "{area}");
+        assert!(water.along[0][on] > 0.9, "{}", water.along[0][on]);
+        assert!(water.along[1][on].abs() < 0.01);
+        assert!(water.area()[10 * SIDE + 32] < 1.0);
+    }
 
     /// A slope down to the right with a round pit in the middle.
     #[test]

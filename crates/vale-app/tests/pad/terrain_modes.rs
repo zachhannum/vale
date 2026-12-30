@@ -1557,6 +1557,40 @@ fn the_particles_switch_of_the_tilt_mode_shows_the_rivers() {
 }
 
 #[test]
+fn the_particles_switch_of_the_basin_mode_hides_the_settings_of_the_stream_power() {
+    let old = [
+        "Brush deposition",
+        "Brush erosion",
+        "Brush branching",
+        "Brush wind",
+        "Brush rain shadow",
+    ];
+    for board in [(1133.0, 744.0), BOARDS[0]] {
+        let mut h = pad(board);
+        choose_mode(&mut h, panels::BASIN);
+        tap(&mut h, "Brush settings");
+        for row in old {
+            scroll_brush_to(&mut h, row);
+            assert!(row_of(&h, row).is_some(), "{row}");
+        }
+        scroll_brush_to(&mut h, "Brush particles");
+        tap(&mut h, "Brush particles");
+        h.run_steps(3);
+        let brush = h.state().globe.brush;
+        assert!(brush.basin_particles && !brush.erode_particles && !brush.tilt_particles);
+        for name in ["Brush river size value", "Brush bends value"] {
+            scroll_brush_to(&mut h, name);
+            assert!(control(&h, name).is_some(), "{name}");
+        }
+        for row in old {
+            assert!(row_of(&h, row).is_none(), "{row}");
+        }
+        check_controls(&h, "the Basin mode with particles");
+        screenshot::save(&mut h, &format!("pad-basin-particles-{}", board.1));
+    }
+}
+
+#[test]
 fn the_terrain_cell_has_the_folds_mode_and_its_settings() {
     for board in [(1133.0, 744.0), BOARDS[0]] {
         let mut h = pad(board);
@@ -1922,20 +1956,19 @@ fn the_brush_panel_has_the_sliders_of_the_basin_mode() {
     assert_eq!(h.state().globe.brush.basin_deposition, 0.0);
     slide_to_end(&mut h, "Brush deposition", true);
     assert_eq!(h.state().globe.brush.basin_deposition, 1.0);
+    assert!(h.state().globe.brush.basin_uplift);
+    tap(&mut h, "Brush uplift");
+    assert!(!h.state().globe.brush.basin_uplift);
+    // The seed stepper sets the seed of the world.
+    scroll_brush_to(&mut h, "Brush seed value");
+    type_value(&mut h, "Brush seed", "999");
+    assert_eq!(h.state().globe.world_seed, 999);
     // The branching of the mode is its own, from 0 to 1.
     scroll_brush_to(&mut h, "Brush branching");
     assert_eq!(h.state().globe.brush.basin_branching, 0.0);
     slide_to_end(&mut h, "Brush branching", true);
     assert_eq!(h.state().globe.brush.basin_branching, 1.0);
     assert_eq!(h.state().globe.brush.branching, 0.5);
-    scroll_brush_to(&mut h, "Brush uplift");
-    assert!(h.state().globe.brush.basin_uplift);
-    tap(&mut h, "Brush uplift");
-    assert!(!h.state().globe.brush.basin_uplift);
-    // The seed stepper sets the seed of the world.
-    scroll_brush_to(&mut h, "Brush seed");
-    type_value(&mut h, "Brush seed", "999");
-    assert_eq!(h.state().globe.world_seed, 999);
     check_controls(&h, "the Basin mode");
 }
 

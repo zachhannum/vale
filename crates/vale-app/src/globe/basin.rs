@@ -5,10 +5,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 
-use vale_terrain::{BasinCut, BasinLine, Heightmap, basin, basin_until};
+use vale_terrain::{BasinCut, BasinLine, Heightmap, RunWater, basin_until};
 
-/// A request to the worker: its number, the ground, and the line.
-type Job = (u64, Heightmap, BasinLine);
+/// The device that runs the water. `None`: the CPU.
+type Device = Option<Arc<dyn RunWater>>;
+
+/// A request to the worker: its number, the ground, the line, and the device.
+type Job = (u64, Heightmap, BasinLine, Device);
 
 pub struct Basiner {
     /// A request computes its result on the thread that asks, so the result
@@ -50,14 +53,16 @@ impl Basiner {
         self.sync = sync;
     }
 
-    /// Asks for the basin of `line` on `map`. The result of a request before
-    /// this one does not arrive, and the worker stops its basin.
-    pub fn request(&mut self, map: Heightmap, line: BasinLine) {
+    /// Asks for the basin of `line` on `map`. `device` runs the water of the
+    /// particles. The result of a request before this one does not arrive, and
+    /// the worker stops its basin.
+    pub fn request(&mut self, map: Heightmap, line: BasinLine, device: Device) {
         self.request += 1;
         self.newest.store(self.request, Ordering::Relaxed);
         self.waiting = true;
         if self.sync {
-            let _ = self.done.send((self.request, basin(&map, &line)));
+            let cut = basin_until(&map, &line, device, &|| false);
+            let _ = self.done.send((self.request, cut.unwrap_or_default()));
             return;
         }
         let jobs = self.jobs.get_or_insert_with(|| {
@@ -72,14 +77,14 @@ impl Basiner {
                     while let Ok(next) = queue.try_recv() {
                         job = next;
                     }
-                    let (id, map, line): Job = job;
+                    let (id, map, line, device): Job = job;
                     let stale = || newest.load(Ordering::Relaxed) != id;
                     if stale() {
                         continue;
                     }
                     let cut =
                         tracing::info_span!("basin.compute", stopped = false).in_scope(|| {
-                            let cut = basin_until(&map, &line, &stale);
+                            let cut = basin_until(&map, &line, device, &stale);
                             tracing::Span::current().record("stopped", cut.is_none());
                             cut
                         });
@@ -97,7 +102,7 @@ impl Basiner {
                 .expect("the system can start a thread");
             jobs
         });
-        let _ = jobs.send((self.request, map, line));
+        let _ = jobs.send((self.request, map, line, device));
     }
 
     /// The basin of the last request, if it arrived after the last poll.
@@ -128,7 +133,7 @@ impl Basiner {
 mod tests {
     use std::time::Duration;
 
-    use vale_terrain::{BasinSpec, ChannelShape, Elevation, Limits, Rain};
+    use vale_terrain::{BasinSpec, ChannelShape, Elevation, Limits, Rain, basin};
 
     use super::*;
     use crate::globe::math::lonlat_to_dir;
@@ -147,6 +152,7 @@ mod tests {
             deposition: 0.0,
             branching: 0.0,
             uplift: true,
+            particles: None,
             rain: Rain::default(),
             channel: ChannelShape::default(),
             world_km: 6371.0,
@@ -180,7 +186,7 @@ mod tests {
         let mut basiner = Basiner::new(true);
         assert!(!basiner.pending());
         assert!(basiner.poll().is_none());
-        basiner.request(ground(), line());
+        basiner.request(ground(), line(), None);
         assert!(basiner.pending());
         let cut = basiner.poll().unwrap();
         assert!(!cut.rects.is_empty());
@@ -191,7 +197,7 @@ mod tests {
     #[test]
     fn the_worker_gives_the_basin_of_the_cpu() {
         let mut basiner = Basiner::new(false);
-        basiner.request(ground(), line());
+        basiner.request(ground(), line(), None);
         let cut = wait(&mut basiner);
         assert!(!basiner.pending());
         let cpu = basin(&ground(), &line());
@@ -202,16 +208,16 @@ mod tests {
     fn the_result_of_an_old_request_does_not_arrive() {
         for sync in [true, false] {
             let mut basiner = Basiner::new(sync);
-            basiner.request(ground(), line());
+            basiner.request(ground(), line(), None);
             basiner.cancel();
             assert!(!basiner.pending());
             std::thread::sleep(Duration::from_millis(50));
             assert!(basiner.poll().is_none());
 
             // A new request gives its own result, not the one before it.
-            basiner.request(ground(), line());
+            basiner.request(ground(), line(), None);
             let short = BasinLine::new(line().spec(), &[line().rings()[0][..2].to_vec()], N);
-            basiner.request(ground(), short);
+            basiner.request(ground(), short, None);
             assert!(wait(&mut basiner).rects.is_empty());
             assert!(!basiner.pending());
         }
@@ -220,12 +226,12 @@ mod tests {
     #[test]
     fn the_worker_stops_the_basin_of_a_canceled_request() {
         let mut basiner = Basiner::new(false);
-        basiner.request(ground(), line());
+        basiner.request(ground(), line(), None);
         basiner.cancel();
         // The next request arrives, and the canceled basin stops before
         // its end.
         let short = BasinLine::new(line().spec(), &[line().rings()[0][..2].to_vec()], N);
-        basiner.request(ground(), short);
+        basiner.request(ground(), short, None);
         assert!(wait(&mut basiner).rects.is_empty());
         assert_eq!(basiner.finished.load(Ordering::Relaxed), 1);
     }
@@ -234,7 +240,7 @@ mod tests {
     fn the_worker_makes_only_the_newest_basin() {
         let mut basiner = Basiner::new(false);
         for _ in 0..5 {
-            basiner.request(ground(), line());
+            basiner.request(ground(), line(), None);
         }
         // The worker is one thread, so the older jobs are done when the
         // newest basin arrives.
@@ -308,6 +314,7 @@ mod timing {
             deposition: 0.0,
             branching: 0.0,
             uplift: true,
+            particles: None,
             rain: Rain::default(),
             channel: ChannelShape::default(),
             world_km: 6371.0,
@@ -336,7 +343,7 @@ mod timing {
         }
         for (k, line) in lines.iter().enumerate() {
             let (start, cpu) = (Instant::now(), cpu_seconds());
-            let _ = basin(&map, line);
+            let _ = vale_terrain::basin(&map, line);
             println!(
                 "one basin of {} rivers: {:.2} s, CPU {:.2} s",
                 k + 1,
@@ -354,7 +361,7 @@ mod timing {
                 std::thread::sleep(Duration::from_millis(5));
             }
             last = Instant::now();
-            basiner.request(map.snapshot(), line.clone());
+            basiner.request(map.snapshot(), line.clone(), None);
         }
         while basiner.poll().is_none() {
             std::thread::sleep(Duration::from_millis(5));
