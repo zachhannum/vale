@@ -172,14 +172,14 @@ fn all_levels(h: &Harness<'static, AppState>) -> Vec<Vec<u16>> {
 fn a_mountain_stroke_that_keeps_plain_rock_has_the_ground_of_no_rock_layers() {
     let _gpu = one_gpu_test();
     for mode in [Mode::Uplift, Mode::Range] {
-        let [on, off] = [true, false].map(|rock| {
-            let mut h = plain_harness(mode, rock);
+        let [on, off] = [true, false].map(|layers| {
+            let mut h = plain_harness(mode, layers);
             h.state_mut().globe.brush.lay_layers = false;
             pen_stroke_on_the_equator(&mut h);
-            h
+            assert!(!layers || rock(&h).is_empty(), "{mode:?}");
+            all_levels(&h)
         });
-        assert!(rock(&on).is_empty(), "{mode:?}");
-        assert!(all_levels(&on) == all_levels(&off), "{mode:?}");
+        assert!(on == off, "{mode:?}");
     }
 }
 
