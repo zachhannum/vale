@@ -300,7 +300,8 @@ fn lines_buffers(device: &wgpu::Device, data: &ChannelBuffers) -> [wgpu::Buffer;
 struct Bind {
     group: wgpu::BindGroup,
     /// The curves and the index of the channel lines, of the window lines,
-    /// and of the lines of the last erode step.
+    /// and of the lines of the last erode step. A step on a window has its
+    /// drops in place of that last index.
     lines: [[wgpu::Buffer; 2]; 3],
     /// The `bin_side` of each of those lines.
     sides: [u32; 3],
@@ -318,9 +319,12 @@ struct BindParts {
     ridge_uniforms: wgpu::Buffer,
     volcanoes: wgpu::Buffer,
     margin_field: wgpu::Buffer,
-    /// The views of bindings 1 to 6.
-    views: [wgpu::TextureView; 6],
+    /// The views of the bindings in `VIEWS`.
+    views: [wgpu::TextureView; 5],
 }
+
+/// The bindings of the textures of the stamp bind group.
+const VIEWS: [u32; 5] = [1, 2, 3, 5, 6];
 
 impl BindParts {
     fn group(&self, device: &wgpu::Device, lines: &[[wgpu::Buffer; 2]; 3]) -> wgpu::BindGroup {
@@ -340,9 +344,9 @@ impl BindParts {
             buffer(14, &self.volcanoes, VOLCANO_SLOT_BYTES as usize),
             buffer(15, &self.margin_field, MARGIN_FIELD_BYTES as usize),
         ];
-        for (i, view) in self.views.iter().enumerate() {
+        for (binding, view) in VIEWS.into_iter().zip(&self.views) {
             entries.push(wgpu::BindGroupEntry {
-                binding: i as u32 + 1,
+                binding,
                 resource: wgpu::BindingResource::TextureView(view),
             });
         }
@@ -588,8 +592,6 @@ pub struct GpuHeightmap {
     /// The drops of an erode step on the cells of `CoarseHeights`. Each face
     /// has one more cell at each side, from the faces that are there.
     drops: wgpu::Texture,
-    /// The drops of an erode step on the cells of a window.
-    window_drops: wgpu::Texture,
     pipelines: StampPipelines,
     bind_parts: BindParts,
     bind: Mutex<Bind>,
@@ -757,9 +759,6 @@ impl GpuHeightmap {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
-        // The window of a margin stroke can be larger than that of a brush.
-        let window_drops = cell_texture("erode window drops", DROP_CELLS, 1, DROP_FORMAT);
-        let window_drops_view = window_drops.create_view(&wgpu::TextureViewDescriptor::default());
         // A new texture holds zeros, and a fill level of 0 is no fill.
         let fills = cell_texture("fill levels", cells, FACES, FORMAT);
         let fills_view = fills.create_view(&wgpu::TextureViewDescriptor {
@@ -812,7 +811,6 @@ impl GpuHeightmap {
                 channels_view.clone(),
                 window_view.clone(),
                 drops_view,
-                window_drops_view,
                 fills_view,
                 window_fills_view,
             ],
@@ -855,7 +853,6 @@ impl GpuHeightmap {
             fills,
             window_fills,
             drops,
-            window_drops,
             pipelines: pipelines.clone(),
             uniforms: bind_parts.uniforms.clone(),
             ridge_uniforms: bind_parts.ridge_uniforms.clone(),
@@ -936,6 +933,30 @@ impl GpuHeightmap {
             bind.lines[slot] = lines_buffers(&self.device, &data);
             bind.group = self.bind_parts.group(&self.device, &bind.lines);
         }
+    }
+
+    /// Writes the changes of the cells of a window to the index buffer of the
+    /// erode lines, because a step on a window has no lines. The write runs
+    /// at the next submit.
+    ///
+    /// The changes are not in a texture. On an iPhone with an A20 Pro, the
+    /// first read of a texture after a write to a part of it can give wrong
+    /// blocks of texels.
+    fn write_window_drops(&self, queue: &wgpu::Queue, changes: &[u32]) {
+        let bind = &mut *self.bind();
+        let bytes = size_of_val(changes) as u64;
+        if bind.lines[2][1].size() < bytes {
+            // A stroke changes more cells from step to step.
+            let size = (2 * bytes).min((DROP_CELLS * DROP_CELLS * 4) as u64);
+            bind.lines[2][1] = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("erode window drops"),
+                size,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            bind.group = self.bind_parts.group(&self.device, &bind.lines);
+        }
+        queue.write_buffer(&bind.lines[2][1], 0, bytemuck::cast_slice(changes));
     }
 
     /// The layout of the bind group that `tiles` returns. A pipeline with the
@@ -1702,9 +1723,13 @@ impl GpuHeightmap {
         // The cells of a window that change, as a rectangle.
         let window_cells = window.and_then(|window| {
             let cells = step.changed_cells(window.cells)?;
-            self.upload_drops(queue, &self.window_drops, 0, cells, |x, y| {
-                step.cell_change(window.face, x, y)
+            let changes = (cells.y0..cells.y1).flat_map(|y| {
+                (cells.x0..cells.x1).map(move |x| {
+                    let (drop, rise) = step.cell_change(window.face, x as i64, y as i64);
+                    u32::from(drop) | u32::from(rise) << 16
+                })
             });
+            self.write_window_drops(queue, &changes.collect::<Vec<u32>>());
             Some(cells)
         });
         self.write_lines(queue, 2, step.lines(), None);

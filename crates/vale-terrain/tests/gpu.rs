@@ -957,6 +957,36 @@ fn gpu_erode_channels_match_cpu_on_a_large_face() {
     assert!(difference <= TOLERANCE, "{difference}");
 }
 
+/// The lines of a global step and the drops of a window step use one buffer.
+#[test]
+#[ignore = "gpu"]
+fn gpu_erode_matches_cpu_for_global_and_window_steps_in_turn() {
+    let n = 2048;
+    let mut cpu = valley_faces(n, gentle_valley);
+    let gpu = gpu();
+    let map = gpu.copy_of(&cpu);
+    let mut run = |step: &ErodeStep, cpu: &mut Heightmap| {
+        let mut enc = gpu.encoder();
+        assert!(map.erode(&gpu.queue, &mut enc, step));
+        gpu.submit(enc);
+        map.begin_batch();
+        assert!(cpu.erode(step) > 0);
+    };
+    for radius in [0.02, 0.06, 0.02] {
+        let mut erosion = Erosion::global(&CoarseHeights::new(&cpu), n);
+        let step = erosion.step(&[erode_brush(40.0, 0.4, 0.1)], 1.0);
+        assert!(step.lines().is_some_and(|lines| lines.has_curves()));
+        run(&step, &mut cpu);
+        let window = Window::centered(lonlat_to_dir(40.0, 0.4), n, 1, 256);
+        let mut erosion = Erosion::window_alone(&WindowHeights::new(&cpu, window));
+        let step = erosion.step(&[erode_brush(40.0, 0.4, radius)], 1.0);
+        assert!(step.lines().is_none());
+        run(&step, &mut cpu);
+    }
+    let difference = max_difference(&cpu, &gpu.read_all(&map));
+    assert!(difference <= TOLERANCE, "{difference}");
+}
+
 /// The number of levels that are not the same.
 fn changes(before: &[u16], after: &[u16]) -> usize {
     let pairs = before.iter().zip(after);

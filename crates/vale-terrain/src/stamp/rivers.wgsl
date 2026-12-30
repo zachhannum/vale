@@ -263,7 +263,9 @@ fn cell_drop(cell: vec2<i32>) -> vec2<f32> {
     if any(cell < group.drop_rect.xy) || any(cell >= group.drop_rect.zw) {
         return vec2<f32>(0.0);
     }
-    return vec2<f32>(textureLoad(window_drops, cell, 0).rg);
+    let place = cell - group.drop_rect.xy;
+    let change = erode_index[place.y * (group.drop_rect.z - group.drop_rect.x) + place.x];
+    return vec2<f32>(f32(change & 0xffffu), f32(change >> 16u));
 }
 
 // The drop and the rise of an erode pass at a texel, in levels, without the
