@@ -1356,12 +1356,15 @@ fn a_land_stroke_applies_at_once_as_one_undo_step() {
     let mut h = land_harness(0.0);
     let before = all_levels(&h);
     assert!(equator_m(&h, 5.0) < 0.0);
-    // The band shows while the pen paints.
-    let mut band = false;
+    // The new land shows while the pen paints, with no outline and no band.
+    let mut built = 0;
     pen_line_of(&mut h, mountains_samples(0.0, 10.0), |h| {
-        band |= h.state().globe.area_preview().is_some();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let globe = &h.state().globe;
+        built = built.max(globe.stats.last().unwrap().stamps.count);
+        assert!(globe.area_preview().is_none());
     });
-    assert!(band);
+    assert!(built > 0);
     settle(&mut h);
     let globe = &h.state().globe;
     assert!(globe.holding().is_none() && globe.area_preview().is_none());
@@ -1407,15 +1410,14 @@ fn two_quick_land_strokes_are_two_undo_steps_and_equal_strokes_are_equal() {
 #[test]
 #[ignore = "gpu"]
 fn a_land_stroke_gives_the_levels_of_the_cpu_land() {
-    use vale_app::globe::area::{band, combine, ring_dirs};
     use vale_app::globe::brush::Stroke;
-    use vale_terrain::{Heightmap, Land};
+    use vale_terrain::{Heightmap, Land, LandStroke, PenPlace};
     let _gpu = one_gpu_test();
     let mut h = land_harness(0.6);
     land_strokes(&mut h, &[(0.0, 10.0)]);
     let app = all_levels(&h);
 
-    // The same area on the CPU.
+    // The same stroke on the CPU, in one step.
     let globe = &h.state().globe;
     let (brush, n) = (globe.brush, globe.map.face_size());
     let mut stamps = Vec::new();
@@ -1424,16 +1426,30 @@ fn a_land_stroke_gives_the_levels_of_the_cpu_land() {
         stroke.add_sample(&brush, n, sample, |_| 0, &mut stamps);
     }
     stroke.finish(&brush, n, &mut stamps);
-    let points: Vec<_> = stamps.iter().map(|s| (s.center, s.flow)).collect();
-    let radius = MOUNTAINS_RADIUS;
-    let rings = combine(&[], (&band(&points, radius), radius), false, points[0].0);
-    let (km, seed) = (globe.world_km, globe.world_seed);
-    let area = brush.land_area(ring_dirs(&rings), false, radius, km, seed);
+    let places: Vec<PenPlace> = (stamps.iter())
+        .map(|s| PenPlace {
+            center: s.center,
+            radius: s.radius,
+            hardness: s.hardness,
+            flow: s.flow,
+            joined: s.motion != [0.0; 3],
+        })
+        .collect();
+    let land = Land {
+        radius: MOUNTAINS_RADIUS,
+        ..brush.land(globe.world_km, globe.world_seed)
+    };
     let mut cpu = Heightmap::new(n, globe.map.base());
-    let land = Land::new(area, &cpu);
-    cpu.land(&land, None);
+    let ground = cpu.snapshot();
+    cpu.begin_stroke();
+    for plan in LandStroke::new(land, n, ground.elevation()).step(&ground, &places) {
+        cpu.land(&plan);
+    }
+    cpu.end_stroke();
     let cpu: Vec<u16> = (0..6 * n * n)
         .map(|i| cpu.get(i / (n * n), (i % n) as i64, (i / n % n) as i64))
         .collect();
-    assert!(app == cpu);
+    // The GPU has 32-bit numbers, and the slopes near the bays are steep.
+    let most = app.iter().zip(&cpu).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(most <= Some(32), "{most:?}");
 }

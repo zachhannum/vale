@@ -78,6 +78,7 @@ pub fn replay(before: &Heightmap, rivers: Rivers, ops: Vec<Op>, fill: bool) -> R
                     SeaOp::Margin(plan) => map.margin(&plan),
                     SeaOp::Plateau(plan) => map.plateau(&plan),
                     SeaOp::Scarp(plan) => map.scarp(&plan),
+                    SeaOp::Land(plan) => map.land(&plan),
                 };
             }
             Op::Erode { step, .. } => {

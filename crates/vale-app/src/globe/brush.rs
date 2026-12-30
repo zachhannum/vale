@@ -14,7 +14,7 @@ use vale_terrain::{
     HOTSPOT_SPACING, HOTSPOT_SPACING_RANGE, HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot,
     ISLAND_FOLLOW, ISLAND_FOLLOW_RANGE, ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND,
     ISLANDS_RADIUS_KM, ISLANDS_RIDGE, Inlet, InletKind, IslandArea, Islands, LAND_ROUGHNESS,
-    LAND_ROUGHNESS_RANGE, LAND_SHELF_NOISE, LAND_SHELF_NOISE_RANGE, LINE_SPACING, LandArea, Limits,
+    LAND_ROUGHNESS_RANGE, LAND_SHELF_NOISE, LAND_SHELF_NOISE_RANGE, LINE_SPACING, Land, Limits,
     MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS, MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode,
     Momentum, MountainArea, MountainRock, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE,
     ParticleSettings, Plateau, Rain, RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS,
@@ -789,10 +789,10 @@ impl BrushSettings {
     }
 
     /// The stroke paints a band of an area: a stroke of the Mountains,
-    /// Island, Compress, Tilt, or Land mode, or of the Basin mode with no river.
+    /// Island, Compress, or Tilt mode, or of the Basin mode with no river.
     pub fn paints_area(&self) -> bool {
         match self.mode {
-            Mode::Mountains | Mode::Island | Mode::Compress | Mode::Tilt | Mode::Land => true,
+            Mode::Mountains | Mode::Island | Mode::Compress | Mode::Tilt => true,
             Mode::Basin => self.area_paint != AreaPaint::River,
             _ => false,
         }
@@ -1367,20 +1367,12 @@ impl BrushSettings {
         }
     }
 
-    /// The settings of the area of a stroke of the Land mode with a brush of
-    /// `radius` radians. `world_km` is the radius of the world.
-    pub fn land_area(
-        &self,
-        rings: Vec<Vec<V3>>,
-        subtract: bool,
-        radius: f64,
-        world_km: f64,
-        seed: u32,
-    ) -> LandArea {
-        LandArea {
-            rings,
-            subtract,
-            radius,
+    /// The settings of a stroke of the Land mode. The first place of the
+    /// stroke gives the radius. `world_km` is the radius of the world.
+    pub fn land(&self, world_km: f64, seed: u32) -> Land {
+        Land {
+            subtract: self.area_subtract(),
+            radius: MAX_BRUSH_RADIUS,
             roughness: clamped(self.land_roughness, LAND_ROUGHNESS_LIMITS),
             shelf_noise: clamped(self.land_shelf_noise, LAND_SHELF_NOISE_LIMITS),
             seed,
@@ -1974,14 +1966,16 @@ impl Stroke {
             let tip = self.tip(brush, face_size, level);
             self.line_to(&tip, last, out);
             // The line of a ridge, a range, a belt of folds, a hotspot track,
-            // a trench, or a river of a basin ends at the last sample.
+            // a trench, or a river of a basin, and the band of a land
+            // stroke end at the last sample.
             let line = match brush.mode {
                 Mode::OceanRidge
                 | Mode::Range
                 | Mode::Folds
                 | Mode::Hotspot
                 | Mode::IslandChain
-                | Mode::Trench => true,
+                | Mode::Trench
+                | Mode::Land => true,
                 Mode::Basin => !brush.paints_area(),
                 _ => false,
             };

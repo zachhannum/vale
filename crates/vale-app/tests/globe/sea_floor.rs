@@ -831,6 +831,7 @@ fn an_abyssal_hills_stroke_gives_the_levels_of_the_cpu_stroke() {
             radius: s.radius,
             hardness: s.hardness,
             flow: s.flow,
+            joined: false,
         });
     }
     for plan in abyssal.plans() {

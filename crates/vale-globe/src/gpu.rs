@@ -15,9 +15,9 @@ use std::collections::HashMap;
 use vale_store::{ImageId, LayerId, RasterId};
 use vale_terrain::{
     AbyssalPlan, ChannelMap, ChannelWindow, ErodeStep, FACES, FIELD_WGSL, GpuHeightmap, GpuPyramid,
-    GpuTiles, Heightmap, HotspotPlan, MarginPlan, Mode, PlateauPlan, PyramidPipelines, RangePlan,
-    Readback, RidgePlan, ScarpPlan, SeamountPlan, StampKind, StampPipelines, StampPlan, TILES_WGSL,
-    TexelRect, TrenchPlan, pyramid_layout, tiles_layout,
+    GpuTiles, Heightmap, HotspotPlan, LandPlan, MarginPlan, Mode, PlateauPlan, PyramidPipelines,
+    RangePlan, Readback, RidgePlan, ScarpPlan, SeamountPlan, StampKind, StampPipelines, StampPlan,
+    TILES_WGSL, TexelRect, TrenchPlan, pyramid_layout, tiles_layout,
 };
 
 use crate::brushes::{Queue, Worker};
@@ -4045,7 +4045,7 @@ impl LineOp {
 }
 
 /// The plan of one stamp of a seamounts, abyssal hills, margin, plateau,
-/// or scarp stroke.
+/// scarp, or land stroke.
 #[derive(Clone)]
 pub enum SeaOp {
     Seamounts(Box<SeamountPlan>),
@@ -4053,6 +4053,7 @@ pub enum SeaOp {
     Margin(Box<MarginPlan>),
     Plateau(Box<PlateauPlan>),
     Scarp(Box<ScarpPlan>),
+    Land(Box<LandPlan>),
 }
 
 impl SeaOp {
@@ -4064,6 +4065,7 @@ impl SeaOp {
             SeaOp::Margin(plan) => &plan.rects,
             SeaOp::Plateau(plan) => &plan.rects,
             SeaOp::Scarp(plan) => &plan.rects,
+            SeaOp::Land(plan) => &plan.rects,
         }
     }
 }
@@ -4085,8 +4087,8 @@ pub enum Op {
         stroke: u64,
         time: Instant,
     },
-    /// One stamp of a seamounts, abyssal hills, margin, plateau, or scarp
-    /// stroke. `time` is the frame that read its pen sample.
+    /// One stamp of a seamounts, abyssal hills, margin, plateau, scarp, or
+    /// land stroke. `time` is the frame that read its pen sample.
     Sea {
         plan: SeaOp,
         stroke: u64,
@@ -4147,6 +4149,7 @@ impl Op {
                 SeaOp::Margin(_) => "sea margin",
                 SeaOp::Plateau(_) => "sea plateau",
                 SeaOp::Scarp(_) => "sea scarp",
+                SeaOp::Land(_) => "sea land",
             },
             Op::Erode { .. } => "erode",
             Op::Line { plan, .. } => match plan {
@@ -5043,6 +5046,7 @@ impl Batch<'_> {
                     SeaOp::Margin(plan) => heights.margin(queue, enc, plan),
                     SeaOp::Plateau(plan) => heights.plateau(queue, enc, plan),
                     SeaOp::Scarp(plan) => heights.scarp(queue, enc, plan),
+                    SeaOp::Land(plan) => heights.land(queue, enc, plan),
                 };
                 if !add(self.encoder()) {
                     self.submit();
