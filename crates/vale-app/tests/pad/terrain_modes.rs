@@ -1557,6 +1557,27 @@ fn the_particles_switch_of_the_tilt_mode_shows_the_rivers() {
 }
 
 #[test]
+fn the_particles_switch_of_the_mountains_mode_shows_the_rivers() {
+    for board in [(1133.0, 744.0), BOARDS[0]] {
+        let mut h = pad(board);
+        choose_mode(&mut h, "Mountains");
+        tap(&mut h, "Brush settings");
+        scroll_brush_to(&mut h, "Brush particles");
+        assert!(control(&h, "Brush bends value").is_none());
+        tap(&mut h, "Brush particles");
+        h.run_steps(3);
+        let brush = h.state().globe.brush;
+        assert!(brush.mountains_particles && !brush.erode_particles);
+        for name in ["Brush river size value", "Brush bends value"] {
+            scroll_brush_to(&mut h, name);
+            assert!(control(&h, name).is_some(), "{name}");
+        }
+        check_controls(&h, "the Mountains mode with particles");
+        screenshot::save(&mut h, &format!("pad-mountains-particles-{}", board.1));
+    }
+}
+
+#[test]
 fn the_particles_switch_of_the_basin_mode_hides_the_settings_of_the_stream_power() {
     let old = [
         "Brush deposition",

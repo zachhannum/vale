@@ -687,6 +687,32 @@ fn mountain_step(h: &mut Harness<'static, AppState>, redo: bool) {
 
 #[test]
 #[ignore = "gpu"]
+fn the_particles_build_the_held_mountains_area_again_as_one_undo_step() {
+    let _gpu = one_gpu_test();
+    let mut h = mountains_harness(7);
+    let before = all_levels(&h);
+    mountains_stroke(&mut h, 0.0, 20.0);
+    h.state_mut().globe.brush.mountains_particles = true;
+    h.step();
+    assert!(h.state().globe.held_updating());
+    wait_held(&mut h);
+    let rebuilt = apply_mountains(&mut h);
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == before && !h.state().globe.can_undo());
+    drop(h);
+    // One build with the particles gives the same result.
+    let mut h = mountains_harness(7);
+    h.state_mut().globe.brush.mountains_particles = true;
+    let direct = applied_mountains(&mut h, 0.0, 20.0);
+    assert!(rebuilt == direct);
+    drop(h);
+    let mut h = mountains_harness(7);
+    assert!(applied_mountains(&mut h, 0.0, 20.0) != direct);
+}
+
+#[test]
+#[ignore = "gpu"]
 fn undo_and_redo_take_back_and_paint_again_the_strokes_of_a_held_mountains_area() {
     let _gpu = one_gpu_test();
     let strokes = [(0.0, 12.0), (10.0, 20.0), (18.0, 28.0)];

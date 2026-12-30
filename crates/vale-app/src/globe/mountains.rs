@@ -2,7 +2,9 @@
 //! range, and the worker of `area` builds the mountains of the newest area
 //! while the pen paints.
 
-use vale_terrain::{FACES, Heightmap, MountainArea, Mountains, TexelRect};
+use std::sync::Arc;
+
+use vale_terrain::{FACES, Heightmap, MountainArea, Mountains, RunWater, TexelRect};
 
 use super::area::Stop;
 use super::islands::joined;
@@ -14,33 +16,50 @@ use super::{area::KEPT_STROKES, islands::ChainTexels};
 /// The worker of the Mountains brush.
 pub type Mountaineer = super::area::AreaWorker<Mountains>;
 
+/// The area of the Mountains mode, and the GPU that runs its particles.
+#[derive(Clone)]
+pub struct MountainWork {
+    pub area: MountainArea,
+    /// `None`: the CPU runs the particles. The ground is equal with both.
+    pub water: Option<Arc<dyn RunWater>>,
+}
+
+impl From<MountainArea> for MountainWork {
+    fn from(area: MountainArea) -> MountainWork {
+        MountainWork { area, water: None }
+    }
+}
+
 impl super::area::AreaBrush for Mountains {
-    type Area = MountainArea;
+    type Area = MountainWork;
 
     fn grow(
-        area: MountainArea,
+        work: MountainWork,
         ground: &Heightmap,
         base: Option<&Mountains>,
         stop: Stop,
     ) -> Option<Mountains> {
-        Mountains::grow_until(area, ground, base, stop)
+        Mountains::grow_until(work.area, ground, base, work.water, stop)
     }
 
-    fn same_settings(a: &MountainArea, b: &MountainArea) -> bool {
+    fn same_settings(a: &MountainWork, b: &MountainWork) -> bool {
+        let (a, b) = (&a.area, &b.area);
         let values = |m: &MountainArea| {
             [
                 m.height_m, m.plateau, m.basins, m.valleys, m.variance, m.world_km,
             ]
         };
-        values(a) == values(b) && (a.seed, a.limits, a.rock) == (b.seed, b.limits, b.rock)
+        let water = |m: &MountainArea| m.water.map(|water| water.settings);
+        values(a) == values(b)
+            && water(a) == water(b)
+            && (a.seed, a.limits, a.rock) == (b.seed, b.limits, b.rock)
     }
 
-    fn with_rings(settings: &MountainArea, rings: &MountainArea) -> MountainArea {
-        MountainArea {
-            rings: rings.rings.clone(),
-            anchor: rings.anchor,
-            ..settings.clone()
-        }
+    fn with_rings(settings: &MountainWork, rings: &MountainWork) -> MountainWork {
+        let mut work = settings.clone();
+        work.area.rings = rings.area.rings.clone();
+        work.area.anchor = rings.area.anchor;
+        work
     }
 
     fn lay(
@@ -107,6 +126,7 @@ mod tests {
             valleys: 0.3,
             variance: 0.5,
             rock: None,
+            water: None,
         }
     }
 
@@ -155,7 +175,7 @@ mod tests {
             mountaineer.begin(ground());
             assert_eq!(mountaineer.peak(), None);
             let rings = band(&stroke(0.0, 6.0), RADIUS);
-            mountaineer.request(Some(area(&rings)), Step::Last);
+            mountaineer.request(Some(area(&rings).into()), Step::Last);
             let map = after(&wait(&mut mountaineer));
             let (start, mut highest) = (ground(), None);
             for face in 0..FACES {
@@ -187,8 +207,8 @@ mod tests {
         for sync in [true, false] {
             let mut mountaineer = Mountaineer::new(sync);
             mountaineer.begin(ground());
-            mountaineer.request(Some(area(&early)), Step::Part);
-            mountaineer.request(Some(area(&rings)), Step::Last);
+            mountaineer.request(Some(area(&early).into()), Step::Part);
+            mountaineer.request(Some(area(&rings).into()), Step::Last);
             assert!(sync || !mountaineer.idle());
             let results = wait(&mut mountaineer);
             assert!(!results.is_empty());
@@ -212,7 +232,7 @@ mod tests {
             (&early, Step::Part),
             (&more, Step::Last),
         ] {
-            mountaineer.request(Some(area(rings)), step);
+            mountaineer.request(Some(area(rings).into()), step);
             results.extend(wait(&mut mountaineer));
         }
         assert!(same(&after(&results), &direct));
@@ -241,13 +261,39 @@ mod tests {
             mountaineer.begin(ground());
             let mut results = Vec::new();
             for rings in [&first, &more] {
-                mountaineer.request(Some(area(rings)), Step::Last);
+                mountaineer.request(Some(area(rings).into()), Step::Last);
                 results.extend(wait(&mut mountaineer));
             }
-            mountaineer.request(Some(higher(&more)), Step::Fresh);
+            mountaineer.request(Some(higher(&more).into()), Step::Fresh);
             results.extend(wait(&mut mountaineer));
             assert!(same(&after(&results), &direct), "sync {sync}");
         }
+    }
+
+    #[test]
+    fn a_draft_with_particles_gives_way_to_the_last_build_and_undo_takes_it_back() {
+        let rings = band(&stroke(0.0, 6.0), RADIUS);
+        let wet = |draft| MountainArea {
+            water: Some(vale_terrain::MountainWater {
+                settings: Default::default(),
+                draft,
+            }),
+            ..area(&rings)
+        };
+        let mut direct = ground();
+        let mountains = Mountains::new(wet(false), &ground());
+        direct.mountain_changes_over(&mountains, &mountains.changes(None), &ground());
+        let mut mountaineer = Mountaineer::new(true);
+        mountaineer.begin(ground());
+        let mut map = ground();
+        mountaineer.request(Some(wet(true).into()), Step::Part);
+        store(&mut mountaineer, &mut map);
+        mountaineer.request(Some(wet(false).into()), Step::Last);
+        store(&mut mountaineer, &mut map);
+        assert!(same(&map, &direct));
+        mountaineer.request(Some(wet(false).into()), Step::Undo);
+        store(&mut mountaineer, &mut map);
+        assert!(same(&map, &ground()));
     }
 
     /// Stores the texels of each result of the worker in `map`.
@@ -279,28 +325,28 @@ mod tests {
             let mut map = ground();
             let mut states = vec![ground()];
             for rings in &areas {
-                mountaineer.request(Some(area(rings)), Step::Part);
-                mountaineer.request(Some(area(rings)), Step::Last);
+                mountaineer.request(Some(area(rings).into()), Step::Part);
+                mountaineer.request(Some(area(rings).into()), Step::Last);
                 store(&mut mountaineer, &mut map);
                 states.push(map.snapshot());
             }
             for k in (0..3).rev() {
-                mountaineer.request(Some(settings.clone()), Step::Undo);
+                mountaineer.request(Some(settings.clone().into()), Step::Undo);
                 store(&mut mountaineer, &mut map);
                 assert!(same(&map, &states[k]), "undo to {k}, cap {cap}");
             }
             for (k, state) in states.iter().enumerate().skip(1) {
-                mountaineer.request(Some(settings.clone()), Step::Redo);
+                mountaineer.request(Some(settings.clone().into()), Step::Redo);
                 store(&mut mountaineer, &mut map);
                 assert!(same(&map, state), "redo to {k}, cap {cap}");
             }
             // A new stroke after an undo drops the redo.
-            mountaineer.request(Some(settings.clone()), Step::Undo);
+            mountaineer.request(Some(settings.clone().into()), Step::Undo);
             store(&mut mountaineer, &mut map);
-            mountaineer.request(Some(area(&areas[2])), Step::Last);
+            mountaineer.request(Some(area(&areas[2]).into()), Step::Last);
             store(&mut mountaineer, &mut map);
             assert!(same(&map, &states[3]));
-            mountaineer.request(Some(settings.clone()), Step::Redo);
+            mountaineer.request(Some(settings.clone().into()), Step::Redo);
             store(&mut mountaineer, &mut map);
             assert!(same(&map, &states[3]));
         }
@@ -327,12 +373,12 @@ mod tests {
         mountaineer.begin(ground());
         let mut map = ground();
         for rings in [&first, &more] {
-            mountaineer.request(Some(area(rings)), Step::Last);
+            mountaineer.request(Some(area(rings).into()), Step::Last);
             store(&mut mountaineer, &mut map);
         }
-        mountaineer.request(Some(higher(&more)), Step::Fresh);
+        mountaineer.request(Some(higher(&more).into()), Step::Fresh);
         store(&mut mountaineer, &mut map);
-        mountaineer.request(Some(higher(&[])), Step::Undo);
+        mountaineer.request(Some(higher(&[]).into()), Step::Undo);
         store(&mut mountaineer, &mut map);
         assert!(same(&map, &direct));
     }
@@ -353,7 +399,7 @@ mod tests {
             mountaineer.begin(ground());
             let mut results = Vec::new();
             for rings in [&first, &more] {
-                mountaineer.request(Some(area(rings)), Step::Last);
+                mountaineer.request(Some(area(rings).into()), Step::Last);
                 results.extend(wait(&mut mountaineer));
             }
             // An empty area puts back the ground.
@@ -383,7 +429,7 @@ mod tests {
         mountaineer.begin(ground());
         let mut results = Vec::new();
         for rings in [&first, &more] {
-            mountaineer.request(Some(area(rings)), Step::Last);
+            mountaineer.request(Some(area(rings).into()), Step::Last);
             results.extend(wait(&mut mountaineer));
         }
         let map = after(&results);
@@ -412,13 +458,13 @@ mod tests {
         for sync in [true, false] {
             let mut mountaineer = Mountaineer::new(sync);
             mountaineer.begin(ground());
-            mountaineer.request(Some(area(&rings)), Step::Last);
+            mountaineer.request(Some(area(&rings).into()), Step::Last);
             mountaineer.cancel();
             assert!(mountaineer.idle() && !mountaineer.begun());
             std::thread::sleep(Duration::from_millis(50));
             assert!(mountaineer.poll().is_none());
             // A request with no area does nothing.
-            mountaineer.request(Some(area(&rings)), Step::Last);
+            mountaineer.request(Some(area(&rings).into()), Step::Last);
             assert!(mountaineer.idle());
         }
     }

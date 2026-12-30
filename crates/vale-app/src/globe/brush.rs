@@ -17,8 +17,8 @@ use vale_terrain::{
     InletKind, IslandArea, Islands, LAND_ROUGHNESS, LAND_ROUGHNESS_RANGE, LAND_SHELF_NOISE,
     LAND_SHELF_NOISE_RANGE, LINE_SPACING, Land, Limits, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS,
     MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode, Momentum, MountainArea, MountainRock,
-    PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, ParticleSettings, Plateau, Rain,
-    RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM,
+    MountainWater, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, ParticleSettings,
+    Plateau, Rain, RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM,
     SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp, StampPlan,
     StrataShape, TILT_ANGLE, TILT_ANGLE_RANGE, TILT_DIRECTION, TILT_EROSION, TILT_HEIGHT_M,
     TILT_HEIGHT_RANGE, TRENCH_DIP_DEG, TRENCH_LINE_RADIUS, Taper, TaperCurve, TiltArea, Trench,
@@ -450,6 +450,8 @@ pub struct BrushSettings {
     pub basin_branching: f64,
     /// The basin mode erodes with particles of water.
     pub basin_particles: bool,
+    /// Particles of water cut the valleys of the mountains mode.
+    pub mountains_particles: bool,
     /// Whether the basin mode raises the ground before it erodes it.
     pub basin_uplift: bool,
     /// The number of seamounts of the seamounts mode for each 10,000 km².
@@ -671,6 +673,7 @@ impl Default for BrushSettings {
             basin_deposition: 1.0,
             basin_branching: 0.0,
             basin_particles: false,
+            mountains_particles: false,
             basin_uplift: true,
             seamount_density: 50.0,
             seamount_height_m: 400.0,
@@ -1364,6 +1367,7 @@ impl BrushSettings {
             Mode::Basin => self.basin_particles,
             Mode::Uplift => self.uplift_particles,
             Mode::Range => self.range_particles,
+            Mode::Mountains => self.mountains_particles,
             _ => false,
         }
     }
@@ -1376,6 +1380,7 @@ impl BrushSettings {
             Mode::Basin => Some(&mut self.basin_particles),
             Mode::Uplift => Some(&mut self.uplift_particles),
             Mode::Range => Some(&mut self.range_particles),
+            Mode::Mountains => Some(&mut self.mountains_particles),
             _ => None,
         }
     }
@@ -1460,6 +1465,10 @@ impl BrushSettings {
             rock: Some(MountainRock {
                 flood: self.mountains_rock.clamp(0.0, 1.0),
                 ..MountainRock::default()
+            }),
+            water: (self.mountains_particles).then(|| MountainWater {
+                settings: self.particle_settings(PARTICLE_STEP_MYR),
+                draft: false,
             }),
         }
     }
@@ -3118,6 +3127,11 @@ mod tests {
         assert_eq!((area(&brush).valleys, area(&brush).variance), (0.3, 0.5));
         (brush.mountains_valleys, brush.mountains_variance) = (2.0, -1.0);
         assert_eq!((area(&brush).valleys, area(&brush).variance), (1.0, 0.0));
+        // The particles are off by default.
+        assert_eq!(area(&brush).water, None);
+        brush.mountains_particles = true;
+        let water = area(&brush).water.unwrap();
+        assert_eq!(water.settings, ParticleSettings::default());
         // The basins start at 0 percent and stay from 0 to 1.
         assert_eq!(BrushSettings::default().mountains_basins, 0.0);
         brush.mountains_basins = 2.0;

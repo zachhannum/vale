@@ -5,12 +5,13 @@
 use std::sync::{Arc, OnceLock};
 
 use vale_terrain::{
-    Compress, CompressArea, FACES, Heightmap, Island, IslandArea, MountainArea, Mountains, RockMap,
-    RunWater, TexelRect, Tilt, TiltArea,
+    Compress, CompressArea, FACES, Heightmap, Island, IslandArea, Mountains, RockMap, RunWater,
+    TexelRect, Tilt, TiltArea,
 };
 
 use super::area::{AreaBrush, AreaWorker, Stop};
 use super::islands::{joined, texels_of};
+use super::mountains::MountainWork;
 
 impl AreaBrush for Island {
     type Area = IslandArea;
@@ -177,7 +178,7 @@ pub enum Relief {
 /// The area of a `Relief`, with the settings of its mode.
 #[derive(Clone)]
 pub enum ReliefArea {
-    Mountains(MountainArea),
+    Mountains(MountainWork),
     Island(IslandArea),
     Compress(CompressArea),
     Tilt(TiltWork),
@@ -193,13 +194,13 @@ impl AreaBrush for Relief {
         stop: Stop,
     ) -> Option<Relief> {
         Some(match area {
-            ReliefArea::Mountains(area) => {
+            ReliefArea::Mountains(work) => {
                 let base = match base {
                     Some(Relief::Mountains(m)) => Some(&m.mountains),
                     _ => None,
                 };
                 Relief::Mountains(Box::new(Range {
-                    mountains: Mountains::grow_until(area, ground, base, stop)?,
+                    mountains: <Mountains as AreaBrush>::grow(work, ground, base, stop)?,
                     rock: OnceLock::new(),
                 }))
             }

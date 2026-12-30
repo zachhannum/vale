@@ -289,7 +289,7 @@ fn relief_area(
             area: brush.tilt_area(rings, anchor, km, seed),
             water: None,
         }),
-        _ => ReliefArea::Mountains(brush.mountains_area(rings, anchor, km, seed)),
+        _ => ReliefArea::Mountains(brush.mountains_area(rings, anchor, km, seed).into()),
     }
 }
 
@@ -1654,8 +1654,8 @@ enum HeldSpec {
     Basin(BasinSpec),
     Trench(Trench),
     /// The height, the plateau, the basins, the valleys, the variance, and
-    /// the rock influence of the Mountains mode, and the seed.
-    Mountains([f64; 6], u32),
+    /// the rock influence of the Mountains mode, its particles, and the seed.
+    Mountains([f64; 6], Option<ParticleSettings>, u32),
     /// The height and the follow setting of the Island mode, and the seed.
     Island([f64; 2], u32),
     /// The target, the curve, and the feather of the Compress mode.
@@ -1679,6 +1679,7 @@ impl HeldSpec {
                 a.variance,
                 a.rock.map_or(0.0, |rock| rock.flood),
             ],
+            a.water.map(|water| water.settings),
             seed,
         )
     }

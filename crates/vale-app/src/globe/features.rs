@@ -279,7 +279,12 @@ impl Globe {
             mountains.last = true;
             if let Some(anchor) = paint.anchor.filter(|_| !paint.area.is_empty()) {
                 let rings = area::ring_dirs(&paint.area);
-                let area = mountains.area(&self.brush, rings, anchor, km, seed);
+                let mut area = mountains.area(&self.brush, rings, anchor, km, seed);
+                if let ReliefArea::Mountains(work) = &mut area
+                    && work.area.water.is_some()
+                {
+                    work.water = self.eroder.particle_gpu.get(self.mountaineer.sync());
+                }
                 self.mountaineer.request(Some(area), MountainStep::Fresh);
             }
             return;
@@ -331,6 +336,12 @@ impl Globe {
             if tilt.area.particles.is_some() {
                 tilt.water = self.eroder.particle_gpu.get(self.mountaineer.sync());
             }
+        }
+        if let ReliefArea::Mountains(work) = &mut area
+            && let Some(water) = &mut work.area.water
+        {
+            water.draft = step == MountainStep::Part;
+            work.water = self.eroder.particle_gpu.get(self.mountaineer.sync());
         }
         self.mountaineer.request(Some(area), step);
     }
