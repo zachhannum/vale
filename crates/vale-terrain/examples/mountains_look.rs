@@ -28,8 +28,8 @@ use image::{Rgb, RgbImage};
 use vale_terrain::{
     CoarseHeights, Elevation, Erosion, FOLDS_ASYMMETRY, FOLDS_EROSION, FOLDS_FOLD_M,
     FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH, FoldsSpec, FoldsStroke, Heightmap, Mode,
-    MountainArea, MountainRock, Mountains, ROCK_LIFT_KM, RockReader, TexelRect, WindowHeights,
-    erode_mountains, face_dir, mountains_window, unwarp,
+    MountainArea, MountainRock, Mountains, ROCK_LIFT_KM, RockReader, Taper, TexelRect,
+    WindowHeights, erode_mountains, face_dir, mountains_window, unwarp,
 };
 
 const N: usize = 8192;
@@ -398,6 +398,7 @@ fn folds(map: &mut Heightmap, seed: u64, dir: impl Fn(f64, f64) -> [f64; 3], sha
         fold_m: FOLDS_FOLD_M,
         erosion: FOLDS_EROSION,
         seed: seed as u32,
+        taper: Taper::ROUND,
         limits: Default::default(),
         rain: Default::default(),
         channel: Default::default(),
