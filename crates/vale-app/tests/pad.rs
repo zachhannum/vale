@@ -1438,17 +1438,20 @@ fn line_stroke(h: &mut Pad, from: Pos2, to: Pos2) {
     }
 }
 
-/// Scrolls the Brush panel until a control is inside it, with a drag up on
-/// the margin at the left of the rows.
+/// Scrolls the Brush panel until a control or its value field is inside it,
+/// with drags on the margin at the left of the rows: first down to the last
+/// row, and then up to the first row.
 fn scroll_brush_to(h: &mut Pad, name: &str) {
-    for _ in 0..8 {
+    for step in 0..16 {
         let card = panel(h, Panel::Brush).unwrap();
         let inside = |rect: Rect| card.contains_rect(rect);
-        if control(h, name).is_some_and(inside) {
+        if row_of(h, name).is_some_and(inside) {
             return;
         }
-        let from = clear_of_handle(h, pos2(card.left() + 6.0, card.bottom() - 60.0));
-        drag(h, from, from - vec2(0.0, 120.0), None);
+        let up = if step < 8 { 120.0 } else { -120.0 };
+        let from = pos2(card.left() + 6.0, card.bottom() - 120.0 + up / 2.0);
+        let from = clear_of_handle(h, from);
+        drag(h, from, from - vec2(0.0, up), None);
     }
 }
 

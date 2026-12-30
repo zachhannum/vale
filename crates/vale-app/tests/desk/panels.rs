@@ -138,6 +138,33 @@ fn the_tool_panel_of_the_basin_brush_has_the_settings_of_its_erosion() {
 }
 
 #[test]
+fn the_tool_panel_of_the_uplift_and_range_brushes_has_the_particles_switch() {
+    let mut h = desk();
+    h.state_mut().add_height();
+    h.state_mut().globe.tool = Tool::Brush;
+    for mode in [Mode::Uplift, Mode::Range] {
+        h.state_mut().globe.brush.mode = mode;
+        for on in [false, true] {
+            let brush = &mut h.state_mut().globe.brush;
+            (brush.uplift_particles, brush.range_particles) = (on, on);
+            h.run_steps(3);
+            let uplift = mode == Mode::Uplift;
+            for (row, shown) in [
+                ("Brush particles", true),
+                ("Brush erosion", true),
+                ("Brush branching", uplift),
+                ("Brush river size value", on),
+                ("Brush bends value", on),
+                ("Brush wind", !on),
+                ("Brush rain shadow", !on),
+            ] {
+                assert_eq!(control(&h, row).is_some(), shown, "{mode:?} {on} {row}");
+            }
+        }
+    }
+}
+
+#[test]
 fn the_tool_panel_has_the_rock_choice_of_the_mountain_brushes_on_rock_layers() {
     let mut h = desk();
     let id = h.state_mut().add_height();

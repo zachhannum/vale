@@ -213,11 +213,13 @@ const CURVES: [Field<TaperCurve>; 2] = [
     ("folds_taper_height", |b| &mut b.folds_taper_height),
 ];
 
-const BOOLS: [Field<bool>; 17] = [
+const BOOLS: [Field<bool>; 19] = [
     ("folds_taper", |b| &mut b.folds_taper),
     ("erode_particles", |b| &mut b.erode_particles),
     ("tilt_particles", |b| &mut b.tilt_particles),
     ("basin_particles", |b| &mut b.basin_particles),
+    ("uplift_particles", |b| &mut b.uplift_particles),
+    ("range_particles", |b| &mut b.range_particles),
     ("lay_layers", |b| &mut b.lay_layers),
     ("noise_ridged", |b| &mut b.noise_ridged),
     ("noise_inverted", |b| &mut b.noise_inverted),
@@ -1018,6 +1020,8 @@ mod tests {
         globe.brush.tilt_erosion = 0.8;
         globe.brush.tilt_particles = true;
         globe.brush.basin_particles = true;
+        globe.brush.uplift_particles = true;
+        globe.brush.range_particles = true;
         globe.brush.lay_layers = false;
         globe.brush.range_uniformity = 0.3;
         globe.brush.mountains_height_m = 4500.0;
@@ -1119,6 +1123,7 @@ mod tests {
         assert_eq!(next.brush.tilt_height_m, 300.0);
         assert_eq!(next.brush.tilt_erosion, 0.8);
         assert!(next.brush.basin_particles);
+        assert!(next.brush.uplift_particles && next.brush.range_particles);
         assert!(next.brush.tilt_particles && !next.brush.lay_layers);
         assert_eq!(next.brush.range_uniformity, 0.3);
         assert_eq!(next.brush.mountains_height_m, 4500.0);

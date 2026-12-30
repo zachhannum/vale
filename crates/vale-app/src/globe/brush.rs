@@ -489,6 +489,10 @@ pub struct BrushSettings {
     pub tilt_erosion: f64,
     /// The tilt mode erodes with particles of water.
     pub tilt_particles: bool,
+    /// The uplift mode erodes with particles of water.
+    pub uplift_particles: bool,
+    /// The range mode erodes with particles of water.
+    pub range_particles: bool,
     /// The uplift and range modes lay rock layers. If not, they keep the rock.
     pub lay_layers: bool,
     /// The height of the top of the plateau mode above the floor when the
@@ -658,6 +662,8 @@ impl Default for BrushSettings {
             tilt_height_m: TILT_HEIGHT_M,
             tilt_erosion: TILT_EROSION,
             tilt_particles: false,
+            uplift_particles: false,
+            range_particles: false,
             lay_layers: true,
             plateau_height_m: PLATEAU_HEIGHT_M,
             plateau_age_myr: PLATEAU_AGE_MYR,
@@ -1208,6 +1214,8 @@ impl BrushSettings {
             Mode::Erode => self.erode_particles,
             Mode::Tilt => self.tilt_particles,
             Mode::Basin => self.basin_particles,
+            Mode::Uplift => self.uplift_particles,
+            Mode::Range => self.range_particles,
             _ => false,
         }
     }
@@ -1218,6 +1226,8 @@ impl BrushSettings {
             Mode::Erode => Some(&mut self.erode_particles),
             Mode::Tilt => Some(&mut self.tilt_particles),
             Mode::Basin => Some(&mut self.basin_particles),
+            Mode::Uplift => Some(&mut self.uplift_particles),
+            Mode::Range => Some(&mut self.range_particles),
             _ => None,
         }
     }

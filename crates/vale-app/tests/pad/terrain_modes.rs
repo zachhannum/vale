@@ -1591,6 +1591,48 @@ fn the_particles_switch_of_the_basin_mode_hides_the_settings_of_the_stream_power
 }
 
 #[test]
+fn the_particles_switch_of_the_uplift_and_range_modes_changes_their_settings() {
+    let rain = ["Brush wind", "Brush rain shadow"];
+    for board in [(1133.0, 744.0), BOARDS[0]] {
+        for (mode, name, kept) in [
+            (
+                Mode::Uplift,
+                "Uplift",
+                &["Brush erosion", "Brush branching", "Brush angle"][..],
+            ),
+            (Mode::Range, panels::RANGE, &["Brush erosion"][..]),
+        ] {
+            let mut h = pad(board);
+            choose_mode(&mut h, name);
+            tap(&mut h, "Brush settings");
+            for row in kept.iter().chain(&rain) {
+                scroll_brush_to(&mut h, row);
+                assert!(row_of(&h, row).is_some(), "{name}: {row}");
+            }
+            scroll_brush_to(&mut h, "Brush particles");
+            tap(&mut h, "Brush particles");
+            h.run_steps(3);
+            let brush = h.state().globe.brush;
+            assert_eq!(brush.uplift_particles, mode == Mode::Uplift);
+            assert_eq!(brush.range_particles, mode == Mode::Range);
+            for row in ["Brush river size value", "Brush bends value"] {
+                scroll_brush_to(&mut h, row);
+                assert!(control(&h, row).is_some(), "{name}: {row}");
+            }
+            for row in kept {
+                scroll_brush_to(&mut h, row);
+                assert!(row_of(&h, row).is_some(), "{name}: {row}");
+            }
+            for row in rain {
+                assert!(row_of(&h, row).is_none(), "{name}: {row}");
+            }
+            check_controls(&h, "an uplift or a range with particles");
+            screenshot::save(&mut h, &format!("pad-{mode:?}-particles-{}", board.1));
+        }
+    }
+}
+
+#[test]
 fn the_uplift_and_range_modes_have_the_rock_choice_on_rock_layers() {
     for board in [(1133.0, 744.0), BOARDS[0]] {
         for mode in ["Uplift", panels::RANGE] {
@@ -1854,6 +1896,7 @@ fn the_brush_panel_has_the_sliders_of_the_range_mode() {
     choose_mode(&mut h, "Range");
     assert_eq!(h.state().globe.brush.mode, Mode::Range);
     for row in ["Brush size", "Brush flow"].into_iter().chain(RANGE_ROWS) {
+        scroll_brush_to(&mut h, row);
         assert!(row_of(&h, row).is_some(), "{row}");
     }
     for row in [
@@ -1869,6 +1912,7 @@ fn the_brush_panel_has_the_sliders_of_the_range_mode() {
     assert_eq!(h.state().globe.brush.range_spacing_km, 30.0);
     h.state_mut().doc.project.world.radius_km = 400.0;
     h.run_steps(2);
+    scroll_brush_to(&mut h, "Brush spacing");
     slide_to_end(&mut h, "Brush spacing", false);
     let face = h.state().globe.map.face_size() as f64;
     let lowest = 3.0 * std::f64::consts::FRAC_PI_2 / face * 400.0;
@@ -1877,13 +1921,16 @@ fn the_brush_panel_has_the_sliders_of_the_range_mode() {
     slide_to_end(&mut h, "Brush spacing", true);
     assert!((h.state().globe.brush.range_spacing_km - 300.0).abs() < 1e-6);
     assert_eq!(h.state().globe.brush.range_uniformity, 0.0);
+    scroll_brush_to(&mut h, "Brush uniformity");
     slide_to_end(&mut h, "Brush uniformity", true);
     assert_eq!(h.state().globe.brush.range_uniformity, 1.0);
     // The seed stepper sets the seed of the world, as in the Warp mode.
+    scroll_brush_to(&mut h, "Brush seed");
     type_value(&mut h, "Brush seed", "999");
     assert_eq!(h.state().doc.project.world.seed, 999);
     assert_eq!(h.state().globe.world_seed, 999);
     // The erosion is the erosion of the Uplift mode.
+    scroll_brush_to(&mut h, "Brush erosion");
     slide_to_end(&mut h, "Brush erosion", false);
     assert_eq!(h.state().globe.brush.erosion, 0.0);
     choose_mode(&mut h, "Uplift");
@@ -2043,16 +2090,7 @@ fn the_range_mode_fits_on_the_smallest_ipad() {
     assert!(screen.contains_rect(panel), "{panel:?}");
     let rows = ["Brush size", "Brush flow"].into_iter().chain(RANGE_ROWS);
     for row in rows.chain(["Brush floor", "Brush ceiling"]) {
-        for _ in 0..4 {
-            if row_of(&h, row).is_some_and(|rect| panel.contains_rect(rect)) {
-                break;
-            }
-            let from = control(&h, "Brush flow")
-                .or_else(|| control(&h, "Brush rain shadow"))
-                .unwrap()
-                .center();
-            drag(&mut h, from, from - vec2(4.0, 120.0), None);
-        }
+        scroll_brush_to(&mut h, row);
         let rect = row_of(&h, row).unwrap_or_else(|| panic!("no control `{row}`"));
         assert!(panel.contains_rect(rect), "{row}: {rect:?} in {panel:?}");
         check_controls(&h, &format!("744 high with the Range panel at {row}"));
