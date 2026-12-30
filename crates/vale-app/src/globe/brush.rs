@@ -13,14 +13,15 @@ use vale_terrain::{
     HOTSPOT_CHAIN_AGE_RANGE, HOTSPOT_HEIGHT_M, HOTSPOT_HEIGHT_RANGE, HOTSPOT_RADIUS_KM,
     HOTSPOT_SPACING, HOTSPOT_SPACING_RANGE, HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot,
     ISLAND_FOLLOW, ISLAND_FOLLOW_RANGE, ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND,
-    ISLANDS_RADIUS_KM, ISLANDS_RIDGE, Inlet, InletKind, IslandArea, Islands, LINE_SPACING, Limits,
-    MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS, MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode,
-    Momentum, MountainArea, MountainRock, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE,
-    ParticleSettings, Plateau, Rain, RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS,
-    SCARP_WIDTH_KM, SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp,
-    StampPlan, StrataShape, TILT_ANGLE, TILT_ANGLE_RANGE, TILT_DIRECTION, TILT_EROSION,
-    TILT_HEIGHT_M, TILT_HEIGHT_RANGE, TRENCH_DIP_DEG, TRENCH_LINE_RADIUS, Taper, TaperCurve,
-    TiltArea, Trench, TrenchMargin, TrenchSide, talus_levels,
+    ISLANDS_RADIUS_KM, ISLANDS_RIDGE, Inlet, InletKind, IslandArea, Islands, LAND_ROUGHNESS,
+    LAND_ROUGHNESS_RANGE, LINE_SPACING, LandArea, Limits, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS,
+    MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode, Momentum, MountainArea, MountainRock,
+    PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, ParticleSettings, Plateau, Rain,
+    RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM,
+    SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp, StampPlan,
+    StrataShape, TILT_ANGLE, TILT_ANGLE_RANGE, TILT_DIRECTION, TILT_EROSION, TILT_HEIGHT_M,
+    TILT_HEIGHT_RANGE, TRENCH_DIP_DEG, TRENCH_LINE_RADIUS, Taper, TaperCurve, TiltArea, Trench,
+    TrenchMargin, TrenchSide, talus_levels,
 };
 
 use super::PARTICLE_STEP_MYR;
@@ -148,6 +149,9 @@ pub const FOLDS_SKEW: std::ops::RangeInclusive<f64> = -1.0..=1.0;
 /// The limits of the asymmetry of the belt of the folds mode.
 pub const FOLDS_UNEVEN: std::ops::RangeInclusive<f64> = -1.0..=1.0;
 
+/// The limits of the roughness of the Land mode.
+pub const LAND_ROUGHNESS_LIMITS: std::ops::RangeInclusive<f64> =
+    LAND_ROUGHNESS_RANGE.0..=LAND_ROUGHNESS_RANGE.1;
 /// The limits of the angle of the Tilt mode in degrees, and of its height in
 /// meters.
 pub const TILT_ANGLES: std::ops::RangeInclusive<f64> = TILT_ANGLE_RANGE.0..=TILT_ANGLE_RANGE.1;
@@ -479,6 +483,9 @@ pub struct BrushSettings {
     pub compress_target_m: f64,
     pub compress_curve: f64,
     pub compress_feather_km: f64,
+    /// How much the bays and the capes move the shore of the Land mode, from
+    /// 0 to 1.
+    pub land_roughness: f64,
     /// The angle of the layers of the Tilt mode in degrees, and the direction
     /// in which they go down, in degrees clockwise from north.
     pub tilt_angle: f64,
@@ -657,6 +664,7 @@ impl Default for BrushSettings {
             compress_target_m: COMPRESS_TARGET_M,
             compress_curve: COMPRESS_CURVE,
             compress_feather_km: COMPRESS_FEATHER_KM,
+            land_roughness: LAND_ROUGHNESS,
             tilt_angle: TILT_ANGLE,
             tilt_direction: TILT_DIRECTION,
             tilt_height_m: TILT_HEIGHT_M,
@@ -737,6 +745,7 @@ pub fn needs_height(mode: Mode) -> bool {
             | Island
             | Compress
             | Tilt
+            | Land
             | Coastline
     )
 }
@@ -773,10 +782,10 @@ impl BrushSettings {
     }
 
     /// The stroke paints a band of an area: a stroke of the Mountains,
-    /// Island, Compress, or Tilt mode, or of the Basin mode with no river.
+    /// Island, Compress, Tilt, or Land mode, or of the Basin mode with no river.
     pub fn paints_area(&self) -> bool {
         match self.mode {
-            Mode::Mountains | Mode::Island | Mode::Compress | Mode::Tilt => true,
+            Mode::Mountains | Mode::Island | Mode::Compress | Mode::Tilt | Mode::Land => true,
             Mode::Basin => self.area_paint != AreaPaint::River,
             _ => false,
         }
@@ -1351,6 +1360,27 @@ impl BrushSettings {
         }
     }
 
+    /// The settings of the area of a stroke of the Land mode with a brush of
+    /// `radius` radians. `world_km` is the radius of the world.
+    pub fn land_area(
+        &self,
+        rings: Vec<Vec<V3>>,
+        subtract: bool,
+        radius: f64,
+        world_km: f64,
+        seed: u32,
+    ) -> LandArea {
+        LandArea {
+            rings,
+            subtract,
+            radius,
+            roughness: clamped(self.land_roughness, LAND_ROUGHNESS_LIMITS),
+            seed,
+            world_km,
+            limits: self.limits(),
+        }
+    }
+
     /// The settings of the area of the Tilt mode. `world_km` is the radius of
     /// the world.
     pub fn tilt_area(&self, rings: Vec<Vec<V3>>, anchor: V3, world_km: f64, seed: u32) -> TiltArea {
@@ -1550,7 +1580,8 @@ pub fn max_radius_km(mode: Mode) -> f64 {
         | Mode::Paint
         | Mode::Noise
         | Mode::Warp
-        | Mode::Push => MAX_BRUSH_RADIUS * EARTH_KM,
+        | Mode::Push
+        | Mode::Land => MAX_BRUSH_RADIUS * EARTH_KM,
         Mode::Erode => 1000.0,
         Mode::Uplift => 500.0,
         Mode::Weather => 500.0,
@@ -1714,7 +1745,7 @@ impl Tip<'_> {
                 | Mode::Hotspot
                 | Mode::IslandChain
                 | Mode::Trench => (input / FIXED_FLOW).min(1.0) * self.brush.flow,
-                Mode::Mountains | Mode::Island | Mode::Compress | Mode::Tilt => {
+                Mode::Mountains | Mode::Island | Mode::Compress | Mode::Tilt | Mode::Land => {
                     (input / FIXED_FLOW).min(1.0)
                 }
                 // These modes move toward a target, so each stamp does less.
@@ -1992,7 +2023,8 @@ fn stamp_cost(plan: &StampPlan) -> usize {
         | Mode::Mountains
         | Mode::Island
         | Mode::Compress
-        | Mode::Tilt => 1,
+        | Mode::Tilt
+        | Mode::Land => 1,
     }
 }
 
@@ -2716,6 +2748,7 @@ mod tests {
             (Mode::Deposit, 300.0, MAX_BRUSH_RADIUS),
             (Mode::Coastline, 300.0, MAX_BRUSH_RADIUS),
             (Mode::Compress, 1000.0, MAX_BRUSH_RADIUS),
+            (Mode::Land, EARTH_KM * MAX_BRUSH_RADIUS, MAX_BRUSH_RADIUS),
             (Mode::Range, 300.0, MAX_BRUSH_RADIUS),
             (Mode::Folds, 300.0, MAX_BRUSH_RADIUS),
             (Mode::Mountains, 300.0, MAX_BRUSH_RADIUS),

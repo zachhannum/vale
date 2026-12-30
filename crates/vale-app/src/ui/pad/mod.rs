@@ -22,11 +22,11 @@ use crate::globe::brush::{
     BRANCHING, CHANNEL_KM, COMPRESS_CURVE_LIMITS, COMPRESS_FEATHER_LIMITS, COMPRESS_TARGET_LIMITS,
     DEPOSITION, EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, FOLDS_SKEW,
     FOLDS_UNEVEN, HILL_BEND, HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS,
-    HOTSPOT_SPEED, INLET_WIDTH_KM, NOISE_GRAIN, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM,
-    RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, RIVER_SIZE, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT,
-    SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TILT_ANGLES,
-    TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, range_spacing_limits,
-    shape_text,
+    HOTSPOT_SPEED, INLET_WIDTH_KM, LAND_ROUGHNESS_LIMITS, NOISE_GRAIN, RIDGE_HILLS, RIDGE_MAGMA,
+    RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, RIVER_SIZE, SCALE_KM, SCARP_DROP,
+    SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M,
+    TILT_ANGLES, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height,
+    range_spacing_limits, shape_text,
 };
 use crate::globe::brush::{AreaPaint, BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
@@ -258,7 +258,7 @@ pub const SCULPT_MODES: [(&str, Icon, Mode); 8] = [
     ("Noise", Icon::Noise, Mode::Noise),
 ];
 /// The modes of the Terrain cell, by section: land, erosion, and sea floor.
-pub const TERRAIN_MODES: [(&str, Icon, Mode); 25] = [
+pub const TERRAIN_MODES: [(&str, Icon, Mode); 26] = [
     (panels::MOUNTAINS, Icon::Mountains, Mode::Mountains),
     (panels::RANGE, Icon::Range, Mode::Range),
     (panels::FOLDS, Icon::Folds, Mode::Folds),
@@ -267,7 +267,7 @@ pub const TERRAIN_MODES: [(&str, Icon, Mode); 25] = [
     (panels::BASIN, Icon::Basin, Mode::Basin),
     (panels::ISLAND, Icon::Island, Mode::Island),
     (panels::COMPRESS, Icon::Compress, Mode::Compress),
-    (panels::ISLAND_CHAIN, Icon::IslandChain, Mode::IslandChain),
+    (panels::LAND, Icon::Continent, Mode::Land),
     (panels::COASTLINE, Icon::Coastline, Mode::Coastline),
     ("Erode", Icon::Erode, Mode::Erode),
     ("Carve", Icon::Carve, Mode::Carve),
@@ -288,6 +288,7 @@ pub const TERRAIN_MODES: [(&str, Icon, Mode); 25] = [
     (panels::SCARP, Icon::Scarp, Mode::Scarp),
     (panels::SEAMOUNTS, Icon::Seamounts, Mode::Seamounts),
     (panels::HOTSPOT, Icon::Hotspot, Mode::Hotspot),
+    (panels::ISLAND_CHAIN, Icon::IslandChain, Mode::IslandChain),
 ];
 /// The sections of the flyout of the Terrain cell: the name that the
 /// tooltip shows, the name of the control, the icon, and the modes in
@@ -295,7 +296,7 @@ pub const TERRAIN_MODES: [(&str, Icon, Mode); 25] = [
 pub const TERRAIN_SECTIONS: [Section; 3] = [
     ("Land", "Land modes", Icon::Land, 0..10),
     ("Erosion", "Erosion modes", Icon::Erosion, 10..17),
-    ("Sea floor", "Sea floor modes", Icon::SeaFloor, 17..25),
+    ("Sea floor", "Sea floor modes", Icon::SeaFloor, 17..26),
 ];
 /// A section of the flyout of a brush cell.
 pub type Section = (&'static str, &'static str, Icon, std::ops::Range<usize>);
@@ -1949,12 +1950,14 @@ pub(crate) fn strip_controls(
 }
 
 /// The choices of the area paint of the brush: the first two of
-/// `AREA_PAINTS` in the Mountains, Island, Compress, and Tilt modes, all three in
+/// `AREA_PAINTS` in the Mountains, Island, Compress, Tilt, and Land modes, all three in
 /// the Basin mode, and none in the other modes and the other tools.
 fn area_paints(globe: &crate::globe::Globe) -> Option<&'static [(&'static str, Icon, AreaPaint)]> {
     match globe.brush.mode {
         _ if !globe.brushing() => None,
-        Mode::Mountains | Mode::Island | Mode::Compress | Mode::Tilt => Some(&AREA_PAINTS[..2]),
+        Mode::Mountains | Mode::Island | Mode::Compress | Mode::Tilt | Mode::Land => {
+            Some(&AREA_PAINTS[..2])
+        }
         Mode::Basin => Some(&AREA_PAINTS[..]),
         _ => None,
     }
@@ -3740,6 +3743,10 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         row(ui, controls, state, Slider::Erosion);
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
+    if mode == Mode::Land {
+        row(ui, controls, state, Slider::Roughness);
+        seed_stepper(ui, controls, &mut state.doc.project.world.seed);
+    }
     if mode == Mode::Compress {
         let brush = &mut state.globe.brush;
         let defaults = BrushSettings::default();
@@ -4001,6 +4008,7 @@ pub fn slider_name(slider: Slider) -> &'static str {
         Slider::Skew => "Brush skew",
         Slider::Asymmetry => "Brush asymmetry",
         Slider::Angle => "Brush angle",
+        Slider::Roughness => "Brush roughness",
     }
 }
 
@@ -4043,6 +4051,7 @@ pub fn slider_label(mode: Mode, slider: Slider) -> &'static str {
         Slider::Skew => "Skew",
         Slider::Asymmetry => "Asymmetry",
         Slider::Angle => "Angle",
+        Slider::Roughness => panels::ROUGHNESS,
     }
 }
 
@@ -4175,6 +4184,11 @@ pub(super) fn brush_slider(
                     .log()
                     .default(defaults.tilt_angle);
                 set(number, &mut brush.tilt_angle);
+            }
+            Slider::Roughness => {
+                let number = fraction(brush.land_roughness, LAND_ROUGHNESS_LIMITS)
+                    .default(defaults.land_roughness);
+                set(number, &mut brush.land_roughness);
             }
             Slider::Strength if mode == Mode::Compress => {
                 let number = meters(brush.compress_target_m, COMPRESS_TARGET_LIMITS)

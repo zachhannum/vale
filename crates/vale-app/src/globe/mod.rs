@@ -263,13 +263,19 @@ const FRACTURE_REACH: f64 = 1.5;
 /// paints.
 const AREA_GAP: std::time::Duration = std::time::Duration::from_millis(150);
 
-/// True if the brush mode paints a held area that the worker of `area`
-/// builds: Mountains, Island, Compress, or Tilt.
+/// True if the brush mode paints an area that the worker of `area` builds:
+/// Mountains, Island, Compress, Tilt, or Land.
 fn builds_area(mode: Mode) -> bool {
     matches!(
         mode,
-        Mode::Mountains | Mode::Island | Mode::Compress | Mode::Tilt
+        Mode::Mountains | Mode::Island | Mode::Compress | Mode::Tilt | Mode::Land
     )
+}
+
+/// True if the area of the brush mode is held after the pen goes up. A stroke
+/// of the Land mode goes into the heightmap at once.
+fn holds_area(mode: Mode) -> bool {
+    builds_area(mode) && mode != Mode::Land
 }
 
 /// The settings of the area of `mode` with this brush.
@@ -894,13 +900,16 @@ impl AreaStroke {
     }
 }
 
-/// The held area of the Mountains, Island, Compress, or Tilt mode. While the pen
+/// The held area of the Mountains, Island, Compress, or Tilt mode, or the
+/// area of one stroke of the Land mode. While the pen
 /// paints, the area with the band of the stroke so far goes to the worker,
 /// and the texels of each build go to the GPU. Each later stroke changes the
 /// same area, until it is applied or discarded. An applied island erodes.
 struct Mountaining {
-    /// `Mode::Mountains`, `Mode::Island`, `Mode::Compress`, or `Mode::Tilt`.
+    /// A mode of `builds_area`.
     mode: Mode,
+    /// The stroke of the Land mode makes sea.
+    makes_sea: bool,
     paint: AreaStroke,
     /// The last area of the stroke went to the worker.
     last: bool,
@@ -924,9 +933,12 @@ struct Mountaining {
 
 impl Mountaining {
     fn new(mode: Mode, subtract: bool) -> Mountaining {
+        // The Land mode paints its area also with Subtract.
+        let makes_sea = mode == Mode::Land && subtract;
         Mountaining {
             mode,
-            paint: AreaStroke::new(subtract),
+            makes_sea,
+            paint: AreaStroke::new(subtract && !makes_sea),
             last: false,
             done: false,
             rebuild: false,
@@ -948,6 +960,10 @@ impl Mountaining {
         km: f64,
         seed: u32,
     ) -> ReliefArea {
+        if self.mode == Mode::Land {
+            let radius = self.paint.radius;
+            return ReliefArea::Land(brush.land_area(rings, self.makes_sea, radius, km, seed));
+        }
         let area = relief_area(brush, self.mode, rings, anchor, km, seed);
         if let ReliefArea::Island(island) = &area {
             self.settings = Some(island.clone());

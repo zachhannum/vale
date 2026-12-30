@@ -12,7 +12,7 @@ use super::brush::{Sample, Stroke, set_world};
 use super::{
     Active, Basining, BrushLine, Eroding, FRACTURE_REACH, Folding, Globe, Held, HeldSpec, Input,
     Islanding, Layering, Mountaining, Ridging, RisingUplift, SeaStroke, Tool, Uplifting, brush,
-    builds_area, line_of,
+    builds_area, holds_area, line_of,
 };
 
 /// A random seed for the new rock layers of a stroke.
@@ -455,7 +455,10 @@ impl Globe {
                             }
                             // The first stroke of the Mountains mode or of
                             // the Island mode starts a held area.
-                            if active.mountains.is_some() && active.held.is_none() {
+                            if holds_area(self.brush.mode)
+                                && active.mountains.is_some()
+                                && active.held.is_none()
+                            {
                                 let spec = HeldSpec::area(self.brush.mode, &self.brush, km, seed);
                                 active.held = Some(Held {
                                     mode: self.brush.mode,

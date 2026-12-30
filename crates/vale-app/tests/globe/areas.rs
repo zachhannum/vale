@@ -28,6 +28,7 @@ fn the_tool_bar_has_the_area_paint_of_the_mountains_the_island_and_the_basin() {
         (Mode::Island, 2),
         (Mode::Mountains, 2),
         (Mode::Tilt, 2),
+        (Mode::Land, 2),
     ] {
         h.state_mut().globe.brush.mode = mode;
         h.state_mut().globe.brush.area_paint = AreaPaint::Add;
@@ -1320,4 +1321,119 @@ fn manual_frame_times_of_an_area_stroke() {
         h.state_mut().globe.discard_held();
         h.run_steps(5);
     }
+}
+
+/// Paints strokes of the Land mode one after the other, and waits until the
+/// last one is in the heightmap.
+fn land_strokes(h: &mut Harness<'static, AppState>, strokes: &[(f64, f64)]) {
+    for &(from, to) in strokes {
+        pen_line_of(h, mountains_samples(from, to), |_| {});
+    }
+    settle(h);
+    assert!(h.state().globe.holding().is_none());
+}
+
+/// A harness in the Land mode on the empty world.
+fn land_harness(roughness: f64) -> Harness<'static, AppState> {
+    let mut h = mountains_harness(7);
+    let brush = &mut h.state_mut().globe.brush;
+    brush.mode = Mode::Land;
+    brush.land_roughness = roughness;
+    h.run_steps(2);
+    h
+}
+
+/// The elevation of the ground at this longitude on the equator.
+fn equator_m(h: &Harness<'static, AppState>, lon: f64) -> f64 {
+    let map = &h.state().globe.map;
+    map.elevation().meters(map.sample(lonlat_to_dir(lon, 0.0)))
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_land_stroke_applies_at_once_as_one_undo_step() {
+    let _gpu = one_gpu_test();
+    let mut h = land_harness(0.0);
+    let before = all_levels(&h);
+    assert!(equator_m(&h, 5.0) < 0.0);
+    // The band shows while the pen paints.
+    let mut band = false;
+    pen_line_of(&mut h, mountains_samples(0.0, 10.0), |h| {
+        band |= h.state().globe.area_preview().is_some();
+    });
+    assert!(band);
+    settle(&mut h);
+    let globe = &h.state().globe;
+    assert!(globe.holding().is_none() && globe.area_preview().is_none());
+    assert!(equator_m(&h, 5.0) > 0.0);
+    let land = all_levels(&h);
+
+    // Subtract makes sea in a part of the new land.
+    h.state_mut().globe.brush.area_paint = AreaPaint::Subtract;
+    land_strokes(&mut h, &[(5.0, 6.0)]);
+    assert!(equator_m(&h, 5.5) < 0.0);
+    assert!(equator_m(&h, 0.0) > 0.0);
+
+    h.state_mut().globe.undo();
+    settle(&mut h);
+    assert!(all_levels(&h) == land);
+    h.state_mut().globe.undo();
+    settle(&mut h);
+    assert!(all_levels(&h) == before);
+    assert!(!h.state().globe.can_undo());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn two_quick_land_strokes_are_two_undo_steps_and_equal_strokes_are_equal() {
+    let _gpu = one_gpu_test();
+    let strokes = [(0.0, 6.0), (4.0, 12.0)];
+    let mut h = land_harness(0.6);
+    land_strokes(&mut h, &strokes);
+    let both = all_levels(&h);
+    h.state_mut().globe.undo();
+    settle(&mut h);
+    let first = all_levels(&h);
+    assert!(first != both);
+    assert!(h.state().globe.can_undo());
+
+    let mut again = land_harness(0.6);
+    land_strokes(&mut again, &strokes[..1]);
+    assert!(all_levels(&again) == first);
+    land_strokes(&mut again, &strokes[1..]);
+    assert!(all_levels(&again) == both);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_land_stroke_gives_the_levels_of_the_cpu_land() {
+    use vale_app::globe::area::{band, combine, ring_dirs};
+    use vale_app::globe::brush::Stroke;
+    use vale_terrain::{Heightmap, Land};
+    let _gpu = one_gpu_test();
+    let mut h = land_harness(0.6);
+    land_strokes(&mut h, &[(0.0, 10.0)]);
+    let app = all_levels(&h);
+
+    // The same area on the CPU.
+    let globe = &h.state().globe;
+    let (brush, n) = (globe.brush, globe.map.face_size());
+    let mut stamps = Vec::new();
+    let mut stroke = Stroke::default();
+    for sample in mountains_samples(0.0, 10.0) {
+        stroke.add_sample(&brush, n, sample, |_| 0, &mut stamps);
+    }
+    stroke.finish(&brush, n, &mut stamps);
+    let points: Vec<_> = stamps.iter().map(|s| (s.center, s.flow)).collect();
+    let radius = MOUNTAINS_RADIUS;
+    let rings = combine(&[], (&band(&points, radius), radius), false, points[0].0);
+    let (km, seed) = (globe.world_km, globe.world_seed);
+    let area = brush.land_area(ring_dirs(&rings), false, radius, km, seed);
+    let mut cpu = Heightmap::new(n, globe.map.base());
+    let land = Land::new(area, &cpu);
+    cpu.land(&land, None);
+    let cpu: Vec<u16> = (0..6 * n * n)
+        .map(|i| cpu.get(i / (n * n), (i % n) as i64, (i / n % n) as i64))
+        .collect();
+    assert!(app == cpu);
 }

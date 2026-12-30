@@ -5,8 +5,8 @@
 use std::sync::{Arc, OnceLock};
 
 use vale_terrain::{
-    Compress, CompressArea, FACES, Heightmap, Island, IslandArea, MountainArea, Mountains, RockMap,
-    RunWater, TexelRect, Tilt, TiltArea,
+    Compress, CompressArea, FACES, Heightmap, Island, IslandArea, Land, LandArea, MountainArea,
+    Mountains, RockMap, RunWater, TexelRect, Tilt, TiltArea,
 };
 
 use super::area::{AreaBrush, AreaWorker, Stop};
@@ -100,6 +100,51 @@ impl AreaBrush for Compress {
     }
 }
 
+impl AreaBrush for Land {
+    type Area = LandArea;
+
+    fn grow(area: LandArea, ground: &Heightmap, _base: Option<&Land>, stop: Stop) -> Option<Land> {
+        Land::new_until(area, ground, stop)
+    }
+
+    fn same_settings(a: &LandArea, b: &LandArea) -> bool {
+        let settings = |l: &LandArea| LandArea {
+            rings: Vec::new(),
+            ..l.clone()
+        };
+        settings(a) == settings(b)
+    }
+
+    fn with_rings(settings: &LandArea, rings: &LandArea) -> LandArea {
+        LandArea {
+            rings: rings.rings.clone(),
+            ..settings.clone()
+        }
+    }
+
+    /// Puts back the ground under the old area, and lays the new shore.
+    fn lay(
+        &self,
+        work: &mut Heightmap,
+        old: Option<&Land>,
+        _fresh: bool,
+        ground: &Heightmap,
+        stop: Stop,
+    ) -> Option<[Option<TexelRect>; FACES]> {
+        if stop() {
+            return None;
+        }
+        let mut rects = [None; FACES];
+        if let Some(old) = old {
+            rects = old.rects(work);
+            for (face, rect, data) in texels_of(ground, rects) {
+                work.store_rect(face, rect, &data);
+            }
+        }
+        Some(joined(rects, work.land_until(self, Some(ground), stop)?))
+    }
+}
+
 /// The area of the Tilt mode, and the GPU that runs its particles.
 #[derive(Clone)]
 pub struct TiltWork {
@@ -165,13 +210,14 @@ impl Range {
 }
 
 /// The relief of a painted area: the mountains of the Mountains mode, the
-/// island of the Island mode, the lowered ground of the Compress mode, or the
-/// tilted layers of the Tilt mode.
+/// island of the Island mode, the lowered ground of the Compress mode, the
+/// tilted layers of the Tilt mode, or the new shore of the Land mode.
 pub enum Relief {
     Mountains(Box<Range>),
     Island(Box<Island>),
     Compress(Box<Compress>),
     Tilt(Box<Tilt>),
+    Land(Box<Land>),
 }
 
 /// The area of a `Relief`, with the settings of its mode.
@@ -181,6 +227,7 @@ pub enum ReliefArea {
     Island(IslandArea),
     Compress(CompressArea),
     Tilt(TiltWork),
+    Land(LandArea),
 }
 
 impl AreaBrush for Relief {
@@ -209,6 +256,9 @@ impl AreaBrush for Relief {
             ReliefArea::Compress(area) => Relief::Compress(Box::new(
                 <Compress as AreaBrush>::grow(area, ground, None, stop)?,
             )),
+            ReliefArea::Land(area) => Relief::Land(Box::new(<Land as AreaBrush>::grow(
+                area, ground, None, stop,
+            )?)),
             ReliefArea::Tilt(area) => Relief::Tilt(Box::new(<Tilt as AreaBrush>::grow(
                 area, ground, None, stop,
             )?)),
@@ -226,6 +276,7 @@ impl AreaBrush for Relief {
             (ReliefArea::Compress(a), ReliefArea::Compress(b)) => {
                 <Compress as AreaBrush>::same_settings(a, b)
             }
+            (ReliefArea::Land(a), ReliefArea::Land(b)) => <Land as AreaBrush>::same_settings(a, b),
             (ReliefArea::Tilt(a), ReliefArea::Tilt(b)) => <Tilt as AreaBrush>::same_settings(a, b),
             _ => false,
         }
@@ -241,6 +292,9 @@ impl AreaBrush for Relief {
             }
             (ReliefArea::Compress(s), ReliefArea::Compress(r)) => {
                 ReliefArea::Compress(<Compress as AreaBrush>::with_rings(s, r))
+            }
+            (ReliefArea::Land(s), ReliefArea::Land(r)) => {
+                ReliefArea::Land(<Land as AreaBrush>::with_rings(s, r))
             }
             (ReliefArea::Tilt(s), ReliefArea::Tilt(r)) => {
                 ReliefArea::Tilt(<Tilt as AreaBrush>::with_rings(s, r))
@@ -283,6 +337,13 @@ impl AreaBrush for Relief {
                     _ => None,
                 };
                 c.lay(work, old, fresh, ground, stop)
+            }
+            Relief::Land(l) => {
+                let old = match old {
+                    Some(Relief::Land(o)) => Some(&**o),
+                    _ => None,
+                };
+                l.lay(work, old, fresh, ground, stop)
             }
             Relief::Tilt(t) => {
                 let old = match old {

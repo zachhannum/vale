@@ -314,6 +314,7 @@ fn the_area_cell_opens_its_flyout_for_mountains_island_and_basin() {
         (Mode::Mountains, 2),
         (Mode::Island, 2),
         (Mode::Tilt, 2),
+        (Mode::Land, 2),
         (Mode::Basin, 3),
     ] {
         h.state_mut().globe.brush.mode = mode;

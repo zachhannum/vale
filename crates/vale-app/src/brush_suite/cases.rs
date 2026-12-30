@@ -161,6 +161,8 @@ table! {
     },
     // The erosion cuts valleys past the edge of the paint.
     Tilt => Case { reach: 1.5, ..plain(Pass::Upload, Ground::Hills) },
+    // The shelf goes around the paint, and its slope goes down to the floor.
+    Land => Case { reach: 4.0, ..plain(Pass::Upload, Ground::Sea) },
     Push => Case { tolerance: 2, ..plain(Pass::Neighbors, Ground::Hills) },
     Noise => Case { tolerance: 8, ..plain(Pass::Stamp, Ground::Hills) },
     Basin => plain(Pass::Upload, Ground::Hills),

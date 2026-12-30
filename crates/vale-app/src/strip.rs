@@ -43,10 +43,11 @@ pub enum Slider {
     Skew,
     Asymmetry,
     Angle,
+    Roughness,
 }
 
 /// The sliders, with their names in the file of the tools.
-pub const NAMES: [(Slider, &str); 34] = [
+pub const NAMES: [(Slider, &str); 35] = [
     (Slider::Size, "size"),
     (Slider::Hardness, "hardness"),
     (Slider::Flow, "flow"),
@@ -81,6 +82,7 @@ pub const NAMES: [(Slider, &str); 34] = [
     (Slider::Skew, "skew"),
     (Slider::Asymmetry, "asymmetry"),
     (Slider::Angle, "angle"),
+    (Slider::Roughness, "roughness"),
 ];
 
 /// The most sliders that the strip shows.
@@ -104,6 +106,7 @@ fn has_strength(mode: Mode) -> bool {
             | Mode::OceanRidge
             | Mode::AbyssalHills
             | Mode::Margin
+            | Mode::Land
     )
 }
 
@@ -129,6 +132,7 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
             | Mode::Island
             | Mode::Compress
             | Mode::Tilt
+            | Mode::Land
     ) {
         out.push(Hardness);
     }
@@ -136,7 +140,13 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
     // have one strength.
     if !matches!(
         mode,
-        Mode::Folds | Mode::Basin | Mode::Mountains | Mode::Island | Mode::Compress | Mode::Tilt
+        Mode::Folds
+            | Mode::Basin
+            | Mode::Mountains
+            | Mode::Island
+            | Mode::Compress
+            | Mode::Tilt
+            | Mode::Land
     ) {
         out.push(Flow);
     }
@@ -167,6 +177,7 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
         Mode::Seamounts => out.extend([Density, Age]),
         Mode::Plateau => out.push(Age),
         Mode::Scarp => out.push(Width),
+        Mode::Land => out.push(Roughness),
         _ => {}
     }
     if matches!(
@@ -217,6 +228,7 @@ pub fn default_pins(mode: Mode) -> [Slider; 2] {
         Mode::AbyssalHills => Hills,
         Mode::Folds => Intensity,
         Mode::Tilt => Angle,
+        Mode::Land => Roughness,
         _ => Strength,
     };
     [Size, second]
@@ -346,6 +358,7 @@ mod tests {
             (Mode::Island, [Size, Strength]),
             (Mode::Compress, [Size, Strength]),
             (Mode::Tilt, [Size, Angle]),
+            (Mode::Land, [Size, Roughness]),
             (Mode::Coastline, [Size, Scale]),
         ] {
             assert_eq!(pins.strip(mode, true), pair, "{mode:?}");

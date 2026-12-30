@@ -1097,6 +1097,7 @@ fn the_area_cell_chooses_the_area_paint_of_the_mountains_the_island_and_the_basi
             (Mode::Mountains, 2),
             (Mode::Compress, 2),
             (Mode::Tilt, 2),
+            (Mode::Land, 2),
         ] {
             let what = format!("{size:?} {mode:?}");
             h.state_mut().globe.brush.mode = mode;

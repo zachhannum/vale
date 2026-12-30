@@ -476,6 +476,28 @@ fn the_brush_panel_has_the_compress_mode_and_its_sliders() {
 }
 
 #[test]
+fn the_brush_panel_has_the_land_mode_and_its_settings() {
+    use vale_app::ui::panels::{LAND, ROUGHNESS};
+    let mut h = harness();
+    h.state_mut().globe.tool = Tool::Brush;
+    h.run_steps(2);
+    assert!(h.query_all_by_label(ROUGHNESS).next().is_none());
+    h.get_by_label(LAND).click();
+    h.run_steps(2);
+    assert_eq!(h.state().globe.brush.mode, Mode::Land);
+    for name in ["Radius", "Seed", "Add", "Subtract", "Floor", "Ceiling"] {
+        assert!(h.query_all_by_label(name).next().is_some(), "{name}");
+    }
+    for name in ["Hardness", "Flow", "Strength", "Apply"] {
+        assert!(h.query_all_by_label(name).next().is_none(), "{name}");
+    }
+    assert_eq!(h.state().globe.brush.land_roughness, 0.0);
+    set_slider(&mut h, ROUGHNESS, 40.0);
+    let roughness = h.state().globe.brush.land_roughness;
+    assert!((roughness - 0.4).abs() < 1e-6, "{roughness}");
+}
+
+#[test]
 fn the_brush_panel_has_the_tilt_mode_and_its_settings() {
     use vale_app::ui::panels::{TILT, TILT_DIRECTION};
     let mut h = harness();
@@ -551,7 +573,7 @@ fn the_brush_panel_has_the_island_mode_and_its_settings() {
     ] {
         assert!(h.query_all_by_label(name).next().is_some(), "{name}");
     }
-    for name in ["Hardness", "Flow", "Strength", "Land", "Wind"] {
+    for name in ["Hardness", "Flow", "Strength", "Sea", "Wind"] {
         assert!(h.query_all_by_label(name).next().is_none(), "{name}");
     }
     set_slider(&mut h, "Height", 4500.0);
