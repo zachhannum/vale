@@ -442,6 +442,7 @@ mod tests {
             basins: 0.0,
             valleys: 0.3,
             variance: 0.5,
+            rock: None,
         }
     }
 

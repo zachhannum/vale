@@ -460,6 +460,9 @@ pub struct MountainArea {
     /// How much the large rivers and their basins differ in size, from 0
     /// to 1. At 0, the basins along the edge have about the same size.
     pub variance: f64,
+    /// The rock that the mountains lay and follow. `None`: they do nothing
+    /// with the rock.
+    pub rock: Option<MountainRock>,
 }
 
 /// One piece of a river: a straight bed from one node to the node below
@@ -649,7 +652,8 @@ impl Mountains {
         old: Option<&Mountains>,
         stop: &(dyn Fn() -> bool + Sync),
     ) -> Option<Mountains> {
-        Mountains::grow_with(area, map, old, None, stop)
+        let rock = area.rock;
+        Mountains::grow_with(area, map, old, rock, stop)
     }
 
     fn grow_with(
@@ -1815,6 +1819,7 @@ mod tests {
             basins: 0.0,
             valleys: 0.3,
             variance: 0.6,
+            rock: None,
         }
     }
 

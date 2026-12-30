@@ -84,6 +84,7 @@ pub const HOTSPOT: &str = "Hotspot track";
 pub const ISLAND_CHAIN: &str = "Island chain";
 /// The name of the plateau mode of the brush.
 pub const PLATEAU: &str = "Plateau";
+pub const ROCK_INFLUENCE: &str = "Rock influence";
 /// The name of the scarp mode of the brush.
 pub const SCARP: &str = "Scarp";
 /// The name of the mountains mode of the brush.
@@ -2328,6 +2329,7 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             ("Basins", &mut brush.mountains_basins),
             ("Valleys", &mut brush.mountains_valleys),
             ("Variance", &mut brush.mountains_variance),
+            (ROCK_INFLUENCE, &mut brush.mountains_rock),
         ] {
             number::slider(label, value, 0.0..=1.0).percent().show(ui);
         }

@@ -381,6 +381,38 @@ fn a_held_tilt_is_one_undo_step_of_the_ground_and_the_rock() {
 
 #[test]
 #[ignore = "gpu"]
+fn applied_mountains_lay_their_rock_in_one_undo_step() {
+    let _gpu = one_gpu_test();
+    let run = |influence: f64| {
+        let mut h = tilt_harness();
+        let brush = &mut h.state_mut().globe.brush;
+        (brush.mode, brush.mountains_rock) = (Mode::Mountains, influence);
+        h.run_steps(2);
+        let before = all_levels(&h);
+        pen_line_of(&mut h, mountains_samples(0.0, 10.0), |_| {});
+        wait_held(&mut h);
+        assert!(h.state().globe.map.rock().unwrap().is_empty());
+        let after = apply_mountains(&mut h);
+        (h, before, after)
+    };
+    // The rule for new rock takes a random seed, so equal rock is the rock of
+    // the mountains.
+    let (h, _, first) = run(0.3);
+    assert!(!h.state().globe.map.rock().unwrap().is_empty());
+    let rock = rock_cells(&h);
+    drop(h);
+    let (mut h, before, after) = run(0.3);
+    assert!(after == first && rock_cells(&h) == rock);
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(all_levels(&h) == before);
+    assert!(h.state().globe.map.rock().unwrap().is_empty());
+    drop(h);
+    assert!(run(1.0).2 != first);
+}
+
+#[test]
+#[ignore = "gpu"]
 fn a_tilt_with_no_height_and_no_erosion_changes_only_the_rock_and_shows_it() {
     let _gpu = one_gpu_test();
     let mut h = tilt_harness();
@@ -1100,7 +1132,16 @@ fn the_brush_panel_has_the_mountains_mode_and_its_settings() {
         (vale_terrain::MOUNTAINS_HEIGHT_M, 0.0)
     );
     for name in [
-        "Radius", "Relief", "Add", "Subtract", "Plateau", "Basins", "Valleys", "Variance", "Seed",
+        "Radius",
+        "Relief",
+        "Add",
+        "Subtract",
+        "Plateau",
+        "Basins",
+        "Valleys",
+        "Variance",
+        "Rock influence",
+        "Seed",
     ] {
         assert!(h.query_all_by_label(name).next().is_some(), "{name}");
     }

@@ -550,6 +550,20 @@ impl Globe {
         (folds.and_then(|f| f.rock.as_ref()))
             .or_else(|| self.tilted_rock())
             .cloned()
+            .or_else(|| self.mountain_rock())
+    }
+
+    /// The rock after a stroke of the Mountains mode, when the heightmap has
+    /// the ground of the stroke.
+    fn mountain_rock(&self) -> Option<RockMap> {
+        let active = self.stroke.as_ref()?;
+        let paint = active.mountains.as_ref()?;
+        match self.mountaineer.relief()? {
+            Relief::Mountains(m) if paint.mode == Mode::Mountains => {
+                m.rock(active.ground.as_ref()?, &self.map)
+            }
+            _ => None,
+        }
     }
 
     /// Sends the texels of the steps of a folds stroke to the GPU when they
