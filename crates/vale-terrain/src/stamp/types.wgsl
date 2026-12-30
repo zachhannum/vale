@@ -145,8 +145,6 @@ const WARP_MARGIN = 3.0;
 // The drops (r) and the rises (g) of an erode step on the cells of all faces.
 // A face has one more cell at each side, from the faces that are there.
 @group(0) @binding(3) var drops: texture_2d_array<u32>;
-// The drops and the rises of an erode step on the cells of a window.
-@group(0) @binding(4) var window_drops: texture_2d<u32>;
 // The levels that the deposit mode fills the ground to, on the cells of all
 // faces. A cell is 2 channel texels wide.
 @group(0) @binding(5) var fills: texture_2d_array<u32>;
@@ -171,6 +169,9 @@ struct Curve {
 @group(0) @binding(10) var<storage, read> window_curves: array<Curve>;
 @group(0) @binding(11) var<storage, read> window_index: array<u32>;
 @group(0) @binding(12) var<storage, read> erode_curves: array<Curve>;
+// A step on a window has no lines. Then this has a number for each cell of
+// `drop_rect`, row by row: the drop in the low 16 bits and the rise in the
+// high ones.
 @group(0) @binding(13) var<storage, read> erode_index: array<u32>;
 
 // One piece of the line of an ocean ridge. The numbers are those of

@@ -218,7 +218,6 @@ fn stamp_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             texture_entry(1, wgpu::TextureViewDimension::D2Array),
             texture_entry(2, wgpu::TextureViewDimension::D2),
             texture_entry(3, wgpu::TextureViewDimension::D2Array),
-            texture_entry(4, wgpu::TextureViewDimension::D2),
             texture_entry(5, wgpu::TextureViewDimension::D2Array),
             texture_entry(6, wgpu::TextureViewDimension::D2),
             wgpu::BindGroupLayoutEntry {
