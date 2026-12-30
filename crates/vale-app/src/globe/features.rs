@@ -4,10 +4,13 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use vale_globe::gpu::{LineOp, Op};
-use vale_terrain::{Mode, RockMap, WindowHeights, hotspot_windows, margin_window, trench_window};
+use vale_terrain::{
+    BELT_BRANCHING, BELT_ERODE_GAIN, Mode, RockMap, WindowHeights, hotspot_windows, margin_window,
+    trench_window,
+};
 
 use super::draw::union;
-use super::erode::{Ground, Lift, near_side, range_window};
+use super::erode::{Ground, Lift, Rise, near_side, range_window};
 use super::folds::Folded;
 use super::island::{Relief, ReliefArea};
 use super::islands::ChainErosion;
@@ -145,15 +148,20 @@ impl Globe {
                 return;
             };
             let face_size = self.map.face_size();
+            let layering = &mut active.layering;
+            let lays = layering.as_ref().is_some_and(|l| l.lays);
             match range.window {
                 None => {
-                    let window = range_window(center, &spec, face_size);
+                    let window = range_window(center, &spec, face_size, lays);
                     let heights = WindowHeights::new(&self.map, window);
                     self.eroder.begin(Ground::Alone(heights));
+                    if let Some(strata) = layering.as_mut().and_then(|l| l.strata.take()) {
+                        self.eroder.begin_strata(strata);
+                    }
                     range.window = Some(window);
                 }
                 Some(window) if near_side(&window, center, spec.radius) => {
-                    let next = range_window(center, &spec, face_size);
+                    let next = range_window(center, &spec, face_size, lays);
                     if next != window {
                         let heights = WindowHeights::new(&self.map, next);
                         self.eroder.move_to(Ground::Alone(heights));
@@ -165,8 +173,18 @@ impl Globe {
             self.eroder.set_rain(self.world_rain);
             self.eroder
                 .set_channel(self.brush.channel_shape(self.world_km));
-            let erosion = self.brush.erosion.clamp(0.0, 1.0);
-            let lift = Lift::Range(Arc::new(line.clone()), u);
+            let mut erosion = self.brush.erosion.clamp(0.0, 1.0);
+            let mut branching = 0.0;
+            if lays {
+                (erosion, branching) = (BELT_ERODE_GAIN * erosion, BELT_BRANCHING);
+            }
+            self.eroder.set_branching(self.world_seed, branching);
+            let line = Arc::new(line.clone());
+            if layering.is_some() {
+                let rise = Rise::Range(Arc::clone(&line), u.clone());
+                self.eroder.raise(rise);
+            }
+            let lift = Lift::Range(line, u);
             self.eroder.request(Vec::new(), erosion, lift, spec.limits);
             range.lifted = settled;
         } else if all {
@@ -554,6 +572,52 @@ impl Globe {
         (folds.and_then(|f| f.rock.as_ref()))
             .or_else(|| self.tilted_rock())
             .cloned()
+    }
+
+    /// Asks the erosion worker for the rock after an uplift or a range stroke.
+    /// The heightmap has the ground of the stroke. Returns `false` if the
+    /// stroke does not raise the rock.
+    pub(super) fn ask_rock(&mut self) -> bool {
+        let Some(active) = &mut self.stroke else {
+            return false;
+        };
+        let Some(layering) = &mut active.layering else {
+            return false;
+        };
+        // The worker does not have the rock of a stroke with no erosion.
+        if let Some(strata) = layering.strata.take() {
+            self.eroder.cancel();
+            self.eroder.begin_strata(strata);
+            let line = active.ridge.as_ref().map(|ridge| &ridge.line);
+            self.eroder.raise(match line {
+                Some(BrushLine::Range(line)) => {
+                    Rise::Range(Arc::new(line.clone()), 0.0..line.length())
+                }
+                _ => Rise::Stamps(std::mem::take(&mut layering.stamps)),
+            });
+        }
+        self.eroder.request_rock(self.map.snapshot());
+        true
+    }
+
+    /// Ends an uplift or a range stroke when its rock arrives.
+    pub(super) fn take_rock(&mut self) {
+        let active = self.stroke.as_ref();
+        if !active.is_some_and(|a| a.layering.is_some() && a.reading == Some(0)) {
+            return;
+        }
+        if let Some(rock) = self.eroder.poll_rock() {
+            self.map.set_rock(Some(rock));
+            self.end_read_stroke();
+        }
+    }
+
+    /// Ends the stroke after the heightmap has its ground and its rock.
+    pub(super) fn end_read_stroke(&mut self) {
+        self.request_rivers();
+        let _span = tracing::info_span!("heightmap.end_stroke").entered();
+        self.edits += u64::from(self.map.end_stroke());
+        self.stroke = None;
     }
 
     /// Sends the texels of the steps of a folds stroke to the GPU when they

@@ -17,7 +17,7 @@ use image::{Rgb, RgbImage};
 use vale_terrain::math::V3;
 use vale_terrain::{
     Elevation, ErodeBrush, Erosion, Heightmap, Limits, Mode, ParticleBrush, ParticleSettings,
-    RangeLine, RangeSpec, RockMap, Window, WindowHeights, erode_range, face_dir,
+    RangeLine, RangeSpec, RockMap, RockRule, Window, WindowHeights, erode_range, face_dir,
 };
 
 /// A texel is about 1.2 km on a world of the size of the Earth.
@@ -60,6 +60,7 @@ fn land(strokes: u32, height_m: f64, rock_seed: Option<u64>, particles: bool) ->
             radius: 80.0 * KM,
             height: height_m / elevation.meters_per_level(),
             spacing: 20.0 * KM,
+            uniformity: 0.0,
             seed: k + 1,
             limits: Limits::default(),
         };
@@ -71,7 +72,7 @@ fn land(strokes: u32, height_m: f64, rock_seed: Option<u64>, particles: bool) ->
             line.push(place(-330.0 + 660.0 * t + off(3), y), 1.0);
         }
         let all = 0.0..line.length();
-        map.begin_stroke_with(Mode::Range.rock_rule(), seed * 1000 + u64::from(k), 0.003);
+        map.begin_stroke_with(RockRule::New, seed * 1000 + u64::from(k), 0.003);
         let mut erosion = erosion(&map, 2);
         map.range(&line.plan_between(all.clone()));
         let step = erode_range(&mut erosion, &line, all, 0.5);

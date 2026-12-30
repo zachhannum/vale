@@ -56,6 +56,7 @@ mod smooth;
 mod stamp_kind;
 #[cfg(feature = "gpu")]
 mod stamp_pipelines;
+mod strata;
 mod swatch;
 #[cfg(feature = "gpu")]
 mod tiles;
@@ -162,6 +163,7 @@ pub use smooth::{
 pub use stamp_kind::StampKind;
 #[cfg(feature = "gpu")]
 pub use stamp_pipelines::{MakePipeline, StampPipelines};
+pub use strata::{BELT_BRANCHING, BELT_ERODE_GAIN, Strata, StrataShape};
 pub use swatch::swatches;
 #[cfg(feature = "gpu")]
 pub use tiles::{GpuTiles, TILES_WGSL, tiles_layout};

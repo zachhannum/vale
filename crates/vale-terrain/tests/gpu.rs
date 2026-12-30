@@ -5161,6 +5161,7 @@ fn range_spec(radius: f64) -> RangeSpec {
         radius,
         height: 20000.0,
         spacing: 0.3 * radius,
+        uniformity: 0.0,
         seed: 7,
         limits: Limits::default(),
     }
@@ -5212,6 +5213,20 @@ fn gpu_range_matches_cpu_on_a_large_face() {
     let run = ridge_run(&start, range_spec(0.03), &places, false, false);
     assert_ridge("range, large face", &run, &[0, 2]);
     assert!(run.plans > 3, "{}", run.plans);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_range_matches_cpu_for_each_uniformity() {
+    let start = Heightmap::new(256, 30000);
+    for uniformity in [0.5, 1.0] {
+        let spec = RangeSpec {
+            uniformity,
+            ..range_spec(0.1)
+        };
+        let run = ridge_run(&start, spec, &RIDGE_BEND, false, false);
+        assert_ridge(&format!("range, uniformity {uniformity}"), &run, &[0, 2]);
+    }
 }
 
 #[test]

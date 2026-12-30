@@ -274,6 +274,11 @@ struct RidgeLine {
     // length, and the warp.
     hill_short: f32,
     hill_warp: f32,
+    // The uniformity of a range pass.
+    range_even: f32,
+    unused_a: f32,
+    unused_b: f32,
+    unused_c: f32,
     segments: array<RidgeSegment, RIDGE_SEGMENTS>,
     // The guides, in the order of their boundaries.
     guides: array<RidgeGuide, MAX_RIDGE_GUIDES>,

@@ -85,7 +85,9 @@ fn check_rule(before: &Heightmap, after: &Heightmap, rule: RockRule) -> (usize, 
         } else if now > was {
             up += 1;
             let added = match rule {
-                RockRule::New | RockRule::Move => &new[was..],
+                // The rock goes up by whole meters, so the last old layer can
+                // be 2 m thicker.
+                RockRule::New | RockRule::Move => &new[(was + 2).min(now)..],
                 RockRule::Surface => &new[..now - was],
             };
             let next = match rule {
@@ -110,14 +112,108 @@ fn check_rule(before: &Heightmap, after: &Heightmap, rule: RockRule) -> (usize, 
 #[ignore = "gpu"]
 fn a_stroke_changes_the_rock_by_the_rule_of_its_mode() {
     let _gpu = one_gpu_test();
-    for mode in [Mode::Raise, Mode::Paint, Mode::Uplift] {
+    // A range or an uplift that keeps the rock moves it with the ground.
+    for (mode, rule) in [
+        (Mode::Raise, RockRule::Move),
+        (Mode::Paint, RockRule::Surface),
+        (Mode::Uplift, RockRule::Move),
+        (Mode::Range, RockRule::Move),
+    ] {
         let mut h = rock_harness(mode);
         h.state_mut().globe.brush.erosion = 0.0;
+        h.state_mut().globe.brush.lay_layers = false;
         let before = h.state().globe.map.snapshot();
         pen_stroke_on_the_equator(&mut h);
         let map = &h.state().globe.map;
-        let (down, up) = check_rule(&before, map, mode.rock_rule());
+        let (down, up) = check_rule(&before, map, rule);
         assert!(down + up > 5, "{mode:?}: {down} down, {up} up");
+    }
+}
+
+/// A harness with an island of plain rock. `rock`: the rock layers are on.
+fn plain_harness(mode: Mode, rock: bool) -> Harness<'static, AppState> {
+    let mut h = gpu_harness();
+    let state = h.state_mut();
+    if rock {
+        let id = state.selected_raster().unwrap();
+        assert_eq!(state.set_rock_detail(id, Some(1)), Ok(true));
+    }
+    let map = &mut state.globe.map;
+    map.begin_stroke();
+    set_island(map);
+    assert!(map.end_stroke());
+    let globe = &mut state.globe;
+    globe.view = GlobeView::centered(0.0, 0.0);
+    globe.tool = Tool::Brush;
+    globe.brush.mode = mode;
+    h.run_steps(2);
+    h
+}
+
+fn all_levels(h: &Harness<'static, AppState>) -> Vec<Vec<u16>> {
+    let map = &h.state().globe.map;
+    let n = map.face_size();
+    let whole = vale_terrain::TexelRect {
+        x0: 0,
+        y0: 0,
+        x1: n,
+        y1: n,
+    };
+    let face = |face| {
+        let mut levels = Vec::new();
+        map.read_rect(face, whole, &mut levels);
+        levels
+    };
+    (0..6).map(face).collect()
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_mountain_stroke_that_keeps_plain_rock_has_the_ground_of_no_rock_layers() {
+    let _gpu = one_gpu_test();
+    for mode in [Mode::Uplift, Mode::Range] {
+        let [on, off] = [true, false].map(|rock| {
+            let mut h = plain_harness(mode, rock);
+            h.state_mut().globe.brush.lay_layers = false;
+            pen_stroke_on_the_equator(&mut h);
+            h
+        });
+        assert!(rock(&on).is_empty(), "{mode:?}");
+        assert!(all_levels(&on) == all_levels(&off), "{mode:?}");
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_mountain_stroke_lays_its_layers_and_one_undo_puts_back_the_ground_and_the_rock() {
+    let _gpu = one_gpu_test();
+    for mode in [Mode::Uplift, Mode::Range] {
+        for erosion in [0.0, 0.5] {
+            for layers in [false, true] {
+                let mut h = if layers {
+                    rock_harness(mode)
+                } else {
+                    plain_harness(mode, true)
+                };
+                let brush = &mut h.state_mut().globe.brush;
+                assert!(brush.lay_layers);
+                brush.erosion = erosion;
+                let (ground, old) = (all_levels(&h), rock(&h));
+                pen_stroke_on_the_equator(&mut h);
+                let case = format!("{mode:?}, erosion {erosion}, layers {layers}");
+                let new = rock(&h);
+                assert!(all_levels(&h) != ground && new != old, "{case}");
+                // The layers of each place are as thick as the ground.
+                let columns = columns(&h.state().globe.map);
+                assert!(columns.iter().any(|(layers, _)| layers.len() > 1), "{case}");
+                columns.into_iter().map(types).for_each(drop);
+                let map = &mut h.state_mut().globe.map;
+                assert!(map.undo(), "{case}");
+                assert!(all_levels(&h) == ground && rock(&h) == old, "{case}");
+                assert!(h.state_mut().globe.map.redo(), "{case}");
+                assert!(rock(&h) == new, "{case}");
+            }
+        }
     }
 }
 
@@ -163,7 +259,7 @@ fn erode_reads_the_rock() {
 /// them. The second mode holds its stroke until the user applies it.
 #[test]
 #[ignore = "gpu"]
-fn an_equal_stroke_after_a_reopen_brings_other_rock() {
+fn an_equal_stroke_after_a_reopen_brings_other_rock_only_with_random_layers() {
     let _gpu = one_gpu_test();
     for mode in [Mode::Uplift, Mode::Mountains] {
         let mut h = rock_harness(mode);
@@ -202,7 +298,8 @@ fn an_equal_stroke_after_a_reopen_brings_other_rock() {
         assert!((all_levels(&h), rock(&h)) == start, "{mode:?}");
         let second = stroke(&mut h);
         assert!(second.0 == first.0, "{mode:?} is not the same stroke");
-        assert!(second.1 != first.1, "{mode:?}");
+        // The layers of an uplift come from the seed of the world.
+        assert_eq!(second.1 == first.1, mode == Mode::Uplift, "{mode:?}");
     }
 }
 
@@ -368,4 +465,59 @@ fn the_overlay_uses_memory_on_the_gpu_only_while_it_shows() {
     h.state_mut().globe.preview.rock = false;
     overlay_image(&mut h);
     assert_eq!(tile_bytes(&render_state), 0);
+}
+
+/// Paints an uplift and a range on a plain with rock layers, and saves the
+/// ground and the rock overlay, for a person to look at. Prints the time from
+/// the pen up to the end of the stroke.
+#[test]
+#[ignore = "gpu"]
+fn manual_screenshots_of_the_rock_of_mountains() {
+    let _gpu = one_gpu_test();
+    for (name, mode, height) in [
+        ("dome", Mode::Uplift, 500.0),
+        ("alps", Mode::Uplift, 2500.0),
+        ("range", Mode::Range, 1500.0),
+    ] {
+        let mut state = state();
+        state.globe.set_face_size(8192);
+        add_height(&mut state);
+        let id = state.selected_raster().unwrap();
+        assert_eq!(state.set_rock_detail(id, Some(1)), Ok(true));
+        let globe = &mut state.globe;
+        globe.preview.graticule = false;
+        globe.view = GlobeView::centered(0.0, 0.0);
+        globe.view.zoom = 9.0;
+        globe.map.fill(Elevation::default().level(300.0));
+        let setup = egui_kittest::wgpu::default_wgpu_setup();
+        let mut h = headless::ui_harness(state, (1000.0, 800.0), 1.0, setup);
+        h.set_render_every_step(true);
+        h.run_steps(3);
+        h.state_mut().globe.tool = Tool::Brush;
+        choose_mode(&mut h, mode);
+        h.state_mut().globe.brush.strength_m = height;
+        h.state_mut().globe.pen_down();
+        for i in 0..=60 {
+            let t = f64::from(i) / 60.0 - 0.5;
+            let sample = vale_app::globe::brush::Sample {
+                dir: Some(lonlat_to_dir(6.0 * t, 1.2 * (4.0 * t).sin())),
+                flow: 1.0,
+                radius: 0.021,
+            };
+            let globe = &mut h.state_mut().globe;
+            globe.pen_sample(sample, std::time::Instant::now());
+            h.step();
+        }
+        h.state_mut().globe.pen_up();
+        let start = std::time::Instant::now();
+        while h.state().globe.busy() {
+            h.step();
+        }
+        println!("{name}: {:.2} s", start.elapsed().as_secs_f64());
+        for overlay in [false, true] {
+            h.state_mut().globe.preview.rock = overlay;
+            let image = overlay_image(&mut h);
+            save(&image, &format!("mountain-rock-{name}-{overlay}"));
+        }
+    }
 }

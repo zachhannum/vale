@@ -21,9 +21,9 @@ use std::path::PathBuf;
 
 use image::{Rgb, RgbImage};
 use vale_terrain::{
-    Elevation, ErodeBrush, Erosion, Heightmap, Mode, ParticleSettings, RockReader, TILT_ANGLE,
-    TILT_DIRECTION, TILT_EROSION, TILT_HEIGHT_M, TexelRect, Tilt, TiltArea, Window, WindowHeights,
-    face_dir, unwarp,
+    Elevation, ErodeBrush, Erosion, Heightmap, Mode, ParticleSettings, RockReader, RockRule,
+    TILT_ANGLE, TILT_DIRECTION, TILT_EROSION, TILT_HEIGHT_M, TexelRect, Tilt, TiltArea, Window,
+    WindowHeights, face_dir, unwarp,
 };
 
 const N: usize = 8192;
@@ -188,7 +188,7 @@ fn main() {
     map.store_rect(0, rect, &ground(-layers));
     map.set_rock_detail(Some(value("detail", 1.0) as usize));
     if layers > 0.0 {
-        map.begin_stroke_with(Mode::Range.rock_rule(), 7 + seed, 0.0);
+        map.begin_stroke_with(RockRule::New, 7 + seed, 0.0);
         map.store_rect(0, rect, &ground(0.0));
         map.end_stroke();
     }

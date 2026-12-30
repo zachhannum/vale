@@ -25,7 +25,7 @@ mod tilt;
 
 use column::Column;
 pub(crate) use erode::ErodeRock;
-pub(crate) use fold::FoldPlace;
+pub(crate) use fold::{FoldPlace, LayerSet};
 pub use reader::RockReader;
 use source::NEW_HARDNESS;
 pub(crate) use stroke::cell_ground;

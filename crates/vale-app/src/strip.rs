@@ -24,6 +24,7 @@ pub enum Slider {
     Step,
     Shape,
     Spacing,
+    Uniformity,
     Density,
     Age,
     Lakes,
@@ -45,7 +46,7 @@ pub enum Slider {
 }
 
 /// The sliders, with their names in the file of the tools.
-pub const NAMES: [(Slider, &str); 33] = [
+pub const NAMES: [(Slider, &str); 34] = [
     (Slider::Size, "size"),
     (Slider::Hardness, "hardness"),
     (Slider::Flow, "flow"),
@@ -61,6 +62,7 @@ pub const NAMES: [(Slider, &str); 33] = [
     (Slider::Step, "step"),
     (Slider::Shape, "shape"),
     (Slider::Spacing, "spacing"),
+    (Slider::Uniformity, "uniformity"),
     (Slider::Density, "density"),
     (Slider::Age, "age"),
     (Slider::Lakes, "lakes"),
@@ -157,7 +159,8 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
     }
     match mode {
         Mode::Noise if height => out.push(Relief),
-        Mode::Range | Mode::Hotspot => out.push(Spacing),
+        Mode::Range => out.extend([Spacing, Uniformity]),
+        Mode::Hotspot => out.push(Spacing),
         Mode::Folds => out.extend([Intensity, Length, Skew, Asymmetry, Erosion]),
         Mode::Tilt => out.extend([Angle, Erosion]),
         Mode::Basin => out.extend([Density, Age, Lakes, RiverCut, Deposition]),

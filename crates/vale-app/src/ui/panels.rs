@@ -1814,6 +1814,11 @@ fn coastline_rows(ui: &mut egui::Ui, brush: &mut BrushSettings) {
         .show(ui);
 }
 
+/// The setting of what an uplift or a range stroke does to the rock layers. The
+/// second choice lays layers.
+pub const ROCK: &str = "Rock";
+pub const ROCK_CHOICES: [&str; 2] = ["Keep rock", "Add rock"];
+
 /// The name of the strength slider. In the uplift mode, the strength is the
 /// rate of the uplift, and in the range mode and the basin mode the height
 /// of the ground.
@@ -2318,9 +2323,22 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             .log()
             .suffix(" km")
             .show(ui);
+        let uniformity = &mut globe.brush.range_uniformity;
+        number::slider("Uniformity", uniformity, 0.0..=1.0)
+            .percent()
+            .show(ui);
         seed(ui, state);
     }
     let globe = &mut state.globe;
+    if globe.lays_rock() {
+        ui.horizontal(|ui| {
+            ui.label(ROCK);
+            for (index, choice) in ROCK_CHOICES.into_iter().enumerate() {
+                let lay = &mut globe.brush.lay_layers;
+                ui.selectable_value(lay, index == 1, choice);
+            }
+        });
+    }
     if globe.brush.mode == Mode::Mountains {
         let brush = &mut globe.brush;
         for (label, value) in [

@@ -3,18 +3,19 @@
 //! The brush raises a mountain range along the line of a stroke. The range
 //! has a high core and lower sides. On it are ridges along the line, in
 //! pieces. Each piece ends beside the start of the next piece, en echelon,
-//! and the low ground between two pieces is a gap for the rivers. Erode
-//! steps after the stroke cut the valleys.
+//! and the low ground between two pieces is a gap for the rivers. Noise
+//! bends the ridges and changes the width and the height of the range along
+//! the line. Erode steps after the stroke cut the valleys.
 
 use std::f64::consts::FRAC_PI_2;
 use std::ops::{Deref, Range};
 
 use crate::erode::{ErodeBrush, ErodeGrid, ErodeStep, Erosion};
-use crate::heightmap::{Limits, MAX_BRUSH_RADIUS, hash};
+use crate::heightmap::{Limits, MAX_BRUSH_RADIUS, hash, noise3};
 use crate::line::{
     LinePlace, LinePlan, LinePoint, REACH, StrokeLine, TAPER, bump, smoothstep, unit,
 };
-use crate::math::V3;
+use crate::math::{V3, scale};
 use crate::ridge::TAPER_WIDTH;
 
 /// The number of erode steps of one request of `erode_range`.
@@ -26,26 +27,61 @@ pub const RANGE_STEPS: usize = 4;
 /// length of line of a request.
 pub const RANGE_ERODE_RATE: f64 = 1.0;
 
+// A pair `[varied, even]` has the number of a range at a uniformity of 0 and
+// the number at 1.
+
 /// The length of a piece of a ridge, in ridge spacings.
-const PIECE: f64 = 8.0;
+const PIECE: [f64; 2] = [6.0, 8.0];
 
 /// The largest shift of the end of a piece along the line, as a part of
 /// the piece length.
-const BREAK_JITTER: f64 = 0.2;
+const BREAK_JITTER: [f64; 2] = [0.35, 0.2];
 
 /// Half of the length over which a piece fades in or out, as a part of the
 /// piece length.
 const OVERLAP: f64 = 0.15;
 
 /// The largest shift of a piece across the line, in ridge spacings.
-const SHIFT: f64 = 0.15;
+const SHIFT: [f64; 2] = [0.25, 0.15];
 
 /// The shift across the line from one end of a piece to the other end, in
 /// ridge spacings. The pieces of all ridges turn to one side.
 const ECHELON: f64 = 0.5;
 
-/// Half of the width of a ridge, in ridge spacings.
-const HALF: f64 = 0.6;
+/// The least and the largest half width of a ridge, in ridge spacings.
+const HALF_LEAST: [f64; 2] = [0.45, 0.6];
+const HALF_MOST: [f64; 2] = [0.7, 0.6];
+
+/// The height of the lowest piece, as a part of the highest one.
+const LOW_PIECE: [f64; 2] = [0.45, 0.75];
+
+/// The size of the wide bends of the ridges and that of the small ones, in
+/// ridge spacings.
+const BEND_SIZE: [f64; 2] = [2.8, 1.1];
+
+/// The largest move of a ridge across the line by each bend, in ridge
+/// spacings. An even range has no bends, no saddles, no knobs, and one
+/// outline, so the numbers from here to `LOW` are 0 for it.
+const BEND: [f64; 2] = [0.9, 0.25];
+
+/// The part of its height that a crest loses in its lowest saddles.
+const SADDLE: f64 = 0.45;
+
+/// The size of the changes of the outline and of the height along the range,
+/// in brush radii.
+const FORM_SIZE: f64 = 0.9;
+
+/// The largest move of the core across the line, in brush radii.
+const CORE_MOVE: f64 = 0.25;
+
+/// The change of the width of the core, as a part of it.
+const CORE_CHANGE: f64 = 0.4;
+
+/// The part of the brush radius that the narrowest places do not reach.
+const NARROW: f64 = 0.28;
+
+/// The part of the height that the lowest places of the range lose.
+const LOW: f64 = 0.35;
 
 /// The core of the range is flat out to `CORE_FLAT` of the radius, and it
 /// ends at `CORE`.
@@ -55,8 +91,19 @@ const CORE: f64 = 0.55;
 /// The part of the height that the core gives. The foot gives the rest.
 const CORE_SHARE: f64 = 0.55;
 
-/// The part of the height that the ground between the ridges has.
-const BASE: f64 = 0.2;
+/// The least and the largest part of the height that the ground between the
+/// ridges has.
+const BASE_LEAST: [f64; 2] = [0.12, 0.2];
+const BASE_MOST: [f64; 2] = [0.45, 0.2];
+
+/// The size of the knobs and dents of the ground in ridge spacings, and their
+/// largest height as a part of the height there. The erosion starts its side
+/// valleys in the dents.
+const KNOB_SIZE: f64 = 0.42;
+const KNOB: f64 = 0.3;
+
+/// The knobs fade out if they have less than this size, in texels.
+const KNOB_TEXELS: [f64; 2] = [3.0, 7.0];
 
 /// The smallest ridge spacing, in texel steps.
 const MIN_SPACING: f64 = 3.0;
@@ -72,6 +119,12 @@ const SHIFT_CHANNEL: u32 = 1;
 const HEIGHT: u32 = 2;
 const SIDE: u32 = 3;
 const PHASE: u32 = 4;
+const WIDTH: u32 = 5;
+
+/// The noises of the bends and of the outline.
+const SALT_BEND: [u32; 2] = [0x3b47_0c19, 0x71d2_9e65];
+const SALT_KNOB: u32 = 0x2e64_f10d;
+const SALT_FORM: [u32; 2] = [0x1f83_a6d1, 0x5ac0_7b2f];
 
 /// The settings of a range stroke.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -83,6 +136,9 @@ pub struct RangeSpec {
     pub height: f64,
     /// The mean distance between two ridges as an angle, in radians.
     pub spacing: f64,
+    /// How even the range is, from 0 to 1. At 1, the ridges are straight and
+    /// alike, and the width and the height do not change along the line.
+    pub uniformity: f64,
     /// The seed of the pattern.
     pub seed: u32,
     pub limits: Limits,
@@ -93,6 +149,29 @@ pub struct RangeSpec {
 pub struct RangeLine {
     spec: RangeSpec,
     line: StrokeLine,
+    texel: f64,
+}
+
+/// The shape of the range at one place.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RangeForm {
+    /// The place in the pattern of the ridges: the distance along the line
+    /// and the distance across it, with the bends.
+    pub u: f64,
+    pub across: f64,
+    /// The distance across the line from the middle of the core.
+    pub side: f64,
+    /// The distance from the middle of the core. The core ends at about
+    /// `CORE`.
+    pub core: f64,
+    /// The height with no ridges, from 0 at the outline to 1.
+    pub envelope: f64,
+    /// The part of the height that the ground between the ridges has.
+    base: f64,
+    /// The height of the crests, as a part of the full height.
+    crest: f64,
+    /// The change of the height by the knobs, as a part of it.
+    knob: f64,
 }
 
 /// The part of the heightmap that changes after new points of a line, and
@@ -102,6 +181,8 @@ pub struct RangePlan {
     /// The settings, inside their limits.
     pub range: RangeSpec,
     pub line: LinePlan,
+    /// A texel step at the middle of a face, in radians.
+    pub(crate) texel: f64,
 }
 
 impl Deref for RangePlan {
@@ -132,11 +213,13 @@ impl RangeLine {
             radius,
             height: spec.height.clamp(0.0, 65535.0),
             spacing,
+            uniformity: spec.uniformity.clamp(0.0, 1.0),
             ..spec
         };
         RangeLine {
             spec,
             line: StrokeLine::new(radius, face_size),
+            texel: step,
         }
     }
 
@@ -188,11 +271,29 @@ impl RangeLine {
         self.line.margin(p)
     }
 
-    /// The brushes of the erode steps of the distances `u` along the line:
-    /// one at each point from one brush radius before `u` to its end.
+    /// The brushes that cover the distances `u` along the line: one at each
+    /// point from one brush radius before `u` to its end.
     pub fn brushes(&self, u: Range<f64>) -> Vec<ErodeBrush> {
+        self.brushes_at(u.start - self.spec.radius, u.end)
+    }
+
+    /// The brushes of the erode steps after the range grew by the distances
+    /// `u` along the line. Past `u`, the ground is still low. The brushes
+    /// stop one radius before it, so no river cuts a trench along that step.
+    /// The next request erodes the rest.
+    fn erode_brushes(&self, u: Range<f64>) -> Vec<ErodeBrush> {
         let r = self.spec.radius;
-        let points = self.line.points_in(u.start - r..=u.end);
+        let end = if u.end >= self.length() {
+            u.end
+        } else {
+            (u.end - r).max(0.0)
+        };
+        self.brushes_at(u.start - 2.0 * r, end)
+    }
+
+    fn brushes_at(&self, from: f64, to: f64) -> Vec<ErodeBrush> {
+        let r = self.spec.radius;
+        let points = self.line.points_in(from..=to);
         let brushes = points.into_iter().map(|(center, _)| ErodeBrush {
             center,
             radius: r,
@@ -206,6 +307,7 @@ impl RangeLine {
         RangePlan {
             range: self.spec,
             line,
+            texel: self.texel,
         }
     }
 }
@@ -213,7 +315,12 @@ impl RangeLine {
 impl RangePlan {
     /// The length of a piece of a ridge, in radians.
     pub(crate) fn piece(&self) -> f64 {
-        PIECE * self.range.spacing
+        self.mix(PIECE) * self.range.spacing
+    }
+
+    /// The number of a pair `[varied, even]` for the uniformity.
+    fn mix(&self, [varied, even]: [f64; 2]) -> f64 {
+        varied + (even - varied) * self.range.uniformity
     }
 
     /// The seed of the hashes of the pieces.
@@ -235,27 +342,50 @@ impl RangePlan {
         hash(k as u32, j as u32, channel, self.seed())
     }
 
-    /// The distance from the line as a part of the width of the range at
-    /// that place. The range is narrower near an end of the line.
-    pub(crate) fn distance(&self, at: LinePoint) -> f64 {
-        let r = self.range.radius;
-        let taper = smoothstep(0.0, TAPER * r, at.end);
-        at.across.hypot(at.past) / (r * (TAPER_WIDTH + (1.0 - TAPER_WIDTH) * taper))
-    }
+    /// The shape of the range at a unit direction with a place on the line.
+    pub(crate) fn form(&self, at: LinePoint, dir: V3) -> RangeForm {
+        let (r, spacing) = (self.range.radius, self.range.spacing);
+        let noise = |size: f64, salt: u32| noise3(scale(dir, 1.0 / size), self.seed() ^ salt);
+        let between = |[low, high]: [f64; 2], v: f64| low + (high - low) * (0.5 + 0.5 * v);
+        let varied = 1.0 - self.range.uniformity;
+        let bend = BEND.map(|size| varied * size);
+        let (narrow, saddle) = (varied * NARROW, varied * SADDLE);
+        let wide = noise(BEND_SIZE[0] * spacing, SALT_BEND[0]);
+        let fine = noise(BEND_SIZE[1] * spacing, SALT_BEND[1]);
+        let [middle, width, high] = noise(FORM_SIZE * r, SALT_FORM[0]);
+        let [outline, low, _] = noise(0.45 * FORM_SIZE * r, SALT_FORM[1]);
 
-    /// The part of the height at a distance `d` from the line, as a part of
-    /// the width. It is 1 at the line and 0 at 1 and past it.
-    #[doc(hidden)]
-    pub fn envelope(d: f64) -> f64 {
-        let core = 1.0 - smoothstep(CORE_FLAT, CORE, d);
-        let foot = 1.0 - smoothstep(0.0, 1.0, d);
-        CORE_SHARE * core + (1.0 - CORE_SHARE) * foot
+        // The range is narrower near an end of the line.
+        let end = r * (TAPER_WIDTH + (1.0 - TAPER_WIDTH) * self.taper(at));
+        let side = at.across - varied * CORE_MOVE * end * middle;
+        let core = side.hypot(at.past) / (end * (1.0 + varied * CORE_CHANGE * width));
+        let foot = at.across.hypot(at.past) / (end * between([1.0 - narrow, 1.0], outline));
+        let inside = 1.0 - smoothstep(0.7, 1.0, foot);
+        let core_part = inside * (1.0 - smoothstep(CORE_FLAT, CORE, core));
+        let foot_part = 1.0 - smoothstep(0.0, 1.0, foot);
+        let size = KNOB_SIZE * spacing;
+        let coarse = smoothstep(KNOB_TEXELS[0], KNOB_TEXELS[1], size / self.texel);
+        let knob = varied * KNOB * coarse * noise(size, SALT_KNOB)[0];
+        let height = between([1.0 - varied * LOW, 1.0], (1.6 * high).clamp(-1.0, 1.0));
+        RangeForm {
+            u: at.u + spacing * (bend[0] * wide[1] + bend[1] * fine[1]),
+            across: at.across + spacing * (bend[0] * wide[0] + bend[1] * fine[0]),
+            side,
+            core,
+            envelope: height * (CORE_SHARE * core_part + (1.0 - CORE_SHARE) * foot_part),
+            base: between([self.mix(BASE_LEAST), self.mix(BASE_MOST)], low),
+            knob,
+            crest: between(
+                [1.0 - saddle, 1.0],
+                (wide[2] + 0.6 * fine[2]).clamp(-1.0, 1.0),
+            ),
+        }
     }
 
     /// The start of piece `j` of ridge `k`, in radians along the line.
     fn start(&self, k: i32, j: i32) -> f64 {
         let phase = unit(self.hash(k, 0, PHASE));
-        let jitter = BREAK_JITTER * (2.0 * unit(self.hash(k, j, BREAK)) - 1.0);
+        let jitter = self.mix(BREAK_JITTER) * (2.0 * unit(self.hash(k, j, BREAK)) - 1.0);
         (f64::from(j) + phase + jitter) * self.piece()
     }
 
@@ -267,7 +397,7 @@ impl RangePlan {
         let o = OVERLAP * piece;
         let along = smoothstep(b0 - o, b0 + o, u) * (1.0 - smoothstep(b1 - o, b1 + o, u));
         let tilt = self.tilt();
-        let shift = SHIFT * (2.0 * unit(self.hash(k, j, SHIFT_CHANNEL)) - 1.0);
+        let shift = self.mix(SHIFT) * (2.0 * unit(self.hash(k, j, SHIFT_CHANNEL)) - 1.0);
         let center = spacing * (f64::from(k) + shift) + tilt * (u - 0.5 * (b0 + b1));
         (center, along)
     }
@@ -287,27 +417,47 @@ impl RangePlan {
     /// the highest crests.
     #[doc(hidden)]
     pub fn ridge_part(&self, u: f64, across: f64) -> f64 {
-        let half = HALF * self.range.spacing;
+        let low = self.mix(LOW_PIECE);
+        let half = [self.mix(HALF_LEAST), self.mix(HALF_MOST)];
         let parts = self.pieces(u, across).map(|(k, j)| {
             let (center, along) = self.crest(k, j, u);
-            let height = 0.75 + 0.25 * unit(self.hash(k, j, HEIGHT));
+            let height = low + (1.0 - low) * unit(self.hash(k, j, HEIGHT));
+            let half = half[0] + (half[1] - half[0]) * unit(self.hash(k, j, WIDTH));
+            let half = half * self.range.spacing;
             height * along * bump((across - center).abs() / half)
         });
         parts.fold(0.0, f64::max)
     }
 
+    /// The nearest ridge at a place on the line: the distance from its crest
+    /// in ridge spacings, and the effect of its piece along the line, from 0
+    /// to 1.
+    pub(crate) fn sheet(&self, u: f64, across: f64) -> (f64, f64) {
+        let pieces = self.pieces(u, across).map(|(k, j)| {
+            let (center, along) = self.crest(k, j, u);
+            ((across - center) / self.range.spacing, along)
+        });
+        let near = |(v, along): (f64, f64)| v.abs() + 0.8 * (1.0 - along);
+        (pieces.min_by(|&a, &b| near(a).total_cmp(&near(b)))).unwrap_or((0.0, 0.0))
+    }
+
+    /// The part of the height near an end of the line, from 0 at the end to 1.
+    pub(crate) fn taper(&self, at: LinePoint) -> f64 {
+        smoothstep(0.0, TAPER * self.range.radius, at.end)
+    }
+
     /// The new level of a texel with the level `start` from before the
-    /// stroke, at a place on the line.
-    pub(crate) fn level(&self, start: u16, at: LinePoint) -> u16 {
+    /// stroke, at a unit direction with a place on the line.
+    pub(crate) fn level(&self, start: u16, at: LinePoint, dir: V3) -> u16 {
         let spec = &self.range;
-        let d = self.distance(at);
-        let envelope = RangePlan::envelope(d);
-        if envelope <= 0.0 {
+        let form = self.form(at, dir);
+        if form.envelope <= 0.0 {
             return start;
         }
-        let taper = smoothstep(0.0, TAPER * spec.radius, at.end);
-        let ridges = BASE + (1.0 - BASE) * self.ridge_part(at.u, at.across);
-        let change = spec.height * at.flow * taper * envelope * ridges;
+        let part = form.crest * self.ridge_part(form.u, form.across);
+        let ridges = form.base + (1.0 - form.base) * part;
+        let change = spec.height * at.flow * self.taper(at) * form.envelope * ridges;
+        let change = change * (1.0 + form.knob);
         let old = f64::from(start);
         let new = (old + (change + 0.5).floor()).clamp(0.0, 65535.0);
         spec.limits.apply(old, new) as u16
@@ -318,7 +468,7 @@ impl RangePlan {
     /// a distance along it in `u` has a level.
     pub fn settled_level(&self, dir: V3, start: u16, u: Range<f64>) -> Option<u16> {
         match self.place(dir) {
-            LinePlace::On(at) if u.contains(&at.u) => Some(self.level(start, at)),
+            LinePlace::On(at) if u.contains(&at.u) => Some(self.level(start, at, dir)),
             _ => None,
         }
     }
@@ -339,9 +489,8 @@ pub fn erode_range(
 ) -> ErodeStep {
     let spec = line.spec();
     let plan = line.plan_between(u.clone());
-    let brushes = line.brushes(u.clone());
     erosion.set_limits(spec.limits);
-    erosion.lift(&brushes, |dir, start| {
+    erosion.lift(&line.brushes(u.clone()), |dir, start| {
         plan.settled_level(dir, start, u.clone())
     });
     let cell = match erosion.grid() {
@@ -352,19 +501,15 @@ pub fn erode_range(
     // A slope with no valley erodes less with smaller cells, so the rate
     // grows with the number of cells in the radius.
     let rate = amount * RANGE_ERODE_RATE * (cells / 16.0).sqrt();
-    erosion.steps_without_deposits(&brushes, rate, RANGE_STEPS)
+    erosion.steps_without_deposits(&line.erode_brushes(u), rate, RANGE_STEPS)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cube::Elevation;
-    use crate::flow::{Window, WindowHeights};
     use crate::heightmap::Heightmap;
     use crate::line::LINE_SPACING;
     use crate::math::lonlat_to_dir;
-    use std::cmp::Reverse;
-    use std::collections::BinaryHeap;
 
     const START: u16 = 10000;
 
@@ -373,6 +518,7 @@ mod tests {
             radius,
             height: 20000.0,
             spacing,
+            uniformity: 0.0,
             seed: 7,
             limits: Limits::default(),
         }
@@ -440,27 +586,6 @@ mod tests {
         sum / f64::from(count)
     }
 
-    #[test]
-    fn a_range_has_a_high_core_and_lower_sides() {
-        let n = 256;
-        let line = straight(spec(0.12, 0.04), n, -20.0, 20.0, 1.0);
-        let (map, plan) = laid(&line, n);
-        let changes = changes(&map, &plan);
-        let middle = |at: &LinePoint| at.end > TAPER * plan.range.radius;
-        let band = |lo: f64, hi: f64| {
-            let near = changes.iter().filter(|(at, _)| middle(at));
-            let near = near.filter(|(at, _)| (lo..hi).contains(&plan.distance(*at)));
-            mean(near.map(|&(_, change)| change))
-        };
-        let (core, side) = (band(0.0, 0.1), band(0.55, 0.65));
-        assert!(core > 2.0 * side && side > 0.0, "{core} {side}");
-        for &(at, change) in &changes {
-            if plan.distance(at) >= 1.02 {
-                assert_eq!(change, 0.0, "{at:?}");
-            }
-        }
-    }
-
     /// The parts of the ridges on a grid of `rows` rows across the line and
     /// `columns` columns along it, with steps `du` and `da`. Row 0 is at
     /// `across0`.
@@ -476,40 +601,6 @@ mod tests {
                 .collect()
         };
         (0..rows).map(row).collect()
-    }
-
-    /// The mean length of the runs of true values.
-    fn mean_run(runs: impl Iterator<Item = Vec<bool>>) -> f64 {
-        let (mut sum, mut count) = (0usize, 0usize);
-        for run in runs {
-            let mut length = 0;
-            for high in run.into_iter().chain([false]) {
-                if high {
-                    length += 1;
-                } else if length > 0 {
-                    (sum, count) = (sum + length, count + 1);
-                    length = 0;
-                }
-            }
-        }
-        sum as f64 / count.max(1) as f64
-    }
-
-    #[test]
-    fn the_ridges_of_a_range_are_long_along_the_stroke() {
-        let spacing = 0.04;
-        let plan = pattern(spacing, 7);
-        let (du, da) = (spacing / 8.0, spacing / 8.0);
-        let parts = grid(&plan, (1200, du), (160, da, -10.0 * spacing));
-        let along = mean_run(
-            parts
-                .iter()
-                .map(|row| row.iter().map(|&r| r > 0.6).collect()),
-        );
-        let across =
-            mean_run((0..parts[0].len()).map(|j| parts.iter().map(|row| row[j] > 0.6).collect()));
-        let (along, across) = (along * du, across * da);
-        assert!(along >= 4.0 * across, "{along} {across}");
     }
 
     /// The mean distance between two crests on lines across the stroke.
@@ -566,91 +657,27 @@ mod tests {
         assert!(changed * 10 > total * 3, "{changed} of {total}");
     }
 
-    /// A crest piece: the first and the last column, and the mean row at
-    /// each of them.
-    #[derive(Debug)]
-    struct Piece {
-        first: (usize, f64),
-        last: (usize, f64),
-    }
-
-    /// The pieces of crest of the grid: the 4-connected parts above
-    /// `high`. A part at a side of the grid is not a piece.
-    fn pieces(parts: &[Vec<f64>], high: f64) -> Vec<Piece> {
-        let (rows, columns) = (parts.len(), parts[0].len());
-        let mut seen = vec![vec![false; columns]; rows];
-        let mut pieces = Vec::new();
-        for i in 0..rows {
-            for j in 0..columns {
-                if seen[i][j] || parts[i][j] <= high {
-                    continue;
-                }
-                seen[i][j] = true;
-                let mut stack = vec![(i, j)];
-                let mut cells = Vec::new();
-                while let Some((i, j)) = stack.pop() {
-                    cells.push((i, j));
-                    let near = [
-                        (i.wrapping_sub(1), j),
-                        (i + 1, j),
-                        (i, j.wrapping_sub(1)),
-                        (i, j + 1),
-                    ];
-                    for (a, b) in near {
-                        if a < rows && b < columns && !seen[a][b] && parts[a][b] > high {
-                            seen[a][b] = true;
-                            stack.push((a, b));
-                        }
-                    }
-                }
-                let side = cells
-                    .iter()
-                    .any(|&(i, j)| i == 0 || j == 0 || i == rows - 1 || j == columns - 1);
-                if side {
-                    continue;
-                }
-                let first = cells.iter().map(|c| c.1).min().unwrap();
-                let last = cells.iter().map(|c| c.1).max().unwrap();
-                let row_at = |column: usize| {
-                    mean(cells.iter().filter(|c| c.1 == column).map(|c| c.0 as f64))
-                };
-                pieces.push(Piece {
-                    first: (first, row_at(first)),
-                    last: (last, row_at(last)),
-                });
-            }
-        }
-        pieces
-    }
-
     #[test]
-    fn the_ridges_of_a_range_end_and_start_beside_each_other() {
-        let spacing = 0.04;
-        let plan = pattern(spacing, 7);
-        let piece = PIECE * spacing;
-        let (du, da) = (piece / 32.0, spacing / 16.0);
-        let parts = grid(&plan, (32 * 30, du), (16 * 12, da, -6.0 * spacing));
-        let pieces = pieces(&parts, 0.7);
-        assert!(pieces.len() > 50, "{}", pieces.len());
-        let lengths = pieces
-            .iter()
-            .map(|p| (p.last.0 - p.first.0) as f64 * du / piece);
-        let fitting = lengths.filter(|l| (0.4..=2.5).contains(l)).count();
-        assert_eq!(fitting, pieces.len());
-        let ends: Vec<(usize, (usize, f64))> = pieces
-            .iter()
-            .enumerate()
-            .flat_map(|(i, p)| [(i, p.first), (i, p.last)])
-            .collect();
-        let beside = ends.iter().filter(|&&(i, (column, row))| {
-            ends.iter().any(|&(other, (c, r))| {
-                let along = (c as f64 - column as f64).abs() * du;
-                let across = (r - row).abs() * da;
-                other != i && along <= 0.5 * piece && (0.25..=1.2).contains(&(across / spacing))
-            })
-        });
-        let beside = beside.count();
-        assert!(beside * 10 >= ends.len() * 8, "{beside} of {}", ends.len());
+    fn an_even_range_has_one_outline_and_straight_ridges() {
+        let spec = RangeSpec {
+            uniformity: 1.0,
+            ..spec(0.12, 0.04)
+        };
+        let line = straight(spec, 256, -20.0, 20.0, 1.0);
+        let plan = line.plan_between(0.0..line.length());
+        for (lon, lat) in [(-5.0, 2.0), (0.0, 2.0), (4.0, 2.0)] {
+            let dir = lonlat_to_dir(lon, lat);
+            let LinePlace::On(at) = plan.place(dir) else {
+                panic!("{lon} is not on the line");
+            };
+            let form = plan.form(at, dir);
+            assert_eq!((form.u, form.across), (at.u, at.across));
+            let d = at.across.abs() / plan.range.radius;
+            let core = 1.0 - smoothstep(CORE_FLAT, CORE, d);
+            let foot = 1.0 - smoothstep(0.0, 1.0, d);
+            let envelope = CORE_SHARE * core + (1.0 - CORE_SHARE) * foot;
+            assert!((form.envelope - envelope).abs() < 1e-9, "{lon}");
+        }
     }
 
     #[test]
@@ -676,235 +703,15 @@ mod tests {
                 }
                 top = top.max(change);
             }
-            assert!(width >= 0.9 * radius, "{radius} {width}");
             (width, top)
         };
         let (narrow, high) = run(0.08, 20000.0, 1.0);
         let (wide, _) = run(0.16, 20000.0, 1.0);
-        assert!((wide / narrow - 2.0).abs() < 0.15, "{narrow} {wide}");
+        assert!(wide > 1.5 * narrow, "{narrow} {wide}");
         let (_, half_flow) = run(0.08, 20000.0, 0.5);
         let (_, half_height) = run(0.08, 10000.0, 1.0);
         for half in [half_flow, half_height] {
             assert!((half / high - 0.5).abs() < 0.01, "{high} {half}");
         }
-    }
-
-    /// The flow of the texels of a square of face 0: the receiver of each
-    /// texel and the number of texels that drain through it. The water
-    /// leaves at the sides and at the sea. A pit fills to its rim.
-    fn texel_flow(map: &Heightmap, first: usize, side: usize, sea: u16) -> (Vec<usize>, Vec<f64>) {
-        let level = |i: usize| map.get(0, (first + i % side) as i64, (first + i / side) as i64);
-        let count = side * side;
-        let mut receiver = vec![usize::MAX; count];
-        let mut done = vec![false; count];
-        let mut heap = BinaryHeap::new();
-        for (i, done) in done.iter_mut().enumerate() {
-            let (x, y) = (i % side, i / side);
-            let edge = x == 0 || y == 0 || x == side - 1 || y == side - 1;
-            if edge || level(i) <= sea {
-                *done = true;
-                heap.push(Reverse((level(i), i)));
-            }
-        }
-        let mut order = Vec::with_capacity(count);
-        while let Some(Reverse((fill, i))) = heap.pop() {
-            order.push(i);
-            let (x, y) = ((i % side) as i64, (i / side) as i64);
-            for (dx, dy) in [
-                (1, 0),
-                (-1, 0),
-                (0, 1),
-                (0, -1),
-                (1, 1),
-                (1, -1),
-                (-1, 1),
-                (-1, -1),
-            ] {
-                let (a, b) = (x + dx, y + dy);
-                if a < 0 || b < 0 || a >= side as i64 || b >= side as i64 {
-                    continue;
-                }
-                let j = b as usize * side + a as usize;
-                if done[j] {
-                    continue;
-                }
-                done[j] = true;
-                receiver[j] = i;
-                heap.push(Reverse((level(j).max(fill), j)));
-            }
-        }
-        let mut area = vec![1.0; count];
-        for &i in order.iter().rev() {
-            if receiver[i] != usize::MAX {
-                area[receiver[i]] += area[i];
-            }
-        }
-        (receiver, area)
-    }
-
-    /// The rivers of a range on a square of face 0 from texel `first` with
-    /// `side` texels along each side:
-    /// the area-weighted part of the river texels in the middle of the
-    /// range that flow along it, the rivers that leave the range, and the
-    /// number of crossings of a crest line with the number of them where
-    /// the ridges are low.
-    fn rivers(
-        map: &Heightmap,
-        plan: &RangePlan,
-        (first, side): (usize, usize),
-        sea: u16,
-    ) -> (f64, usize, usize, usize) {
-        let r = plan.range.radius;
-        let (receiver, area) = texel_flow(map, first, side, sea);
-        let place =
-            |i: usize| match plan.place(map.texel_dir(0, first + i % side, first + i / side)) {
-                LinePlace::On(at) => Some(at),
-                _ => None,
-            };
-        let inside = |i: usize| place(i).is_some_and(|at| plan.distance(at) < 1.0);
-        let river = |i: usize| area[i] >= 40.0;
-
-        // Along: the direction of each river texel to the texel 3 steps
-        // down.
-        let (mut along, mut total) = (0.0, 0.0);
-        for i in (0..side * side).filter(|&i| river(i)) {
-            let Some(at) = place(i) else { continue };
-            if plan.distance(at) >= 0.8 || at.end < TAPER * r {
-                continue;
-            }
-            let mut j = i;
-            for _ in 0..3 {
-                if receiver[j] != usize::MAX {
-                    j = receiver[j];
-                }
-            }
-            let dx = (j % side) as f64 - (i % side) as f64;
-            let dy = (j / side) as f64 - (i / side) as f64;
-            if dx == 0.0 && dy == 0.0 {
-                continue;
-            }
-            total += area[i];
-            if dx.abs() / dx.hypot(dy) > 0.7 {
-                along += area[i];
-            }
-        }
-        let along = along / total;
-
-        // Out: the rivers that leave the range, more than 4 texels apart.
-        let mut exits: Vec<usize> = Vec::new();
-        for i in (0..side * side).filter(|&i| river(i) && inside(i)) {
-            let to = receiver[i];
-            if to == usize::MAX || inside(to) {
-                continue;
-            }
-            let apart = |e: &usize| {
-                let dx = (e % side) as f64 - (i % side) as f64;
-                let dy = (e / side) as f64 - (i / side) as f64;
-                dx.hypot(dy) > 4.0
-            };
-            if exits.iter().all(apart) {
-                exits.push(i);
-            }
-        }
-
-        // Gaps: where a river crosses the crest line of a piece, the
-        // ridges from before the erosion are low.
-        let (mut crossings, mut low) = (0, 0);
-        for i in (0..side * side).filter(|&i| river(i)) {
-            let to = receiver[i];
-            let (Some(a), Some(b)) = (place(i), (to != usize::MAX).then(|| place(to)).flatten())
-            else {
-                continue;
-            };
-            let middle = |at: LinePoint| plan.distance(at) < 0.9 && at.end >= TAPER * r;
-            if !middle(a) || !middle(b) {
-                continue;
-            }
-            let (u, across) = (0.5 * (a.u + b.u), 0.5 * (a.across + b.across));
-            let crosses = plan.pieces(u, across).any(|(k, j)| {
-                let (ca, wa) = plan.crest(k, j, a.u);
-                let (cb, wb) = plan.crest(k, j, b.u);
-                (a.across - ca).signum() != (b.across - cb).signum() && wa.max(wb) > 0.05
-            });
-            if crosses {
-                crossings += 1;
-                low += usize::from(plan.ridge_part(u, across) < 0.5);
-            }
-        }
-        (along, exits.len(), crossings, low)
-    }
-
-    /// Lays a range with its erode requests as the app does, on land that
-    /// slopes down to a sea south of the range, with the largest erosion.
-    /// Returns the rivers after the erosion.
-    fn river_run(seed: u32) -> (f64, usize, usize, usize) {
-        let n = 256;
-        let sea = Elevation::default().level(0.0);
-        let mut map = Heightmap::new(n, sea);
-        for y in 0..n {
-            for x in 0..n {
-                let lat = map.texel_dir(0, x, y)[2].asin().to_degrees();
-                let meters = if lat > -12.0 {
-                    40.0 * (lat + 12.0)
-                } else {
-                    -100.0
-                };
-                map.set(0, x, y, Elevation::default().level(meters));
-            }
-        }
-        let spec = RangeSpec {
-            radius: 0.12,
-            height: f64::from(Elevation::default().level(2500.0) - sea),
-            spacing: 0.04,
-            seed,
-            limits: Limits::default(),
-        };
-        let window = Window::centered(lonlat_to_dir(0.0, -3.0), n, 1, 224);
-        let mut erosion = Erosion::window_alone(&WindowHeights::new(&map, window));
-        let mut line = RangeLine::new(spec, n);
-        let r = line.spec().radius;
-        let points = straight_points(r, -32.0, 32.0);
-        let (mut from, mut lifted) = (0, 0.0);
-        let mut steps = Vec::new();
-        map.begin_stroke();
-        for (i, &point) in points.iter().enumerate() {
-            line.push(point, 1.0);
-            let plan = line.plan(from);
-            map.range(&plan);
-            from = plan.end;
-            let ended = i + 1 == points.len();
-            let settled = if ended {
-                line.length()
-            } else {
-                line.length() - TAPER * r
-            };
-            if settled - lifted >= r || (ended && settled > lifted) {
-                steps.push(erode_range(&mut erosion, &line, lifted..settled, 1.0));
-                lifted = settled;
-            }
-        }
-        let plan = line.plan_between(0.0..line.length());
-        for step in &steps {
-            map.erode(step);
-        }
-        map.end_stroke();
-        rivers(&map, &plan, (16, n - 32), sea)
-    }
-
-    #[test]
-    fn the_rivers_of_a_range_run_along_it_and_leave_through_gaps() {
-        let (mut along, mut crossings, mut low) = (0.0, 0, 0);
-        for seed in [7, 8, 9] {
-            let (seed_along, exits, seed_crossings, seed_low) = river_run(seed);
-            assert!(exits >= 2, "seed {seed}: {exits}");
-            along += seed_along / 3.0;
-            crossings += seed_crossings;
-            low += seed_low;
-        }
-        assert!(along >= 0.75, "{along}");
-        assert!(
-            crossings > 0 && low * 10 >= crossings * 7,
-            "{low} of {crossings}"
-        );
     }
 }

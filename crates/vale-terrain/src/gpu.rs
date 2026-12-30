@@ -447,6 +447,9 @@ struct RidgeUniforms {
     /// or an abyssal hills pass: one over the length, and the warp.
     hill_short: f32,
     hill_warp: f32,
+    /// The uniformity of a range pass.
+    range_even: f32,
+    unused: [f32; 3],
     segments: [[f32; 16]; LINE_SEGMENTS],
     /// The guides, in the order of their boundaries.
     guides: [GuideUniforms; MAX_RIDGE_GUIDES],
@@ -454,9 +457,9 @@ struct RidgeUniforms {
     excluded: [i32; GUIDE_EXCLUDED],
 }
 
-// The segments start at the offset of the array of `stamp/types.wgsl`: 44 numbers
+// The segments start at the offset of the array of `stamp/types.wgsl`: 48 numbers
 // of 4 bytes, a multiple of 16.
-const _: () = assert!(std::mem::offset_of!(RidgeUniforms, segments) == 44 * 4);
+const _: () = assert!(std::mem::offset_of!(RidgeUniforms, segments) == 48 * 4);
 
 /// One guide of an ocean ridge. The layout matches `RidgeGuide` in
 /// `stamp/types.wgsl`.
@@ -1916,6 +1919,7 @@ impl GpuHeightmap {
             seed: plan.seed(),
             range_height: spec.height as f32,
             range_spacing: spec.spacing as f32,
+            range_even: spec.uniformity as f32,
             range_piece: cell as f32,
             range_tilt: plan.tilt() as f32,
             ..bytemuck::Zeroable::zeroed()

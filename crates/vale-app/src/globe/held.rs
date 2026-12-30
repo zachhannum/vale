@@ -8,7 +8,7 @@ use vale_terrain::{ErodeBrush, Mode, ParticleBrush, RidgeLine, Stamp, TrenchLine
 
 use super::draw::union;
 use super::erode::{
-    Ground, Lift, erode_window, leaves_window, near_side, particle_window, stroke_window,
+    Ground, Lift, Rise, erode_window, leaves_window, near_side, particle_window, stroke_window,
 };
 use super::{
     Basining, BrushLine, ERODE_PART_SECONDS, ERODE_PARTS, ERODE_RATE, ERODE_SECONDS,
@@ -203,6 +203,7 @@ impl Globe {
             return;
         }
         let stamps = std::mem::take(&mut uplift.stamps);
+        let layering = &mut active.layering;
         // The cells follow the size of the brush, and the window of the
         // cells follows the pen.
         let (first, last) = (stamps[0], stamps[stamps.len() - 1]);
@@ -212,6 +213,9 @@ impl Globe {
                 let window = stroke_window(first.center, first.radius, face_size);
                 let heights = WindowHeights::new(&self.map, window);
                 self.eroder.begin(Ground::Alone(heights));
+                if let Some(strata) = layering.as_mut().and_then(|l| l.strata.take()) {
+                    self.eroder.begin_strata(strata);
+                }
                 uplift.window = Some(window);
             }
             Some(window) if near_side(&window, last.center, last.radius) => {
@@ -244,6 +248,9 @@ impl Globe {
         self.eroder.set_deposition(self.brush.deposition);
         self.eroder
             .set_channel(self.brush.channel_shape(self.world_km));
+        if layering.is_some() {
+            self.eroder.raise(Rise::Stamps(stamps.clone()));
+        }
         let lift = Lift::Raise(Box::new(stamps[0]));
         self.eroder.request(brushes.collect(), rate, lift, limits);
         uplift.asked = stamps;

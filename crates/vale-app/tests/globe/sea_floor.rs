@@ -2044,6 +2044,7 @@ fn the_brush_panel_has_the_range_mode_and_its_sliders() {
         "Flow",
         "Height",
         "Spacing",
+        "Uniformity",
         "Seed",
         "Erosion",
         "Wind",
@@ -2058,9 +2059,11 @@ fn the_brush_panel_has_the_range_mode_and_its_sliders() {
     }
     // The sliders set the spacing and the seed of the world.
     set_slider(&mut h, "Spacing", 120.0);
+    set_slider(&mut h, "Uniformity", 50.0);
     set_slider(&mut h, "Seed", 42.0);
     let s = h.state();
     assert_eq!(s.globe.brush.range_spacing_km, 120.0);
+    assert_eq!(s.globe.brush.range_uniformity, 0.5);
     assert_eq!(s.doc.project.world.seed, 42);
     // On a small world, the lowest spacing is three pixels of the layer.
     h.state_mut().doc.project.world.radius_km = 400.0;

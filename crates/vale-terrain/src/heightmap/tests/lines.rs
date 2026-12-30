@@ -95,6 +95,7 @@ fn range_line(n: usize, from: (f64, f64), to: (f64, f64)) -> RangeLine {
         radius: 0.1,
         height: 20000.0,
         spacing: 0.04,
+        uniformity: 0.0,
         seed: 7,
         limits: Limits::default(),
     };

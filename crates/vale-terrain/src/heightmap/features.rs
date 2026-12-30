@@ -18,7 +18,7 @@ impl Heightmap {
     /// stroke, as `ridge` lays an ocean ridge. Returns the number of texels
     /// that changed.
     pub fn range(&mut self, plan: &RangePlan) -> usize {
-        self.lay(&plan.line, |_, start, at, _| plan.level(start, at))
+        self.lay(&plan.line, |_, start, at, p| plan.level(start, at, p))
     }
 
     /// Lays the trench of a plan on the ground from before the stroke, as

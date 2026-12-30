@@ -937,6 +937,22 @@ impl LinePlan {
         }
     }
 
+    /// The plan with only the segments that can reach a texel closer to
+    /// `center` than `room` radians. Such a texel has the same place on it.
+    pub(crate) fn near(&self, center: V3, room: f64) -> LinePlan {
+        let reach = room + 1.01 * REACH * self.radius;
+        let kept = |s: &&LineSegment| s.distance(center) < reach;
+        let count = |part: &[LineSegment]| part.iter().filter(kept).count();
+        let from = count(&self.segments[..self.tail.start]);
+        LinePlan {
+            segments: self.segments.iter().filter(kept).copied().collect(),
+            tail: from..from + count(&self.segments[self.tail.clone()]),
+            done: count(&self.segments[..self.done]),
+            joint: None,
+            ..*self
+        }
+    }
+
     /// The place of a direction, and the result of `StrokeLine::margin`.
     fn pick(&self, p: V3) -> (LinePlace, f64) {
         let reach = REACH * self.radius;

@@ -490,9 +490,10 @@ fn fs_ocean_ridge(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u
 fn fs_range(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
     let at = texel_at(position);
     var value = level_at(at);
-    let point = ridge_place(normalize(texel_dir(group.face, at)));
+    let p = normalize(texel_dir(group.face, at));
+    let point = ridge_place(p);
     if point.on {
-        value = limited(value, range_level(point, value));
+        value = limited(value, range_level(point, p, value));
     }
     return texel(value);
 }

@@ -70,6 +70,7 @@ fn range(map: &mut Heightmap, seed: u32, k: u32) {
         radius: (75.0 + 25.0 * r(0)) * KM,
         height: 700.0 / map.elevation().meters_per_level(),
         spacing: 20.0 * KM,
+        uniformity: 0.0,
         seed: seed * 100 + k + 1,
         limits: Limits::default(),
     };

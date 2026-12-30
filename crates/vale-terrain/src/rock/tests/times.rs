@@ -23,6 +23,7 @@ fn manual_times_of_the_rock() {
                 radius: 0.15,
                 height: 9000.0,
                 spacing: 0.006,
+                uniformity: 0.0,
                 seed: k,
                 limits: Limits::default(),
             };
@@ -45,7 +46,7 @@ fn manual_times_of_the_rock() {
         let mut map = Heightmap::new(FACE, level(200.0));
         map.set_rock_detail(cell);
         for (k, state) in states.iter().enumerate() {
-            map.begin_stroke_with(Mode::Range.rock_rule(), k as u64, ROCK_LIFT_KM / 6371.0);
+            map.begin_stroke_with(RockRule::New, k as u64, ROCK_LIFT_KM / 6371.0);
             for (face, rect) in state.allocated_rects() {
                 let mut levels = Vec::new();
                 state.read_rect(face, rect, &mut levels);
