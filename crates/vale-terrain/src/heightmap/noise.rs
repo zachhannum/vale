@@ -156,16 +156,6 @@ pub(crate) fn terrace_level(old: f64, sea: f64, step: u16) -> f64 {
     }
 }
 
-/// The width of the change of the coastline mode on the side of the new
-/// shore toward the old shore, as a multiple of the shift of the shore. The
-/// target then rises with the start level, so the ground does not fold.
-pub const COAST_SPREAD: f64 = 2.0;
-
-/// The width of the change of the coastline mode on the far side of the new
-/// shore, as a multiple of the shift of the shore. Land above a new bay and
-/// the sea floor below a new cape change only in this narrow strip.
-pub const COAST_EDGE: f64 = 1.0;
-
 /// The weight of each octave of the noise of the coastline mode, as a part
 /// of the weight of the octave before it. A coast is rougher than the
 /// noise of the noise mode.
@@ -189,36 +179,88 @@ pub(crate) fn coast_gain(stamp: &Stamp) -> f64 {
     }
 }
 
-/// The target level of a coastline stamp for a texel at `start` at the start
-/// of the stroke, with the fractal noise `value` from -1 to 1.
-pub(crate) fn coast_level(start: f64, sea: f64, value: f64, stamp: &Stamp) -> f64 {
-    start + coast_change(start, sea, coast_shift(value, stamp))
+/// The factor of the fractal noise in the move of the shore. The sum of the
+/// octaves is seldom near 1, and the shore uses the full Land and Sea.
+pub(crate) const COAST_SPAN: f64 = 2.2;
+
+/// The size of the features of the warp of the coast noise and its largest
+/// offset, as parts of the scale. The warp gives hooked capes and bays.
+const COAST_WARP_SCALE: f64 = 0.7;
+const COAST_WARP: f64 = 0.35;
+
+/// The size of the calm and the broken stretches of a coast, as a multiple
+/// of the scale, and the least weight of the small features on a calm one.
+const COAST_CALM_SCALE: f64 = 2.5;
+const COAST_CALM: f64 = 0.25;
+
+/// The salts of the seeds of the warp and of the calm stretches.
+const COAST_WARP_SALT: u32 = 0x1b87_3593;
+const COAST_CALM_SALT: u32 = 0x3c6e_f372;
+
+/// The noise of the coastline mode at a unit direction, about from -1 to 1.
+/// The small features are strong on some stretches of the coast and weak on
+/// the others.
+pub(crate) fn coast_noise(p: V3, stamp: &Stamp, octaves: u32) -> f64 {
+    let size = stamp.scale;
+    let warp = noise3(
+        p.map(|c| c / (COAST_WARP_SCALE * size)),
+        stamp.seed ^ COAST_WARP_SALT,
+    );
+    let calm = noise3x(
+        p.map(|c| c / (COAST_CALM_SCALE * size)),
+        stamp.seed ^ COAST_CALM_SALT,
+    );
+    let rough = COAST_CALM + (1.0 - COAST_CALM) * smoothstep(calm, -0.35, 0.25);
+    let p = add(p, scale(warp, COAST_WARP * size));
+    let broad = fractal_with(p, stamp, octaves.min(2), stamp.relief);
+    let all = fractal_with(p, stamp, octaves, stamp.relief);
+    // The part of the weight of all octaves in the first two.
+    let g = stamp.relief;
+    let part = if octaves > 2 {
+        (1.0 - g * g) / (1.0 - g.powi(octaves as i32))
+    } else {
+        1.0
+    };
+    broad * part + (all - broad * part) * rough
 }
 
-/// The shift of the shore of a coastline stamp, in levels, for the fractal
-/// noise `value`. The new shore is where the start level is `sea - shift`.
-fn coast_shift(value: f64, stamp: &Stamp) -> f64 {
-    let size = if value > 0.0 {
-        stamp.strength
-    } else {
-        stamp.lower
-    };
-    size * value
+/// The part of the largest move of the shore, from -1 to 1, for the fractal
+/// noise `value`.
+fn coast_curve(value: f64) -> f64 {
+    let v = (COAST_SPAN * value).clamp(-1.0, 1.0);
+    v * (1.5 - 0.5 * v * v)
 }
 
-/// The change of a texel at `level` that moves the shore by `shift`. The
-/// level at the new shore goes to sea level, and the change fades to 0 at
-/// `COAST_SPREAD` times the shift toward the old shore and at `COAST_EDGE`
-/// times the shift away from it.
-fn coast_change(level: f64, sea: f64, shift: f64) -> f64 {
-    let from = level - (sea - shift);
-    let spread = if from * shift > 0.0 {
-        COAST_SPREAD
-    } else {
-        COAST_EDGE
+/// The level of a texel at `start` after the shore moves by `shift` radians.
+/// A shift above 0 moves the shore toward the sea. The new shore is where the
+/// distance to the old shore is `-shift`, at any slope. New land and new sea
+/// floor get the mean slopes of `shore`. The ground that stays on its side
+/// changes only within the length of the shift.
+pub(crate) fn coast_level(start: f64, sea: f64, shore: Option<Shore>, shift: f64) -> f64 {
+    let Some(shore) = shore.filter(|_| shift != 0.0) else {
+        return start;
     };
-    let t = (from.abs() / (spread * shift.abs()).max(1.0)).min(1.0);
-    shift * (1.0 - t * t) * (1.0 - t * t)
+    let old = shore.distance;
+    let new = old + shift;
+    let height = start - sea;
+    let plain = new * if new > 0.0 { shore.land } else { shore.sea };
+    // The ground keeps its relief where the shore comes nearer to it.
+    let near = height * (new / old);
+    let (past, goal) = match (shift > 0.0, old > 0.0) {
+        (true, true) => (old, height.max(plain)),
+        (true, false) if new <= 0.0 => (-new, near),
+        (false, false) => (-old, height.min(plain)),
+        (false, true) if new > 0.0 => (new, near),
+        _ => (0.0, plain),
+    };
+    let t = (past / shift.abs()).min(1.0);
+    let level = height + (goal - height) * (1.0 - t * t) * (1.0 - t * t);
+    // The rounding of the level does not move the shore.
+    sea + if new > 0.0 {
+        level.max(0.0)
+    } else {
+        level.min(-1.0)
+    }
 }
 
 /// The curves of `lines` that can have an inlet at a texel in `bin`: those
@@ -240,78 +282,119 @@ pub(crate) fn inlet_curves(
     near.retain(|&k| {
         let curve = &lines.curves()[k as usize];
         let widest = curve.areas.into_iter().fold(0.0, f64::max);
-        let reach = inlet_width(&stamp.inlet, widest, reference, texel) * inlet_reach(stamp);
+        let reach = inlet_width(&stamp.inlet, widest, reference, texel) * INLET_EDGE;
         curve.nearest(center).0 <= reach + lines.bin_angle()
     });
     near
 }
 
-/// The target level of a coastline stamp with the inlets of the curves
-/// `near` of `lines` at the texel at `p`. Each curve gives a floor and a
-/// weight. The lowest floor is the new start level, and the largest weight
-/// fades the noise. With no lines, it is `coast_level`. `texel` is the
+/// The numbers of the shape of a kind of inlet. The lengths are parts of the
+/// width.
+struct InletShape {
+    /// The width at the head, as a part of the width at the mouth.
+    head: f64,
+    /// The largest move of the walls by their noise.
+    wall: f64,
+    /// The width of the flat floor.
+    floor: f64,
+    /// The power of the growth of the width from the head to the mouth. A
+    /// high power gives a funnel.
+    flare: i32,
+}
+
+const RIA: InletShape = InletShape {
+    head: 0.25,
+    wall: 0.4,
+    floor: 0.35,
+    flare: 3,
+};
+
+const FJORD: InletShape = InletShape {
+    head: 0.15,
+    wall: 0.45,
+    floor: 0.6,
+    flare: 1,
+};
+
+/// The target level of a coastline stamp at the texel at `p`, with the
+/// fractal noise `value` and the inlets of the curves `near` of `lines`. The
+/// noise moves the shore, and then each inlet cuts the ground. `texel` is the
 /// angle of one texel step.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn coast_target(
     start: f64,
     sea: f64,
     value: f64,
+    shore: Option<Shore>,
     stamp: &Stamp,
     lines: Option<(&ChannelLines, &[u32])>,
     p: V3,
     texel: f64,
 ) -> f64 {
+    let part = coast_curve(value);
+    let size = if part > 0.0 {
+        stamp.strength
+    } else {
+        stamp.lower
+    };
     let Some((lines, near)) = lines else {
-        return coast_level(start, sea, value, stamp);
+        return coast_level(start, sea, shore, size * part);
     };
     let inlet = &stamp.inlet;
-    let fjord = inlet.kind == InletKind::Fjord;
+    let shape = match inlet.kind {
+        InletKind::Fjord => FJORD,
+        _ => RIA,
+    };
     let reference = inlet_reference(stamp);
-    let (mut floor, mut most, mut halo) = (start, 0.0f64, 0.0f64);
-    // The noise of the walls, only where a fjord reaches.
-    let mut wall = None;
+    let (mut floor, mut most) = (start, 0.0f64);
+    // The noise of the walls and of the length, only where an inlet reaches.
+    let mut noise = None;
     for curve in near.iter().map(|&k| &lines.curves()[k as usize]) {
         let (d, [level, area, _]) = curve.nearest(p);
-        let size = channel_size(area);
+        let size = inlet_size(area, reference);
         let width = inlet_width(inlet, area, reference, texel);
+        if d >= INLET_EDGE * width {
+            continue;
+        }
+        let (wall, length) =
+            *noise.get_or_insert_with(|| (inlet_wall(p, stamp), inlet_length(p, stamp)));
+        let part = inlet_part(size, length);
         // 1 at the mouth and 0 where the river is `reach` above the sea.
-        let k = 1.0 - smoothstep(level - sea, 0.0, (inlet.reach * size).max(1.0));
-        let (bottom, weight) = if fjord {
-            if k <= 0.0 {
-                continue;
-            }
-            // The fjord narrows to its head.
-            let width = width * (FJORD_HEAD + (1.0 - FJORD_HEAD) * k.sqrt());
-            halo = halo.max(k * (1.0 - smoothstep(d, 0.0, FJORD_HALO * width)));
-            if d >= (1.0 + FJORD_WALL) * width {
-                continue;
-            }
-            let wall = *wall.get_or_insert_with(|| fjord_wall(p, stamp));
-            let d = d + FJORD_WALL * width * wall;
-            let across = 1.0 - smoothstep(d, 0.6 * width, width);
-            let bottom = level - (level - sea + inlet.depth * size) * k;
-            (bottom, across * (2.0 * k).min(1.0))
-        } else {
-            let t = (d / width).min(1.0);
-            let across = (1.0 - t * t) * (1.0 - t * t);
-            (sea - inlet.depth * size, across * k)
-        };
+        let reach = (inlet.reach * part).max(1.0);
+        let k = (1.0 - smoothstep(level - sea, 0.0, reach)) * smoothstep(part, 0.0, INLET_FULL);
+        if k <= 0.0 {
+            continue;
+        }
+        // The inlet narrows to its head.
+        let width = width * (shape.head + (1.0 - shape.head) * k.powi(shape.flare));
+        let d = d + shape.wall * width * wall;
+        let across = 1.0 - smoothstep(d, shape.floor * width, width);
+        let bottom = level - (level - sea + inlet.depth * (0.5 + 0.5 * size)) * k;
+        let weight = across * (2.0 * k).min(1.0);
         floor = floor.min(start - (start - bottom).max(0.0) * weight);
         most = most.max(weight);
     }
-    // The coast noise is larger near the mouth of a fjord.
-    let islands = 1.0 + (FJORD_ISLANDS - 1.0) * halo;
-    floor
-        + coast_change(
-            floor,
-            sea,
-            coast_shift(value, stamp) * islands * (1.0 - most),
-        )
+    // New land does not grow into an inlet, and it does not close the mouth.
+    let open = shore.map_or(0.0, |shore| shore.open);
+    let part = if part > 0.0 {
+        part * (1.0 - most) * (1.0 - open)
+    } else {
+        part
+    };
+    let level = coast_level(start, sea, shore, size * part);
+    level.min((level - (start - floor)).max(floor))
 }
 
 /// The drained area where the inlets of a stamp have their width, in
 /// steradians.
 fn inlet_reference(stamp: &Stamp) -> f64 {
     stamp.channel.reference * INLET_REFERENCE_KM2 / REFERENCE_AREA_KM2
+}
+
+/// The size of the inlet of a river that drains `area` steradians: 0 at a
+/// thousandth of the reference area, and 1 at the reference area.
+fn inlet_size(area: f64, reference: f64) -> f64 {
+    (1.0 + (area.max(1e-30) / reference).log10() / 3.0).clamp(0.0, 1.0)
 }
 
 /// The width of the inlet of a river that drains `area` steradians, in
@@ -331,55 +414,76 @@ pub(crate) fn inlet_ring(stamp: &Stamp, largest: f64, bin: f64, texel: f64) -> u
         return 0;
     }
     let widest = inlet_width(&stamp.inlet, largest, inlet_reference(stamp), texel);
-    (widest * inlet_reach(stamp) / (bin * SMALLEST_STEP)).ceil() as usize + 1
+    (widest * INLET_EDGE / (bin * SMALLEST_STEP)).ceil() as usize + 1
 }
 
-/// The distance from a curve where its inlet has an effect, as a multiple
-/// of the width. A fjord has a halo of islands around it.
-fn inlet_reach(stamp: &Stamp) -> f64 {
-    if stamp.inlet.kind == InletKind::Fjord {
-        FJORD_HALO
-    } else {
-        1.0
-    }
-}
+/// The distance from a curve where its inlet can have an effect, as a
+/// multiple of the width. The noise of the walls moves them out to it.
+pub(crate) const INLET_EDGE: f64 = 1.45;
 
-/// The width of a fjord at its head, as a part of its width at the mouth.
-pub const FJORD_HEAD: f64 = 0.15;
+/// The number of octaves of the noise of the walls of an inlet.
+const INLET_WALL_OCTAVES: u32 = 4;
 
-/// The largest move of the walls of a fjord by their noise, as a part of
-/// the width.
-pub const FJORD_WALL: f64 = 0.45;
-
-/// The number of octaves of the noise of the walls of a fjord.
-pub const FJORD_WALL_OCTAVES: u32 = 4;
-
-/// The size of the largest features of the noise of the walls of a fjord,
+/// The size of the largest features of the noise of the walls of an inlet,
 /// as a multiple of `Inlet::width`.
-pub const FJORD_WALL_SCALE: f64 = 2.0;
+const INLET_WALL_SCALE: f64 = 2.0;
 
-/// The salt of the seed of the noise of the walls of a fjord.
-const FJORD_WALL_SALT: u32 = 0x5f3a_c71d;
+/// The size of the features of the noise of the length of the inlets, as a
+/// multiple of `Inlet::width`. Inlets that are side by side then have
+/// different lengths.
+const INLET_LENGTH_SCALE: f64 = 6.0;
 
-/// The distance of the edge of the halo of islands around a fjord, as a
-/// multiple of its width.
-pub const FJORD_HALO: f64 = 3.0;
+/// The length of an inlet, as a factor of the reach, grows with the size of
+/// its river, and the noise moves it. These are the growth, the move, the
+/// length with no river, and the largest length.
+const INLET_SIZE: f64 = 1.6;
+const INLET_VARY: f64 = 0.9;
+const INLET_BASE: f64 = -0.1;
+const INLET_LONGEST: f64 = 1.6;
 
-/// The largest factor of the size of the coast noise in the halo of a
-/// fjord at its mouth.
-pub const FJORD_ISLANDS: f64 = 3.0;
+/// The length where an inlet has its full depth. A shorter one is shallower.
+const INLET_FULL: f64 = 0.5;
 
-/// The noise of the walls of the fjords of a stamp at `p`, from -1 to 1.
-pub(crate) fn fjord_wall(p: V3, stamp: &Stamp) -> f64 {
+/// The salts of the seeds of the noise of the walls and of the length.
+const INLET_WALL_SALT: u32 = 0x5f3a_c71d;
+const INLET_LENGTH_SALT: u32 = 0x21c6_90b5;
+
+/// The noise of the walls of the inlets of a stamp at `p`, from -1 to 1.
+fn inlet_wall(p: V3, stamp: &Stamp) -> f64 {
     let wall = Stamp {
-        scale: FJORD_WALL_SCALE * stamp.inlet.width,
-        seed: stamp.seed ^ FJORD_WALL_SALT,
+        scale: INLET_WALL_SCALE * stamp.inlet.width,
+        seed: stamp.seed ^ INLET_WALL_SALT,
         ridged: false,
         invert: false,
         grain: 0.0,
         ..*stamp
     };
-    fractal_with(p, &wall, FJORD_WALL_OCTAVES, COAST_GAIN)
+    fractal_with(p, &wall, INLET_WALL_OCTAVES, COAST_GAIN)
+}
+
+/// The noise of the length of the inlets of a stamp at `p`, from -1 to 1.
+fn inlet_length(p: V3, stamp: &Stamp) -> f64 {
+    let size = INLET_LENGTH_SCALE * stamp.inlet.width;
+    noise3x(p.map(|c| c / size), stamp.seed ^ INLET_LENGTH_SALT)
+}
+
+/// The length of the inlet of a river with the `inlet_size` `size`, as a
+/// factor of the reach. A large river gets a long inlet. Most small rivers
+/// get none.
+fn inlet_part(size: f64, length: f64) -> f64 {
+    (INLET_BASE + INLET_SIZE * size + INLET_VARY * length).clamp(0.0, INLET_LONGEST)
+}
+
+/// The width in radians and the weight of the inlet at the end of a curve
+/// that ends in the sea.
+pub(super) fn inlet_mouth(stamp: &Stamp, curve: &ChannelCurve, texel: f64) -> (f64, f64) {
+    let area = curve.areas[2];
+    let size = inlet_size(area, inlet_reference(stamp));
+    let part = inlet_part(size, inlet_length(curve.points[2], stamp));
+    (
+        inlet_width(&stamp.inlet, area, inlet_reference(stamp), texel),
+        smoothstep(part, 0.0, INLET_FULL),
+    )
 }
 
 /// The channel lines and the bin of texel `x`, `y` of a face with

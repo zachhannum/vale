@@ -48,6 +48,9 @@ impl Heightmap {
             Mode::Coastline => round(coast_gain(stamp)),
             _ => stamp.relief,
         };
+        let rects = std::array::from_fn(|face| brush_rect(self.n, face, stamp.center, radius));
+        let shore =
+            (stamp.mode == Mode::Coastline).then(|| Arc::new(self.shore_field(stamp, &rects)));
         StampPlan {
             stamp: Stamp {
                 radius,
@@ -58,9 +61,10 @@ impl Heightmap {
                 inlet,
                 ..*stamp
             },
-            rects: std::array::from_fn(|face| brush_rect(self.n, face, stamp.center, radius)),
+            rects,
             reach: ((radius / (FRAC_PI_2 / self.n as f64)) * reach).max(1.0) as usize,
             elevation: self.elevation(),
+            shore,
         }
     }
 
@@ -104,7 +108,7 @@ impl Heightmap {
             if let Some(rect) = rect {
                 visited += match plan.stamp.mode {
                     Mode::Weather => self.weather_face(face, rect, &plan.stamp),
-                    _ => self.stamp_face(face, rect, &plan.stamp, plan.reach),
+                    _ => self.stamp_face(face, rect, plan),
                 };
                 self.mark_dirty(face, rect);
             }
@@ -126,7 +130,7 @@ impl Heightmap {
             let mut map = map.snapshot();
             for plan in &plans {
                 if let Some(rect) = plan.rects[face].and_then(|rect| rect.common(tile)) {
-                    map.stamp_face(face, rect, &plan.stamp, plan.reach);
+                    map.stamp_face(face, rect, plan);
                 }
             }
             let mut levels = Vec::new();
@@ -168,7 +172,8 @@ impl Heightmap {
         }
     }
 
-    fn stamp_face(&mut self, face: usize, rect: TexelRect, stamp: &Stamp, reach: usize) -> usize {
+    fn stamp_face(&mut self, face: usize, rect: TexelRect, plan: &StampPlan) -> usize {
+        let (stamp, reach) = (&plan.stamp, plan.reach);
         let (t, base) = (self.tile, self.base);
         let falloff = Falloff::new(face, stamp, self.n);
         // The smooth mode and the shape mode read neighbors, so they need the
@@ -278,6 +283,8 @@ impl Heightmap {
                         .map(|tile| (tile.clone(), saved.base)),
                     _ => None,
                 };
+                let field = plan.shore.as_deref();
+                let shore = field.and_then(|field| Some((field, field.tile(index)?)));
                 let tile = &mut self.tiles[index];
                 let start = start.unwrap_or_else(|| (tile.clone(), base));
                 let mut texels = Texels::Shared(tile.as_deref());
@@ -360,7 +367,8 @@ impl Heightmap {
                                 let start = start.0.as_ref().map_or(start.1, |tile| tile[offset]);
                                 let start = f64::from(start);
                                 let p = face_dir(face, fu, fv);
-                                let value = fractal_with(p, stamp, octaves, stamp.relief);
+                                let value = coast_noise(p, stamp, octaves);
+                                let shore = shore.map(|(field, tile)| field.shore(tile, offset));
                                 let lines = match stamp.inlet.kind {
                                     InletKind::None => None,
                                     // The fjords follow the straightened rivers.
@@ -374,8 +382,9 @@ impl Heightmap {
                                     });
                                     (lines, &near[..])
                                 });
-                                let target =
-                                    coast_target(start, sea, value, stamp, lines, p, cut.texel);
+                                let target = coast_target(
+                                    start, sea, value, shore, stamp, lines, p, cut.texel,
+                                );
                                 old + (target - old) * amount.min(1.0)
                             }
                             Mode::Carve => {

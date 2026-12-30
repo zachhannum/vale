@@ -11,8 +11,8 @@ use crate::abyssal::AbyssalPlan;
 use crate::bands::Bands;
 use crate::basin::BasinCut;
 use crate::channel::{
-    ChannelCut, ChannelLines, ChannelShape, REFERENCE_AREA_KM2, SMALLEST_STEP, channel_size,
-    smoothstep,
+    ChannelCurve, ChannelCut, ChannelLines, ChannelShape, REFERENCE_AREA_KM2, SMALLEST_STEP,
+    channel_size, smoothstep,
 };
 use crate::cube::{Elevation, FACES, face_dir, face_of, unwarp, warp};
 use crate::erode::ErodeStep;
@@ -31,15 +31,15 @@ mod blur;
 mod features;
 mod history;
 mod noise;
+mod shore;
 mod stamp;
 mod storage;
 
 #[cfg(feature = "gpu")]
 pub(crate) use blur::Blur;
 pub use noise::{
-    COAST_DETAIL, COAST_EDGE, COAST_GAIN, COAST_OCTAVES, COAST_SPREAD, FJORD_HALO, FJORD_HEAD,
-    FJORD_ISLANDS, FJORD_WALL, FJORD_WALL_OCTAVES, FJORD_WALL_SCALE, NOISE_OCTAVES, NOISE_RELIEF_M,
-    SHAPE_BEND, talus_levels,
+    COAST_DETAIL, COAST_GAIN, COAST_OCTAVES, NOISE_OCTAVES, NOISE_RELIEF_M, SHAPE_BEND,
+    talus_levels,
 };
 use noise::{
     COVERAGE_BAND, COVERAGE_REACH, COVERAGE_SAMPLES, SMALL_BRUSH, SMALL_BRUSH_SAMPLES, lines_at,
@@ -48,12 +48,15 @@ use noise::{
 #[cfg(test)]
 use noise::{WARP_MARGIN, coast_level, noise_octaves};
 pub(crate) use noise::{
-    brush_rect, coast_gain, coast_target, falloff, floor, fractal, fractal_with, hash,
+    brush_rect, coast_gain, coast_noise, coast_target, falloff, floor, fractal, fractal_with, hash,
     inlet_curves, mode_octaves, noise_relief, noise3, noise3x, shape_level, terrace_level,
     uplift_rate,
 };
 #[cfg(feature = "gpu")]
 pub(crate) use noise::{grain_axis, inlet_ring};
+#[cfg(feature = "gpu")]
+pub(crate) use shore::ShoreTile;
+pub(crate) use shore::{Shore, ShoreField};
 
 /// The side of a tile, in texels.
 pub const TILE_SIZE: usize = 256;
@@ -261,12 +264,14 @@ pub struct Stamp {
     /// mode, the height between two step levels, in 16-bit steps.
     pub level: u16,
     /// The largest change of the raise and lower modes, in 16-bit steps. In
-    /// the noise mode, the largest rise. In the warp mode, the largest offset
+    /// the noise mode, the largest rise. In the coastline mode, the largest
+    /// move of the shore toward the sea, in radians. In the warp mode, the largest offset
     /// as an angle, in radians. In the shape mode, the shape from -1 to 1.
     /// `stamp_plan` changes it to the bend of the curve, `SHAPE_BEND` to the
     /// power of the shape. In the paint mode, the opacity from 0 to 1.
     pub strength: f64,
-    /// The largest drop of the noise mode, in 16-bit steps.
+    /// The largest drop of the noise mode, in 16-bit steps. In the coastline
+    /// mode, the largest move of the shore toward the land, in radians.
     pub lower: f64,
     /// The steepest slope that the weather mode leaves, in 16-bit steps for
     /// each texel step. `talus_levels` gives it for an angle.
@@ -344,7 +349,7 @@ pub const INLET_REFERENCE_KM2: f64 = 1.0e5;
 pub const INLET_LEAST_WIDTH: f64 = 0.3;
 
 /// The default width of a ria, in kilometers.
-pub const RIA_WIDTH_KM: f64 = 3.0;
+pub const RIA_WIDTH_KM: f64 = 16.0;
 
 /// The default depth of a ria, in meters.
 pub const RIA_DEPTH_M: f64 = 60.0;
@@ -530,7 +535,7 @@ impl TexelRect {
 }
 
 /// The texels that one stamp can touch.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct StampPlan {
     /// The stamp, with the radius inside the limits of the brush.
     pub stamp: Stamp,
@@ -541,6 +546,8 @@ pub struct StampPlan {
     pub reach: usize,
     /// The elevation range of the heightmap.
     pub elevation: Elevation,
+    /// The shore of a coastline stamp.
+    pub(crate) shore: Option<Arc<ShoreField>>,
 }
 
 /// The texels of one tile. A snapshot shares it, and the first write after
@@ -673,6 +680,8 @@ pub struct Heightmap {
     /// The `inlet_curves` of the bins of the stroke, for the inlets and the
     /// reference area of the channels of its coastline stamps.
     inlet_near: InletNear,
+    /// The shore at the start of the stroke, for its coastline stamps.
+    shore: shore::ShoreCache,
     /// The rock layers under the ground. `None`: they are off.
     rock: Option<RockMap>,
     /// The rock at the last `clear_changes`.

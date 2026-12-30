@@ -622,6 +622,7 @@ const COAST_WINDOW_CELLS: usize = 1024;
 /// `shape`, between -600 m and the top of `shape`.
 fn slope_coast_map(shape: &CoastShape) -> Heightmap {
     let mut map = flat(shape.top_m);
+    let slope = env_or("SEA_LOOK_SLOPE", shape.slope);
     let (f0, x0, y0) = map.texel_of(at(-1100.0, -1100.0));
     let (_, x1, y1) = map.texel_of(at(1100.0, 1100.0));
     let c = lonlat_to_dir(0.0, 0.0);
@@ -634,7 +635,7 @@ fn slope_coast_map(shape: &CoastShape) -> Heightmap {
                 vale_terrain::math::dot(p, e) * KM,
                 vale_terrain::math::dot(p, nn) * KM,
             );
-            let m = (shape.slope * coast_north(east, north)).clamp(-600.0, shape.top_m);
+            let m = (slope * coast_north(east, north)).clamp(-600.0, shape.top_m);
             map.set(f0, x, y, elev().level(m));
         }
     }
@@ -651,10 +652,10 @@ fn slope_coast_map(shape: &CoastShape) -> Heightmap {
 fn coastline(seed: u32, mut map: Heightmap, kind: InletKind) -> Heightmap {
     let var =
         |name: &str, default: f64| std::env::var(name).map_or(default, |v| v.parse().unwrap());
-    let band_m = var("SEA_LOOK_BAND", 300.0);
-    let feature_km = var("SEA_LOOK_FEATURE", 80.0);
+    let move_km = var("SEA_LOOK_MOVE", 20.0);
+    let brush_km = var("SEA_LOOK_RADIUS", BRUSH_KM);
+    let feature_km = var("SEA_LOOK_FEATURE", (0.4 * brush_km).max(move_km));
     let detail = var("SEA_LOOK_DETAIL", 0.0);
-    let band = band_m / elev().meters_per_level();
     let (width, depth, reach) = match kind {
         InletKind::Fjord => (FJORD_WIDTH_KM, FJORD_DEPTH_M, FJORD_REACH_M),
         _ => (RIA_WIDTH_KM, RIA_DEPTH_M, RIA_REACH_M),
@@ -667,7 +668,7 @@ fn coastline(seed: u32, mut map: Heightmap, kind: InletKind) -> Heightmap {
         KM,
         elev(),
     );
-    let radius = BRUSH_KM / KM;
+    let radius = brush_km / KM;
     let line: Vec<(f64, f64)> = (-12..=12)
         .map(|i| {
             let east = 100.0 * f64::from(i);
@@ -683,8 +684,8 @@ fn coastline(seed: u32, mut map: Heightmap, kind: InletKind) -> Heightmap {
             flow: FLOW,
             mode: Mode::Coastline,
             level: 0,
-            strength: band,
-            lower: band,
+            strength: move_km / KM,
+            lower: move_km / KM,
             talus: 0.0,
             scale: feature_km / KM,
             seed,

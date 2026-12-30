@@ -2,6 +2,23 @@
 
 use super::*;
 
+/// The largest body of old sea, in texels, that `fill_coast_holes` lifts after
+/// new land cut it off.
+const LAGOON_TEXELS: usize = 512;
+
+/// The number of a texel in no body of water.
+const NO_WATER: u32 = u32::MAX;
+
+/// The bodies of water in some tiles.
+struct Water {
+    /// The number of the body of each texel, tile by tile.
+    bodies: Vec<u32>,
+    /// The number of texels of each body.
+    sizes: Vec<usize>,
+    /// Whether each body goes on past the tiles.
+    open: Vec<bool>,
+}
+
 impl Heightmap {
     /// Starts a stroke that moves the rock layers with the ground.
     pub fn begin_stroke(&mut self) {
@@ -23,6 +40,7 @@ impl Heightmap {
         });
         self.stroke_rivers = Some((self.channels.clone(), self.window.clone()));
         self.inlet_near = InletNear::default();
+        self.shore = shore::ShoreCache::default();
     }
 
     pub(crate) fn in_stroke(&self) -> bool {
@@ -40,16 +58,17 @@ impl Heightmap {
         self.texel_of(face_dir(face, flat(x), flat(y)))
     }
 
-    /// Lifts the land that the open stroke took below sea level, where that
-    /// new water does not join water from before the stroke, to sea level.
-    /// Water from before the stroke is each texel below sea level at the
-    /// start of the stroke that is still below it, and new water joins it
-    /// along a chain of texels below sea level, each next to the one before
-    /// it along a row or a column. The search runs on the tiles that the
-    /// stroke changed and the tiles next to them. A lifted texel ends at or
-    /// below its level at the start of the stroke, so it stays inside the
-    /// limits of the stroke. Returns the rectangles that changed. Outside a
-    /// stroke, nothing changes.
+    /// Lifts the holes of sea that the open stroke made in the land. A hole is
+    /// a body of water with no water from before the stroke, or a body that
+    /// new land cut off from its sea. A cut-off body of more than
+    /// `LAGOON_TEXELS` texels stays, and a lake from before the stroke stays.
+    /// Two texels below sea level are in one body if a chain of such texels
+    /// joins them, each next to the one before it along a row or a column.
+    /// The search runs on the tiles that the stroke changed and the tiles
+    /// next to them. Land that went below sea level becomes low land, at or
+    /// below its level at the start of the stroke. Old sea goes to the lowest
+    /// level of land. Returns the rectangles that changed. Outside a stroke,
+    /// nothing changes.
     pub fn fill_coast_holes(&mut self) -> Vec<(usize, TexelRect)> {
         let Some(saved) = &self.stroke else {
             return Vec::new();
@@ -99,61 +118,58 @@ impl Heightmap {
                 .as_ref()
                 .map_or(self.base, |tile| tile[offset])
         };
-        // The water from before the stroke, then each texel below sea level
-        // that it reaches.
-        let mut reached = vec![false; region.len() * t * t];
-        let mut queue = Vec::new();
-        for (slot, &index) in region.iter().enumerate() {
-            let (face, rect) = self.tile_rect(index);
-            for y in rect.y0..rect.y1 {
-                for x in rect.x0..rect.x1 {
-                    let offset = self.offset(x, y);
-                    if start(index, offset) < sea && now(index, offset) < sea {
-                        reached[slot * t * t + offset] = true;
-                        queue.push((face, x, y));
-                    }
-                }
+        // The bodies of water at the start of the stroke, and those now.
+        let old = self.water(&region, &slots, |index, offset| start(index, offset) < sea);
+        let new = self.water(&region, &slots, |index, offset| now(index, offset) < sea);
+        // The old body of each body of now, if it has one.
+        let mut parent = vec![None; new.sizes.len()];
+        for (at, &body) in new.bodies.iter().enumerate() {
+            if body != NO_WATER && old.bodies[at] != NO_WATER {
+                parent[body as usize].get_or_insert(old.bodies[at] as usize);
             }
         }
-        while let Some((face, x, y)) = queue.pop() {
-            let (x, y) = (x as i64, y as i64);
-            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                let (f, nx, ny) = self.neighbor(face, x + dx, y + dy);
-                let index = self.tile_index(f, nx, ny);
-                let Some(&slot) = slots.get(&index) else {
-                    continue;
-                };
-                let offset = self.offset(nx, ny);
-                let at = slot * t * t + offset;
-                if !reached[at] && now(index, offset) < sea {
-                    reached[at] = true;
-                    queue.push((f, nx, ny));
-                }
+        // The largest part of each old body is its sea or its lake. A body at
+        // the edge of the search can be larger than its part there.
+        let rank = |body: usize| (new.open[body], new.sizes[body]);
+        let mut main = vec![None; old.sizes.len()];
+        for (body, parent) in parent.iter().enumerate() {
+            let Some(parent) = *parent else { continue };
+            if main[parent].is_none_or(|m| rank(body) > rank(m)) {
+                main[parent] = Some(body);
             }
         }
-        // Only a changed tile can have land that went below sea level.
+        let hole = |body: u32| {
+            let body = body as usize;
+            match parent[body] {
+                None => !new.open[body],
+                Some(p) => {
+                    main[p] != Some(body) && !new.open[body] && new.sizes[body] <= LAGOON_TEXELS
+                }
+            }
+        };
         let mut lifts = Vec::new();
-        for &index in &changed {
-            let slot = slots[&index];
+        for (slot, &index) in region.iter().enumerate() {
             let (face, rect) = self.tile_rect(index);
             let mut part: Option<TexelRect> = None;
             let mut offsets = Vec::new();
             for y in rect.y0..rect.y1 {
                 for x in rect.x0..rect.x1 {
                     let offset = self.offset(x, y);
-                    let hole = now(index, offset) < sea
-                        && start(index, offset) >= sea
-                        && !reached[slot * t * t + offset];
-                    if hole {
-                        offsets.push(offset);
-                        let one = TexelRect {
-                            x0: x,
-                            y0: y,
-                            x1: x + 1,
-                            y1: y + 1,
-                        };
-                        part = Some(part.map_or(one, |p| p.union(one)));
+                    let body = new.bodies[slot * t * t + offset];
+                    if body == NO_WATER || !hole(body) {
+                        continue;
                     }
+                    // The floor of the hole becomes a low hill, so the land
+                    // has no flat patch there.
+                    let hill = sea.saturating_add(sea - now(index, offset));
+                    offsets.push((offset, hill.min(start(index, offset)).max(sea)));
+                    let one = TexelRect {
+                        x0: x,
+                        y0: y,
+                        x1: x + 1,
+                        y1: y + 1,
+                    };
+                    part = Some(part.map_or(one, |p| p.union(one)));
                 }
             }
             if let Some(part) = part {
@@ -166,8 +182,8 @@ impl Heightmap {
             let tile = &mut self.tiles[index];
             save_tile(&mut self.stroke, &mut self.changed, index, tile);
             let texels = Arc::make_mut(tile.get_or_insert_with(|| vec![base; t * t].into()));
-            for offset in offsets {
-                texels[offset] = sea;
+            for (offset, level) in offsets {
+                texels[offset] = level;
             }
             self.mark_dirty(face, part);
             rects.push((face, part));
@@ -175,11 +191,65 @@ impl Heightmap {
         rects
     }
 
+    /// The bodies of water in the tiles of `region`. `slots` gives the place
+    /// of a tile in `region`, and `wet` tells if a texel of a tile is water.
+    fn water(
+        &self,
+        region: &[usize],
+        slots: &HashMap<usize, usize>,
+        wet: impl Fn(usize, usize) -> bool,
+    ) -> Water {
+        let t = self.tile;
+        let mut water = Water {
+            bodies: vec![NO_WATER; region.len() * t * t],
+            sizes: Vec::new(),
+            open: Vec::new(),
+        };
+        let mut queue = Vec::new();
+        for (slot, &index) in region.iter().enumerate() {
+            let (face, rect) = self.tile_rect(index);
+            for y in rect.y0..rect.y1 {
+                for x in rect.x0..rect.x1 {
+                    let at = slot * t * t + self.offset(x, y);
+                    if water.bodies[at] != NO_WATER || !wet(index, self.offset(x, y)) {
+                        continue;
+                    }
+                    let body = water.sizes.len() as u32;
+                    water.bodies[at] = body;
+                    let (mut size, mut open) = (0, false);
+                    queue.push((face, x, y));
+                    while let Some((face, x, y)) = queue.pop() {
+                        size += 1;
+                        let (x, y) = (x as i64, y as i64);
+                        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                            let (f, nx, ny) = self.neighbor(face, x + dx, y + dy);
+                            let index = self.tile_index(f, nx, ny);
+                            let offset = self.offset(nx, ny);
+                            let Some(&slot) = slots.get(&index) else {
+                                open |= wet(index, offset);
+                                continue;
+                            };
+                            let at = slot * t * t + offset;
+                            if water.bodies[at] == NO_WATER && wet(index, offset) {
+                                water.bodies[at] = body;
+                                queue.push((f, nx, ny));
+                            }
+                        }
+                    }
+                    water.sizes.push(size);
+                    water.open.push(open);
+                }
+            }
+        }
+        water
+    }
+
     /// Ends the stroke. Returns `true` if the stroke changed the heightmap or
     /// its rock.
     pub fn end_stroke(&mut self) -> bool {
         self.stroke_rivers = None;
         self.inlet_near = InletNear::default();
+        self.shore = shore::ShoreCache::default();
         let Some(mut saved) = self.stroke.take() else {
             return false;
         };
@@ -241,6 +311,7 @@ impl Heightmap {
     pub fn cancel_stroke(&mut self) {
         self.stroke_rivers = None;
         self.inlet_near = InletNear::default();
+        self.shore = shore::ShoreCache::default();
         if let Some(mut saved) = self.stroke.take() {
             self.swap(&mut saved);
         }
