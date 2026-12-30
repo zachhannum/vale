@@ -5,7 +5,8 @@
 //! cargo run --release -p vale-terrain --example mountains_look -- [seed=1] [parts=all] [over=plain] [shape=arc] [height=3000] [detail=1] [zoom=1] [at=0.5] [name=look] [real=<png>]
 //! ```
 //!
-//! `parts` is `today` for the brush of the app, `all`, `rock` for the rock with
+//! `parts` is `none` for the land with no Mountains stroke, `today` for the
+//! brush of the app, `all`, `rock` for the rock with
 //! no change of the ground, or a list with commas of `flood`, `climb`, `hill`,
 //! and `erosion`. The name of a part with a number sets its strength, for
 //! example `flood=0.4`, and `lift=1` sets the lift of the older layers. With
@@ -194,7 +195,7 @@ fn main() {
     let on = |name: &str, amount: f64| {
         if part(name) { value(name, amount) } else { 0.0 }
     };
-    let trial = (parts != "today").then(|| MountainRock {
+    let trial = (parts != "today" && parts != "none").then(|| MountainRock {
         lay: !args.iter().any(|a| a == "keep"),
         flood: on("flood", full.flood),
         climb: on("climb", full.climb),
@@ -263,7 +264,9 @@ fn main() {
     map.begin_stroke_with(Mode::Mountains.rock_rule(), seed, ROCK_LIFT_KM / WORLD_KM);
     let begin = Instant::now();
     let before = map.snapshot();
-    map.mountains(&mountains);
+    if parts != "none" {
+        map.mountains(&mountains);
+    }
     times.push(("the ground", begin.elapsed()));
     if trial.is_some() {
         let begin = Instant::now();

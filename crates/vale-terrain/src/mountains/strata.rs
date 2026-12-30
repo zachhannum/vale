@@ -31,7 +31,7 @@ impl Default for MountainRock {
     fn default() -> MountainRock {
         MountainRock {
             lay: true,
-            flood: 0.7,
+            flood: 0.3,
             climb: 0.5,
             hill: 0.7,
             lift: 0.5,
