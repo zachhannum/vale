@@ -15,7 +15,7 @@ Each mode has a largest radius, its cap. The cap is a distance on a world of the
 
 | Mode | Cap on the Earth | Largest angle |
 | --- | --- | --- |
-| Raise, Lower, Smooth, Flatten, Paint, Noise, Warp, Push, Ocean ridge | 1,911 km | 0.3 rad |
+| Raise, Lower, Smooth, Flatten, Paint, Noise, Warp, Push, Ocean ridge, Land | 1,911 km | 0.3 rad |
 | Erode, Compress | 1,000 km | 0.3 rad |
 | Uplift, Terrace, Shape, Island, Tilt, Abyssal hills, Weather | 500 km | 0.3 rad |
 | Carve, Ridge, Deposit, Coastline, Range, Folds, Mountains, Seamounts, Margin | 300 km | 0.3 rad |
@@ -382,6 +382,26 @@ The result depends only on the line, the settings, and the ground, and not on th
 - Seed.
 
 The brush radius is the half-width of the widest islands. The erosion changes only the ground that the chain raised. The ground farther from the line than 2.4 brush radii does not change, and the brush shows a second, fainter ring at that distance.
+
+#### Land
+
+Land draws the outline of a continent. It is an area brush. Add makes the sea in the painted area into land, and Subtract makes the land in it into sea. With a Roughness of 0, the new shore is the edge of the painted area. It is not a held stroke, because a coast is many short strokes. Each stroke goes into the heightmap when the pen goes up, as one undo step. The user can start the next stroke while the last one builds.
+
+Add does not change land, and Subtract does not change sea, except in a blend near the new shore:
+
+- New land is a low plain. It rises slowly from the shore and has wide, low swells.
+- New sea is a shallow shelf, and its floor goes down away from the shore.
+- Next to new land, the old sea floor rises to a shelf, and a steep slope goes down from the edge of the shelf to the old floor. The width of the shelf follows the radius of the brush, up to a limit, and it changes along the coast.
+- Next to new sea, high land comes down to the shore.
+
+The noise of Roughness moves the shore, so it gets bays, capes, and inlets. Their size follows the radius of the brush. Some stretches of the coast are rougher than others. A rough coast can have small islands. Add leaves no pools in the new land, and Subtract makes no lakes in the land around the painted area.
+
+- Roughness sets how far the noise moves the shore, from 0 to 100 percent. Its default is 0.
+- Seed.
+
+The rock layers keep their elevations. Plain rock comes in on top of them under new land, and rock goes from the top under new sea.
+
+The mode needs a height layer. It has no Hardness, no Flow, and no Strength.
 
 #### Mountains
 
