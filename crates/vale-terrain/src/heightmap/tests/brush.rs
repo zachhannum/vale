@@ -17,7 +17,9 @@ fn stamp_results_do_not_change() {
                 flow: 0.7,
                 mode,
                 level: 41000,
-                strength: 900.0,
+                // The target of the flatten mode has no noise.
+                strength: if mode == Mode::Flatten { 0.0 } else { 900.0 },
+                lower: 0.0,
                 ..raise(
                     lonlat_to_dir(40.0 + 2.0 * step as f64, 30.0 + i as f64),
                     0.5,

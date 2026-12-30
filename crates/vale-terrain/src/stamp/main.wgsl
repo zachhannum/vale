@@ -144,17 +144,35 @@ fn fs_smooth(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
     return texel(value);
 }
 
+// The height of a value of `fractal`, as `noise_offset`.
+fn noise_offset(value: f32, stamp: Stamp) -> f32 {
+    return select(stamp.lower, stamp.strength, value > 0.0) * value;
+}
+
 @fragment
 fn fs_flatten(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
     let at = texel_at(position);
     var value = level_at(at);
+    // The stamps with one seed and one scale share the noise.
+    var rough = 0.0;
+    var rough_scale = 0.0;
+    var rough_seed = 0u;
     for (var i = 0u; i < group.count; i++) {
         let stamp = group.stamps[i];
         let amount = amount_at(stamp, at);
         if amount == 0.0 {
             continue;
         }
-        value = changed(value, (stamp.level - value) * min(amount, 1.0));
+        var target_level = stamp.level;
+        if stamp.strength > 0.0 || stamp.lower > 0.0 {
+            if rough_scale != stamp.scale || rough_seed != stamp.seed {
+                rough = fractal(normalize(texel_dir(group.face, at)), stamp);
+                rough_scale = stamp.scale;
+                rough_seed = stamp.seed;
+            }
+            target_level += noise_offset(rough, stamp);
+        }
+        value = changed(value, (target_level - value) * min(amount, 1.0));
     }
     return texel(value);
 }
@@ -277,12 +295,10 @@ fn fs_push(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
 
 // The change of a noise stamp.
 fn noise_change(stamp: Stamp, at: vec2<i32>, old: f32, amount: f32) -> f32 {
-    let p = normalize(texel_dir(group.face, at));
     let height = clamp((old - stamp.relief_base) / stamp.relief_span, 0.0, 1.0);
     let gain = 1.0 - stamp.relief + stamp.relief * height;
-    let value = fractal(p, stamp);
-    let size = select(stamp.lower, stamp.strength, value > 0.0);
-    return amount * size * value * gain;
+    let value = fractal(normalize(texel_dir(group.face, at)), stamp);
+    return amount * noise_offset(value, stamp) * gain;
 }
 
 @fragment

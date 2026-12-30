@@ -38,6 +38,8 @@ pub const FLOW: std::ops::RangeInclusive<f64> = 0.01..=1.0;
 /// The limits of the rate of the flatten mode, the part of the way to the
 /// level that one stamp at full flow goes.
 pub const FLATTEN_RATE: std::ops::RangeInclusive<f64> = 0.01..=1.0;
+/// The limits of the roughness of the flatten mode, in meters.
+pub const FLATTEN_ROUGHNESS_M: std::ops::RangeInclusive<f64> = 0.0..=1000.0;
 /// The limits of the opacity of the paint mode.
 pub const OPACITY: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 /// The least strength, in meters. The most strength is the span of the
@@ -271,6 +273,12 @@ pub struct BrushSettings {
     /// The part of the way to the level that one stamp of the flatten mode
     /// goes at full flow.
     pub flatten_rate: f64,
+    /// The largest distance of the target of the flatten mode from its level,
+    /// in meters. At 0, the target is flat.
+    pub flatten_roughness_m: f64,
+    /// The size of the largest features of the noise of the flatten mode, in
+    /// kilometers.
+    pub flatten_scale_km: f64,
     /// The level that the paint mode paints.
     pub paint_level: u16,
     /// The most that one stroke of the paint mode moves a texel toward the
@@ -545,6 +553,8 @@ pub struct BrushSettings {
     /// The values of the lowest and of the highest level of the layer that
     /// the brush paints. `set_layer` sets them.
     pub value_range: (f64, f64),
+    /// The values of the layer are heights in meters.
+    pub height: bool,
     /// The radius of the world, in kilometers. The globe sets it.
     pub world_km: f64,
     /// The elevation range of the heights in meters of the settings: the
@@ -566,6 +576,8 @@ impl Default for BrushSettings {
             noise_lower_m: 1500.0,
             flatten_level: None,
             flatten_rate: 0.3,
+            flatten_roughness_m: 0.0,
+            flatten_scale_km: 100.0,
             paint_level: 32768,
             opacity: 1.0,
             terrace_step_m: 200.0,
@@ -682,6 +694,7 @@ impl Default for BrushSettings {
             ceiling_on: false,
             ceiling_m: 1000.0,
             value_range: (Elevation::default().min, Elevation::default().max),
+            height: true,
             world_km: 6371.0,
             elevation: Elevation::default(),
         }
@@ -816,6 +829,7 @@ impl BrushSettings {
     /// the ceiling move into their new limits.
     pub fn set_layer(&mut self, value_range: (f64, f64), height: bool) {
         self.value_range = value_range;
+        self.height = height;
         let (min, max) = value_range;
         self.elevation = match Elevation::new(min, max) {
             Some(range) if height => range,
@@ -832,6 +846,8 @@ impl BrushSettings {
         clamp(&mut self.strength_m, strength);
         clamp(&mut self.noise_raise_m, noise.clone());
         clamp(&mut self.noise_lower_m, noise);
+        let roughness = self.roughness_limits();
+        clamp(&mut self.flatten_roughness_m, roughness);
         clamp(&mut self.ridge_crest_m, crest);
         let (coast, depth, reach) = (
             self.coast_limits(),
@@ -880,6 +896,29 @@ impl BrushSettings {
     /// The limits of the rise and the drop of the noise mode, in meters.
     pub fn noise_limits(&self) -> std::ops::RangeInclusive<f64> {
         0.0..=self.span_m()
+    }
+
+    /// The limits of the roughness of the flatten mode, in meters.
+    pub fn roughness_limits(&self) -> std::ops::RangeInclusive<f64> {
+        self.in_span(FLATTEN_ROUGHNESS_M)
+    }
+
+    /// The largest rise and the largest drop of the noise around a flatten
+    /// level, in levels. The target of a level on land stays on land, and the
+    /// target of a level in the sea stays in the sea.
+    fn roughness(&self, level: u16) -> (f64, f64) {
+        let meters = clamped(self.flatten_roughness_m, self.roughness_limits());
+        let size = meters / self.elevation.meters_per_level();
+        if !self.height {
+            return (size, size);
+        }
+        // Sea level is land.
+        let above = f64::from(level) - f64::from(self.elevation.sea_level());
+        if above >= 0.0 {
+            (size, size.min(above))
+        } else {
+            (size.min(-above - 1.0), size)
+        }
     }
 
     /// The limits of the rise and the drop of the coastline mode, in meters.
@@ -1671,6 +1710,8 @@ impl Tip<'_> {
         );
         let coast = self.brush.coast_limits();
         let coastline = self.brush.mode == Mode::Coastline;
+        let flatten = self.brush.mode == Mode::Flatten;
+        let roughness = self.brush.roughness(self.level);
         Stamp {
             center,
             radius: self.radius,
@@ -1733,10 +1774,12 @@ impl Tip<'_> {
                 // that of the whole stroke.
                 Mode::Coastline => clamped(self.brush.coast_land_m, coast.clone()) / span,
                 Mode::Paint => self.brush.opacity.clamp(0.0, 1.0),
+                Mode::Flatten => roughness.0,
                 _ => STAMP_SPACING / span * strength,
             },
             lower: match self.brush.mode {
                 Mode::Coastline => clamped(self.brush.coast_sea_m, coast) / span,
+                Mode::Flatten => roughness.1,
                 _ => lower * STAMP_SPACING / span,
             },
             // `set_world` sets the slope, the warp strength, the scale, the
@@ -1745,8 +1788,8 @@ impl Tip<'_> {
             scale: 0.0,
             seed: 0,
             motion,
-            ridged: self.brush.noise_ridged && !coastline,
-            invert: self.brush.noise_inverted && !coastline,
+            ridged: self.brush.noise_ridged && !coastline && !flatten,
+            invert: self.brush.noise_inverted && !coastline && !flatten,
             // The relief of a coastline stamp is its detail.
             relief: if coastline {
                 clamped(self.brush.coast_detail, COAST_DETAIL)
@@ -1788,6 +1831,9 @@ pub fn set_world(
     if stamp.mode == Mode::Coastline {
         stamp.scale = clamped(brush.coast_scale_km, SCALE_KM) / world_km;
         stamp.inlet = brush.inlet(world_km);
+    }
+    if stamp.mode == Mode::Flatten {
+        stamp.scale = clamped(brush.flatten_scale_km, SCALE_KM) / world_km;
     }
     if stamp.mode == Mode::Warp {
         stamp.strength = brush.warp_km * STAMP_SPACING / world_km;
@@ -2278,6 +2324,60 @@ mod tests {
         // The rate is for the flatten mode only.
         brush.mode = Mode::Smooth;
         assert!((first_stamp(&brush, 0.8).flow - 0.8 * 0.5 * 0.3).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_flatten_stamp_has_the_roughness_and_its_scale() {
+        let mut brush = BrushSettings {
+            mode: Mode::Flatten,
+            noise_ridged: true,
+            noise_inverted: true,
+            ..BrushSettings::default()
+        };
+        brush.flatten_level = Some(brush.level(1000.0));
+        let first = |brush: &BrushSettings| {
+            let mut stamp = first_stamp(brush, FIXED_FLOW);
+            set_world(&mut stamp, brush, 1024, 1000.0, 9);
+            stamp
+        };
+        // The target is flat by default.
+        let flat = first(&brush);
+        assert_eq!((flat.strength, flat.lower), (0.0, 0.0));
+
+        brush.flatten_roughness_m = 200.0;
+        brush.flatten_scale_km = 50.0;
+        let rough = first(&brush);
+        let size = 200.0 / brush.elevation.meters_per_level();
+        assert_eq!((rough.strength, rough.lower), (size, size));
+        assert_eq!((rough.scale, rough.seed), (0.05, 9));
+        assert!(!rough.ridged && !rough.invert);
+    }
+
+    #[test]
+    fn the_roughness_does_not_move_the_flatten_target_across_sea_level() {
+        let mut brush = BrushSettings {
+            mode: Mode::Flatten,
+            flatten_roughness_m: 200.0,
+            ..BrushSettings::default()
+        };
+        let sea = brush.elevation.sea_level() as u16;
+        let size = 200.0 / brush.elevation.meters_per_level();
+        // Sea level is the lowest level of land.
+        for (level, rise, drop) in [
+            (sea, size, 0.0),
+            (sea + 10, size, 10.0),
+            (sea - 1, 0.0, size),
+            (sea - 11, 10.0, size),
+        ] {
+            brush.flatten_level = Some(level);
+            let stamp = first_stamp(&brush, FIXED_FLOW);
+            assert_eq!((stamp.strength, stamp.lower), (rise, drop), "{level}");
+        }
+        // A layer with no heights has no sea.
+        brush.set_layer((0.0, 100.0), false);
+        brush.flatten_level = Some(sea);
+        let stamp = first_stamp(&brush, FIXED_FLOW);
+        assert_eq!(stamp.strength, stamp.lower);
     }
 
     #[test]

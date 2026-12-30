@@ -2130,8 +2130,21 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             .show(ui);
         seed(ui, state);
     } else if globe.brush.mode == Mode::Flatten {
-        number::slider("Rate", &mut globe.brush.flatten_rate, FLATTEN_RATE)
+        let brush = &mut globe.brush;
+        number::slider("Rate", &mut brush.flatten_rate, FLATTEN_RATE)
             .percent()
+            .show(ui);
+        let span = brush.value_range.1 - brush.value_range.0;
+        let (scale, limits) = (brush.meters_value(1.0), brush.roughness_limits());
+        number::slider("Roughness", &mut brush.flatten_roughness_m, limits)
+            .log()
+            .smallest(10.0)
+            .factor(scale)
+            .format(|v: f64| world::value_text(v, span, &unit))
+            .show(ui);
+        number::slider("Scale", &mut brush.flatten_scale_km, SCALE_KM)
+            .log()
+            .suffix(" km")
             .show(ui);
     } else if globe.brush.mode == Mode::Paint {
         let brush = &mut globe.brush;

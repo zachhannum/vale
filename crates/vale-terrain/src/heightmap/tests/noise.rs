@@ -503,3 +503,75 @@ fn an_ocean_ridge_stamp_changes_nothing() {
     assert!(!map.end_stroke());
     assert!(all_levels(&map) == before);
 }
+
+/// A flatten stamp to 1000 m with noise of 400 levels up and 300 down.
+fn rough_flatten(center: V3, radius: f64) -> Stamp {
+    Stamp {
+        mode: Mode::Flatten,
+        level: Elevation::default().level(SEA_LEVEL + 1000.0),
+        strength: 400.0,
+        lower: 300.0,
+        ..noise_stamp(center, radius)
+    }
+}
+
+#[test]
+fn more_flatten_stamps_with_noise_settle_on_one_surface() {
+    let n = 256;
+    for (place, center) in warp_places() {
+        let stamp = rough_flatten(center, 0.2);
+        // One full stamp moves the ground to its target.
+        let once = |meters: f64| {
+            let mut map = ground_at(n, meters);
+            map.stamp(&stamp);
+            map
+        };
+        let (low, high) = (once(100.0), once(3000.0));
+        let mut more = once(100.0);
+        for _ in 0..5 {
+            more.stamp(&stamp);
+        }
+        let plan = low.stamp_plan(&stamp);
+        let level = i32::from(stamp.level);
+        let (mut up, mut down) = (0, 0);
+        for (face, x, y) in plan_texels(&plan) {
+            let falloff = Falloff::new(face, &plan.stamp, n);
+            if falloff.texel(x, y, &low.flat).unwrap_or(0.0) < 1.0 {
+                continue;
+            }
+            let at = |map: &Heightmap| map.get(face, x as i64, y as i64);
+            assert_eq!(at(&low), at(&high), "{place}: {face} {x} {y}");
+            assert_eq!(at(&low), at(&more), "{place}: {face} {x} {y}");
+            let offset = i32::from(at(&low)) - level;
+            assert!((-300..=400).contains(&offset), "{place}: {offset}");
+            up += usize::from(offset > 0);
+            down += usize::from(offset < 0);
+        }
+        assert!(up > 0 && down > 0, "{place}: {up} up, {down} down");
+    }
+}
+
+#[test]
+fn flatten_strokes_with_noise_that_touch_have_the_same_target() {
+    let n = 256;
+    for (place, center) in warp_places() {
+        // The texels under both brushes get the same level from each one.
+        let a = rough_flatten(center, 0.2);
+        let b = rough_flatten(normalize(add(center, [0.02, 0.02, 0.01])), 0.12);
+        let (mut first, mut second) = (ground_at(n, 100.0), ground_at(n, 100.0));
+        first.stamp(&a);
+        second.stamp(&b);
+        let plan = second.stamp_plan(&b);
+        let mut both = 0;
+        for (face, x, y) in plan_texels(&plan) {
+            let falloff = Falloff::new(face, &plan.stamp, n);
+            if falloff.texel(x, y, &second.flat).unwrap_or(0.0) < 1.0 {
+                continue;
+            }
+            let (x, y) = (x as i64, y as i64);
+            assert_eq!(first.get(face, x, y), second.get(face, x, y), "{place}");
+            both += 1;
+        }
+        assert!(both > 50, "{place}: {both}");
+    }
+}

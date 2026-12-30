@@ -274,9 +274,11 @@ fn stamp(center: V3, radius: f64, hardness: f64, mode: Mode) -> Stamp {
         strength: match mode {
             Mode::Shape => -0.7,
             Mode::Paint => 0.6,
+            // The target of the flatten mode has no noise.
+            Mode::Flatten => 0.0,
             _ => 3000.0,
         },
-        lower: 3000.0,
+        lower: if mode == Mode::Flatten { 0.0 } else { 3000.0 },
         talus: 0.0,
         scale: 0.1,
         seed: 1,
@@ -2985,6 +2987,42 @@ fn gpu_noise_matches_cpu_for_one_stamp() {
         }
     }
     eprintln!("one noise stamp, largest difference: {worst}");
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_flatten_with_noise_matches_cpu() {
+    for (place, lon, lat) in WARP_PLACES {
+        for (n, radius) in [(1024, 0.01), (256, 0.06), (256, 0.3)] {
+            for (hardness, strength, lower) in [
+                (0.0, 4000.0, 4000.0),
+                (0.5, 4000.0, 500.0),
+                (0.9, 0.0, 900.0),
+            ] {
+                let mut cpu = smooth_ground(n);
+                let stamps: Vec<_> = (0..12)
+                    .map(|i| Stamp {
+                        flow: 0.15,
+                        strength,
+                        lower,
+                        scale: radius,
+                        seed: 11,
+                        ..stamp(
+                            lonlat_to_dir(lon + (0.3 * radius * f64::from(i)).to_degrees(), lat),
+                            radius,
+                            hardness,
+                            Mode::Flatten,
+                        )
+                    })
+                    .collect();
+                let difference = run(&mut cpu, &stamps).difference;
+                assert!(
+                    difference <= NOISE_STROKE_TOLERANCE,
+                    "{place}, radius {radius}, rise {strength}, drop {lower}: {difference}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

@@ -284,7 +284,10 @@ mod tests {
         ("push_level", &[StampKind::Push]),
         ("river_at", &[StampKind::Ridge]),
         ("fill_at", &[StampKind::Deposit]),
-        ("fractal", &[StampKind::Noise, StampKind::Uplift]),
+        (
+            "fractal",
+            &[StampKind::Flatten, StampKind::Noise, StampKind::Uplift],
+        ),
         ("smooth_change", &[StampKind::Smooth]),
         ("terrace_change", &[StampKind::Terrace]),
         ("shape_change", &[StampKind::Shape]),
