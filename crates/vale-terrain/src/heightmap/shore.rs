@@ -127,9 +127,13 @@ struct Parts {
 #[derive(Default)]
 pub(super) struct ShoreCache(Mutex<Parts>);
 
-fn chord(a: V3, b: V3) -> f64 {
+fn chord2(a: V3, b: V3) -> f64 {
     let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-    dot(d, d).sqrt()
+    dot(d, d)
+}
+
+fn chord(a: V3, b: V3) -> f64 {
+    chord2(a, b).sqrt()
 }
 
 fn angle_of(chord: f64) -> f64 {
@@ -147,6 +151,8 @@ impl Heightmap {
         let texel = FRAC_PI_2 / self.n as f64;
         // No texel farther than this from the shore changes.
         let limit = 2.0 * stamp.strength.max(stamp.lower).max(0.0) + 2.0 * texel;
+        // The shader gets the same 32-bit limit.
+        let limit = f64::from(limit as f32);
         let mut fresh = Parts::default();
         let mut kept = (self.shore.0.lock()).unwrap_or_else(PoisonError::into_inner);
         // With no stroke, each stamp reads new ground.
@@ -361,19 +367,25 @@ impl Heightmap {
                     .into_iter()
                     .fold(0.0, f64::max);
                 let least = (points.iter())
-                    .map(|&p| chord(center, p))
-                    .fold(f64::INFINITY, f64::min);
+                    .map(|&p| chord2(center, p))
+                    .fold(f64::INFINITY, f64::min)
+                    .sqrt();
                 near.clear();
                 if least <= limit + radius {
                     let reach = least + 2.0 * radius + 1e-12;
-                    near.extend(points.iter().filter(|&&p| chord(center, p) <= reach));
+                    near.extend(
+                        points
+                            .iter()
+                            .filter(|&&p| chord2(center, p) <= reach * reach),
+                    );
                 }
                 for y in y0..y1 {
                     for x in x0..x1 {
                         let p = self.texel_dir(face, x, y);
                         let d = (near.iter())
-                            .map(|&q| chord(p, q))
-                            .fold(f64::INFINITY, f64::min);
+                            .map(|&q| chord2(p, q))
+                            .fold(f64::INFINITY, f64::min)
+                            .sqrt();
                         let d = if d.is_finite() { angle_of(d) } else { limit };
                         any |= d < limit;
                         let land = f64::from(self.level_before(face, x, y)) >= sea;

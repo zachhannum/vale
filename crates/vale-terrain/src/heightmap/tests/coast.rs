@@ -2,71 +2,138 @@
 
 use super::*;
 
-/// A coastline stamp with a band of 300 meters, on a face with `n` texels
-/// along one side.
+/// The largest move of the shore by the stamps of `coast_stamp`, in texel
+/// steps: toward the sea and toward the land.
+const MOVES: [f64; 2] = [12.0, 9.0];
+
+/// A coastline stamp with a shore that moves by `MOVES` at most, on a face
+/// with `n` texels along one side.
 fn coast_stamp(n: usize, center: V3) -> Stamp {
-    let band = 300.0 / Elevation::default().meters_per_level();
+    let step = FRAC_PI_2 / n as f64;
     Stamp {
         mode: Mode::Coastline,
-        strength: band,
-        lower: band,
+        strength: MOVES[0] * step,
+        lower: MOVES[1] * step,
+        scale: 16.0 * step,
         seed: 7,
         ..raise(center, 0.2)
     }
-    .with_scale_for(n)
 }
 
-impl Stamp {
-    /// The stamp with features of 16 texel steps on a face with `n`
-    /// texels along one side.
-    fn with_scale_for(self, n: usize) -> Stamp {
-        Stamp {
-            scale: 16.0 * FRAC_PI_2 / n as f64,
-            ..self
-        }
-    }
-}
-
-#[test]
-fn a_coastline_stamp_moves_each_texel_to_its_target() {
-    let n = 256;
-    for (place, center) in warp_places() {
-        let mut map = ground_at(n, 20.0);
-        let old = f64::from(map.get(0, 0, 0));
-        let sea = f64::from(Elevation::default().sea_level());
-        let stamp = coast_stamp(n, center);
-        let plan = map.stamp_plan(&stamp);
-        let octaves = noise_octaves(plan.stamp.scale, n);
-        map.stamp(&stamp);
-        let (mut land, mut water) = (0, 0);
-        for (face, x, y) in plan_texels(&plan) {
-            let falloff = Falloff::new(face, &plan.stamp, n);
-            let amount = falloff.texel(x, y, &map.flat).unwrap_or(0.0);
-            let p = map.texel_dir(face, x, y);
-            let target = coast_level(
-                old,
-                sea,
-                fractal_with(p, &plan.stamp, octaves, plan.stamp.relief),
-                &plan.stamp,
-            );
-            let expected = (old + (target - old) * amount.min(1.0)).round();
-            let level = f64::from(map.get(face, x as i64, y as i64));
-            assert_eq!(level, expected, "{place}: {face} {x} {y}");
-            if amount >= 1.0 {
-                land += usize::from(level >= sea);
-                water += usize::from(level < sea);
+/// Ground with a slope of `slope` levels for each texel step, and with a wavy
+/// shore through the place at longitude `lon` and latitude `lat`.
+fn sloped_coast(n: usize, (lon, lat): (f64, f64), slope: f64) -> Heightmap {
+    let mut map = Heightmap::with_tile_size(n, 32, 0);
+    let sea = f64::from(Elevation::default().sea_level());
+    let center = lonlat_to_dir(lon, lat);
+    let north = lonlat_to_dir(lon, lat + 90.0);
+    let east = cross(north, center);
+    let step = FRAC_PI_2 / n as f64;
+    for face in 0..FACES {
+        for y in 0..n {
+            for x in 0..n {
+                let p = map.texel_dir(face, x, y);
+                let wave = 0.04 * (dot(p, east) * 20.0).sin();
+                let d = (dot(p, north) + wave) / step;
+                let level = (sea + slope * d).round().clamp(0.0, 65535.0);
+                map.set(face, x, y, level as u16);
             }
         }
-        // The coast gets new land and new sea.
-        assert!(land > 100 && water > 100, "{place}: {land} {water}");
+    }
+    map
+}
+
+/// The distance to the shore at a texel of the field of `plan`, in texel
+/// steps, or `None` with no shore near it.
+fn shore_of(map: &Heightmap, plan: &StampPlan, face: usize, x: usize, y: usize) -> Option<Shore> {
+    let field = plan.shore.as_ref().expect("a coastline stamp has a shore");
+    let tile = field.tile(map.tile_index(face, x, y))?;
+    Some(field.shore(tile, map.offset(x, y)))
+}
+
+#[test]
+fn a_coastline_stamp_moves_the_shore_by_a_distance_at_any_slope() {
+    let n = 256;
+    let sea = Elevation::default().sea_level() as u16;
+    for place in [(10.0, 10.0), (45.0, 0.0), (45.0, 35.264)] {
+        let stamp = coast_stamp(n, lonlat_to_dir(place.0, place.1));
+        let mut shores = Vec::new();
+        for slope in [2.0, 20.0, 400.0] {
+            let mut map = sloped_coast(n, place, slope);
+            let before = map.snapshot();
+            let plan = map.stamp_plan(&stamp);
+            map.begin_stroke();
+            for _ in 0..3 {
+                map.stamp(&stamp);
+            }
+            let (mut land, mut water) = (0, 0);
+            let mut shore = Vec::new();
+            for (face, x, y) in plan_texels(&plan) {
+                let (old, new) = (before.texel(face, x, y), map.texel(face, x, y));
+                shore.push(new >= sea);
+                if (old >= sea) == (new >= sea) {
+                    continue;
+                }
+                let d = shore_of(&map, &plan, face, x, y).expect("a shore near it");
+                let steps = d.distance.abs() / (FRAC_PI_2 / n as f64);
+                let most = if new >= sea { MOVES[0] } else { MOVES[1] };
+                assert!(steps <= most + 0.01, "{place:?} {slope}: {steps}");
+                land += usize::from(new >= sea);
+                water += usize::from(new < sea);
+            }
+            assert!(land > 50 && water > 50, "{place:?} {slope}: {land} {water}");
+            shores.push(shore);
+        }
+        // The shore of a gentle slope and that of a steep slope are the same,
+        // except where the levels of the ground round it.
+        for other in &shores[1..] {
+            let count = shores[0].iter().zip(other).filter(|(a, b)| a != b).count();
+            assert!(count * 100 < shores[0].len(), "{place:?}: {count}");
+        }
     }
 }
 
 #[test]
-fn a_coastline_stamp_leaves_high_land_and_the_deep_floor() {
+fn the_shore_field_has_the_distance_to_the_nearest_shore_across_a_face_edge() {
+    let n = 128;
+    let step = FRAC_PI_2 / n as f64;
+    let sea = Elevation::default().sea_level() as u16;
+    for place in [(45.0, 0.0), (45.0, 35.264), (0.0, 0.0)] {
+        // A round island on level sea.
+        let center = lonlat_to_dir(place.0, place.1);
+        let mut map = Heightmap::with_tile_size(n, 32, sea - 100);
+        for face in 0..FACES {
+            for y in 0..n {
+                for x in 0..n {
+                    if angle(map.texel_dir(face, x, y), center) < 6.0 * step {
+                        map.set(face, x, y, sea + 99);
+                    }
+                }
+            }
+        }
+        let plan = map.stamp_plan(&coast_stamp(n, center));
+        let mut count = 0;
+        for (face, x, y) in plan_texels(&plan) {
+            let Some(shore) = shore_of(&map, &plan, face, x, y) else {
+                continue;
+            };
+            let real = 6.0 - angle(map.texel_dir(face, x, y), center) / step;
+            // A texel step is shorter at the side of a face.
+            if real.abs() < 2.0 * MOVES[0] {
+                let d = shore.distance / step;
+                assert!((d - real).abs() < 1.0, "{place:?}: {d} {real}");
+                count += 1;
+            }
+        }
+        assert!(count > 200, "{place:?}: {count}");
+    }
+}
+
+#[test]
+fn a_coastline_stamp_leaves_ground_with_no_shore_near_it() {
     let n = 128;
     let center = lonlat_to_dir(10.0, 10.0);
-    for meters in [601.0, 2000.0, -601.0, -4000.0] {
+    for meters in [2.0, 2000.0, -2.0, -4000.0] {
         let mut map = ground_at(n, meters);
         let before = all_levels(&map);
         assert!(!stroke(&mut map, coast_stamp(n, center)), "{meters}");
@@ -74,59 +141,28 @@ fn a_coastline_stamp_leaves_high_land_and_the_deep_floor() {
     }
 }
 
-/// The stamp of `coast_stamp` moves the shore by 300 m at most. Land
-/// higher than that does not rise, and sea floor deeper than that does
-/// not drop.
 #[test]
-fn a_coastline_stamp_does_not_raise_the_land_behind_the_coast() {
+fn a_second_pass_in_a_coastline_stroke_adds_no_more_change() {
     let n = 128;
     let center = lonlat_to_dir(10.0, 10.0);
-    for meters in [301.0, 450.0, 599.0, -301.0, -450.0, -599.0] {
-        let mut map = ground_at(n, meters);
-        let old = map.get(0, 0, 0);
-        map.stamp(&coast_stamp(n, center));
-        let levels = all_levels(&map);
-        if meters > 0.0 {
-            assert!(levels.iter().all(|&l| l <= old), "{meters}");
-        } else {
-            assert!(levels.iter().all(|&l| l >= old), "{meters}");
-        }
-    }
-}
-
-#[test]
-fn a_held_coastline_stroke_does_not_add_up() {
-    let n = 128;
-    let stamp = Stamp {
-        flow: 0.3,
-        ..coast_stamp(n, lonlat_to_dir(10.0, 10.0))
-    };
-    let mut map = ground_at(n, 20.0);
-    let start = f64::from(map.get(0, 0, 0));
-    let sea = f64::from(Elevation::default().sea_level());
-    let plan = map.stamp_plan(&stamp);
-    let octaves = noise_octaves(plan.stamp.scale, n);
+    let mut map = sloped_coast(n, (10.0, 10.0), 20.0);
+    let stamp = coast_stamp(n, center);
+    let before = all_levels(&map);
     map.begin_stroke();
     for _ in 0..100 {
         map.stamp(&stamp);
     }
-    assert!(map.end_stroke());
-    // Each texel is between its start and its target.
-    let mut reached = 0;
-    for (face, x, y) in plan_texels(&plan) {
-        let p = map.texel_dir(face, x, y);
-        let target = coast_level(
-            start,
-            sea,
-            fractal_with(p, &plan.stamp, octaves, plan.stamp.relief),
-            &plan.stamp,
-        );
-        let level = f64::from(map.get(face, x as i64, y as i64));
-        let (low, high) = (start.min(target), start.max(target));
-        assert!((low - 1.0..=high + 1.0).contains(&level), "{face} {x} {y}");
-        reached += usize::from((level - target).abs() <= 1.0 && level != start);
+    let once = all_levels(&map);
+    for _ in 0..100 {
+        map.stamp(&stamp);
     }
-    assert!(reached > 100, "{reached}");
+    assert!(once != before);
+    // The rounding of the levels can stop a texel one level short.
+    let changed = once
+        .iter()
+        .zip(all_levels(&map))
+        .filter(|(a, b)| a.abs_diff(*b) > 1);
+    assert_eq!(changed.count(), 0);
 }
 
 /// Inlets that reach far up the valley of `valley`, about two texels
@@ -156,7 +192,7 @@ fn inlet_stamp(kind: InletKind, lon: f64, radius: f64) -> Stamp {
 fn coast_targets(map: &Heightmap, stamp: &Stamp, start: &[u16]) -> Vec<(usize, f64)> {
     let n = map.face_size();
     let plan = map.stamp_plan(stamp);
-    let octaves = noise_octaves(plan.stamp.scale, n);
+    let octaves = mode_octaves(Mode::Coastline, plan.stamp.scale, n);
     let sea = f64::from(Elevation::default().sea_level());
     let channels = map.channels().map(|c| &**c);
     let window = map.window().map(|w| &**w);
@@ -164,14 +200,15 @@ fn coast_targets(map: &Heightmap, stamp: &Stamp, start: &[u16]) -> Vec<(usize, f
     for (face, x, y) in plan_texels(&plan) {
         assert_eq!(face, 0, "the stamp is on face 0");
         let p = map.texel_dir(face, x, y);
-        let value = fractal_with(p, &plan.stamp, octaves, plan.stamp.relief);
+        let value = coast_noise(p, &plan.stamp, octaves);
+        let shore = shore_of(map, &plan, face, x, y);
         let texel = FRAC_PI_2 / n as f64;
         let fjord = stamp.inlet.kind == InletKind::Fjord;
         let lines = lines_at(channels, window, (face, x, y, n), p, fjord);
         let near = lines.map(|(l, bin)| (l, inlet_curves(&plan.stamp, l, bin, texel)));
         let lines = near.as_ref().map(|(l, near)| (*l, &near[..]));
         let start = f64::from(start[y * n + x]);
-        let target = coast_target(start, sea, value, &plan.stamp, lines, p, texel);
+        let target = coast_target(start, sea, value, shore, &plan.stamp, lines, p, texel);
         targets.push((y * n + x, target));
     }
     targets
@@ -351,15 +388,15 @@ fn one_undo_step_takes_back_a_coastline_stroke_with_inlets() {
     assert!(face_levels(&map) == before);
 }
 
-/// The texels of face 0 that a coastline stamp with a change of one
-/// level takes from land to the sea, and those that it lowers from more
+/// The texels of face 0 that a coastline stamp with no move
+/// of the shore takes from land to the sea, and those that it lowers from more
 /// than 300 meters above sea level.
 fn inlet_cuts(kind: InletKind, lon: f64) -> (usize, usize) {
     let mut map = valley();
     let before = face_levels(&map);
     map.stamp(&Stamp {
-        strength: 1.0,
-        lower: 1.0,
+        strength: 0.0,
+        lower: 0.0,
         ..inlet_stamp(kind, lon, 0.2)
     });
     let sea = Elevation::default().sea_level() as u16;
@@ -417,7 +454,7 @@ fn block(x0: usize, y0: usize, x1: usize, y1: usize) -> TexelRect {
 }
 
 #[test]
-fn a_hole_inland_goes_back_to_sea_level_and_new_water_at_the_sea_stays() {
+fn a_hole_inland_becomes_low_land_and_new_water_at_the_sea_stays() {
     let mut map = coast_ground();
     let e = Elevation::default();
     map.begin_stroke();
@@ -426,7 +463,11 @@ fn a_hole_inland_goes_back_to_sea_level_and_new_water_at_the_sea_stays() {
     set_block(&mut map, 0, block(16, 30, 24, 34), -10.0);
     let rects = map.fill_coast_holes();
     assert!(!rects.is_empty());
-    assert_eq!(map.get(0, 62, 62), e.sea_level() as u16);
+    let low = map.get(0, 62, 62);
+    assert!(
+        (e.sea_level() as u16..=e.level(20.0)).contains(&low),
+        "{low}"
+    );
     assert_eq!(map.get(0, 20, 32), e.level(-10.0));
     // One undo step takes back the stroke and the fill.
     assert!(map.end_stroke());
@@ -459,8 +500,8 @@ fn the_fill_crosses_a_face_edge() {
     map.set(0, 127, 40, e.level(-10.0));
     map.set(face, x, y, e.level(-10.0));
     map.fill_coast_holes();
-    assert_eq!(map.get(0, 127, 40), e.sea_level() as u16);
-    assert_eq!(map.texel(face, x, y), e.sea_level() as u16);
+    assert!(u32::from(map.get(0, 127, 40)) >= e.sea_level());
+    assert!(u32::from(map.texel(face, x, y)) >= e.sea_level());
     map.end_stroke();
 
     // New water beside water of the next face stays.
@@ -488,4 +529,22 @@ fn a_stroke_with_no_holes_has_no_fill() {
     // Outside a stroke, nothing changes.
     set_block(&mut map, 0, block(60, 60, 66, 64), -10.0);
     assert!(map.fill_coast_holes().is_empty());
+}
+
+#[test]
+fn a_small_part_of_the_sea_that_new_land_cuts_off_becomes_land() {
+    let mut map = coast_ground();
+    let e = Elevation::default();
+    map.begin_stroke();
+    // A bar of land in front of a bay of 6 by 10 texels. The sea of the face
+    // stays on the other side of the bar.
+    set_block(&mut map, 0, block(8, 40, 10, 52), 10.0);
+    set_block(&mut map, 0, block(10, 40, 16, 41), 10.0);
+    set_block(&mut map, 0, block(10, 51, 16, 52), 10.0);
+    map.fill_coast_holes();
+    assert!(u32::from(map.get(0, 12, 46)) >= e.sea_level());
+    assert_eq!(map.get(0, 4, 46), e.level(-100.0));
+    assert!(map.end_stroke());
+    assert!(map.undo());
+    assert!(all_levels(&map) == all_levels(&coast_ground()));
 }

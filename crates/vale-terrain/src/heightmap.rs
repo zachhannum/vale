@@ -12,7 +12,7 @@ use crate::bands::Bands;
 use crate::basin::BasinCut;
 use crate::channel::{
     ChannelCurve, ChannelCut, ChannelLines, ChannelShape, REFERENCE_AREA_KM2, SMALLEST_STEP,
-    channel_size, smoothstep,
+    smoothstep,
 };
 use crate::cube::{Elevation, FACES, face_dir, face_of, unwarp, warp};
 use crate::erode::ErodeStep;
@@ -46,11 +46,10 @@ use noise::{
     push_offset, texel_index, warp_offset,
 };
 #[cfg(test)]
-use noise::{WARP_MARGIN, coast_level, noise_octaves};
+use noise::{WARP_MARGIN, noise_octaves};
 pub(crate) use noise::{
-    brush_rect, coast_gain, coast_noise, coast_target, falloff, floor, fractal, fractal_with, hash,
-    inlet_curves, mode_octaves, noise_relief, noise3, noise3x, shape_level, terrace_level,
-    uplift_rate,
+    brush_rect, coast_gain, coast_noise, coast_target, falloff, floor, fractal, hash, inlet_curves,
+    mode_octaves, noise_relief, noise3, noise3x, shape_level, terrace_level, uplift_rate,
 };
 #[cfg(feature = "gpu")]
 pub(crate) use noise::{grain_axis, inlet_ring};

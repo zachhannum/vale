@@ -2747,21 +2747,22 @@ fn gpu_push_leaves_flat_ground_flat() {
     assert!(levels(&cpu).iter().all(|&l| l == 30000));
 }
 
-/// Ground that rises and falls by 1000 levels around sea level.
+/// Ground that rises and falls by 1000 levels around sea level, with a shore
+/// near each place.
 fn coastline_ground(n: usize) -> Heightmap {
     let sea = f64::from(Elevation::default().sea_level());
     ground(n, |d| {
-        let hill = 700.0 * (9.0 * d[0] + 1.0).sin() * (7.0 * d[1]).cos();
-        (sea + hill + 300.0 * (11.0 * d[2] + d[0]).sin()).round() as u16
+        let hill = 700.0 * (70.0 * d[0] + 1.0).sin() * (60.0 * d[1]).cos();
+        (sea + hill + 300.0 * (80.0 * d[2] + d[0]).sin()).round() as u16
     })
 }
 
-/// A coastline stamp with a band of 2000 levels.
+/// A coastline stamp that moves the shore by a part of its radius.
 fn coastline(center: V3, radius: f64, hardness: f64) -> Stamp {
     Stamp {
-        strength: 2000.0,
-        lower: 1500.0,
-        scale: radius,
+        strength: 0.3 * radius,
+        lower: 0.2 * radius,
+        scale: 0.5 * radius,
         seed: 11,
         ..stamp(center, radius, hardness, Mode::Coastline)
     }

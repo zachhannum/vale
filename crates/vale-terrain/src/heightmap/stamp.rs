@@ -19,6 +19,7 @@ impl Heightmap {
             let scale = f64::from(stamp.scale.max(2.0 * step) as f32);
             let strength = match stamp.mode {
                 Mode::Warp => stamp.strength.clamp(0.0, radius),
+                Mode::Coastline => f64::from(stamp.strength.max(0.0) as f32),
                 _ => stamp.strength,
             };
             (strength, scale)
@@ -48,6 +49,10 @@ impl Heightmap {
             Mode::Coastline => round(coast_gain(stamp)),
             _ => stamp.relief,
         };
+        let lower = match stamp.mode {
+            Mode::Coastline => round(stamp.lower.max(0.0)),
+            _ => stamp.lower,
+        };
         let rects = std::array::from_fn(|face| brush_rect(self.n, face, stamp.center, radius));
         let shore =
             (stamp.mode == Mode::Coastline).then(|| Arc::new(self.shore_field(stamp, &rects)));
@@ -56,6 +61,7 @@ impl Heightmap {
                 radius,
                 talus,
                 strength,
+                lower,
                 scale,
                 relief,
                 inlet,

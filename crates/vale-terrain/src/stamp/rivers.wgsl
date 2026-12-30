@@ -449,64 +449,66 @@ fn lowered(source: u32, bin: u32, p: vec3<f32>, old: f32, rate: f32, depth: f32)
     return low;
 }
 
-// The floor, the weight, and the halo of the inlets at a texel so far, and
-// the noise of the walls of the fjords once a fjord reaches the texel.
+// The floor and the weight of the inlets at a texel so far, and the noise of
+// the walls and of the length once an inlet reaches the texel.
 struct InletCut {
     floor: f32,
     most: f32,
-    halo: f32,
     wall: f32,
-    has_wall: bool,
+    length: f32,
+    has_noise: bool,
 }
 
 // Adds the inlet of one curve to `cut`, as in `coast_target`.
 fn inlet_of(c: Curve, p: vec3<f32>, start: f32, stamp: Stamp, cut: ptr<function, InletCut>) {
     let q = nearest(c, p);
     let sea = f32(group.sea);
-    let reference = group.channel.y * INLET_REFERENCE;
-    let size = channel_size(q.z);
-    let grow = max(sqrt(sqrt(max(q.z, 0.0) / reference)), INLET_LEAST_WIDTH);
+    let part_of_reference = max(q.z, 1e-30) / (group.channel.y * INLET_REFERENCE);
+    let grow = max(sqrt(sqrt(part_of_reference)), INLET_LEAST_WIDTH);
     var width = max(stamp.inlet_width * grow, group.texel);
-    let k = 1.0 - smooth_between(0.0, max(stamp.inlet_reach * size, 1.0), q.y - sea);
-    var bottom: f32;
-    var weight: f32;
-    if stamp.inlet == FJORD {
-        if k <= 0.0 {
-            return;
-        }
-        width *= FJORD_HEAD + (1.0 - FJORD_HEAD) * sqrt(k);
-        (*cut).halo = max((*cut).halo, k * (1.0 - smooth_between(0.0, FJORD_HALO * width, q.x)));
-        if q.x >= (1.0 + FJORD_WALL) * width {
-            return;
-        }
-        if !(*cut).has_wall {
-            var noise = stamp;
-            noise.scale = FJORD_WALL_SCALE * stamp.inlet_width;
-            noise.seed = stamp.seed ^ FJORD_WALL_SALT;
-            noise.octaves = FJORD_WALL_OCTAVES;
-            noise.ridged = 0u;
-            noise.grain = 0.0;
-            (*cut).wall = fractal_with(p, noise, COAST_GAIN);
-            (*cut).has_wall = true;
-        }
-        let d = q.x + FJORD_WALL * width * (*cut).wall;
-        let across = 1.0 - smooth_between(0.6 * width, width, d);
-        bottom = q.y - (q.y - sea + stamp.inlet_depth * size) * k;
-        weight = across * min(2.0 * k, 1.0);
-    } else {
-        let t = min(q.x / width, 1.0);
-        let across = (1.0 - t * t) * (1.0 - t * t);
-        bottom = sea - stamp.inlet_depth * size;
-        weight = across * k;
+    if q.x >= INLET_EDGE * width {
+        return;
     }
+    if !(*cut).has_noise {
+        var noise = stamp;
+        noise.scale = INLET_WALL_SCALE * stamp.inlet_width;
+        noise.seed = stamp.seed ^ INLET_WALL_SALT;
+        noise.octaves = INLET_WALL_OCTAVES;
+        noise.ridged = 0u;
+        noise.grain = 0.0;
+        (*cut).wall = fractal_with(p, noise, COAST_GAIN);
+        let scale = INLET_LENGTH_SCALE * stamp.inlet_width;
+        (*cut).length = noise3(p / scale, stamp.seed ^ INLET_LENGTH_SALT).x;
+        (*cut).has_noise = true;
+    }
+    // The steps of `inlet_size` and `inlet_part`.
+    let size = clamp(1.0 + ln_precise(part_of_reference) / 6.907755278982137, 0.0, 1.0);
+    let length = INLET_BASE + INLET_SIZE * size + INLET_VARY * (*cut).length;
+    let part = clamp(length, 0.0, INLET_LONGEST);
+    let reach = max(stamp.inlet_reach * part, 1.0);
+    let k = (1.0 - smooth_between(0.0, reach, q.y - sea)) * smooth_between(0.0, INLET_FULL, part);
+    if k <= 0.0 {
+        return;
+    }
+    var shape = RIA_SHAPE;
+    var flare = k * k * k;
+    if stamp.inlet == FJORD {
+        shape = FJORD_SHAPE;
+        flare = k;
+    }
+    width *= shape.x + (1.0 - shape.x) * flare;
+    let d = q.x + shape.y * width * (*cut).wall;
+    let across = 1.0 - smooth_between(shape.z * width, width, d);
+    let bottom = q.y - (q.y - sea + stamp.inlet_depth * (0.5 + 0.5 * size)) * k;
+    let weight = across * min(2.0 * k, 1.0);
     (*cut).floor = min((*cut).floor, start - max(start - bottom, 0.0) * weight);
     (*cut).most = max((*cut).most, weight);
 }
 
-// The floor, the weight, and the halo of the inlets of the curves near the
-// bin of a texel, from the level at the start of the stroke. The steps are
+// The floor and the weight of the inlets of the curves near the bin of a
+// texel, from the level at the start of the stroke. The steps are
 // those of `coast_target`.
-fn inlet_cut(lines: u32, bin: u32, p: vec3<f32>, start: f32, stamp: Stamp) -> vec3<f32> {
+fn inlet_cut(lines: u32, bin: u32, p: vec3<f32>, start: f32, stamp: Stamp) -> vec2<f32> {
     // The fjords follow the straightened lines.
     var source = lines;
     if stamp.inlet == FJORD {
@@ -536,7 +538,7 @@ fn inlet_cut(lines: u32, bin: u32, p: vec3<f32>, start: f32, stamp: Stamp) -> ve
             for (var i = window_index[slot]; i < window_index[slot + 1u]; i++) {
                 inlet_of(curve_of(source, window_index[items + i]), p, start, stamp, &cut);
             }
-            return vec3<f32>(cut.floor, cut.most, cut.halo);
+            return vec2<f32>(cut.floor, cut.most);
         }
     }
     // With no table, the bins of the ring around the bin, as in
@@ -554,7 +556,7 @@ fn inlet_cut(lines: u32, bin: u32, p: vec3<f32>, start: f32, stamp: Stamp) -> ve
             }
         }
     }
-    return vec3<f32>(cut.floor, cut.most, cut.halo);
+    return vec2<f32>(cut.floor, cut.most);
 }
 
 // The set and the bin of the channel lines at a texel. The window comes
