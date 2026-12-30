@@ -26,10 +26,10 @@ use crate::globe::brush::{
     COMPRESS_FEATHER_LIMITS, COMPRESS_TARGET_LIMITS, DEPOSITION, EROSION, FLATTEN_RATE,
     FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, FOLDS_SKEW, FOLDS_UNEVEN, HILL_BEND, HILL_LENGTH,
     HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM,
-    LAND_ROUGHNESS_LIMITS, NOISE_GRAIN, OPACITY as BRUSH_OPACITY, RIDGE_HILLS, RIDGE_MAGMA,
-    RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, RIVER_BENDS, RIVER_SIZE, SCALE_KM,
-    SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG,
-    TERRACE_STEP_M, TILT_ANGLES, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM,
+    LAND_ROUGHNESS_LIMITS, LAND_SHELF_NOISE_LIMITS, NOISE_GRAIN, OPACITY as BRUSH_OPACITY,
+    RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, RIVER_BENDS,
+    RIVER_SIZE, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE,
+    TALUS_DEG, TERRACE_STEP_M, TILT_ANGLES, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM,
     range_spacing_limits, shape_text,
 };
 use crate::globe::combine::PolygonMode;
@@ -110,9 +110,10 @@ pub const COMPRESS_FEATHER: &str = "Feather";
 /// layers go down.
 pub const TILT: &str = "Tilt";
 pub const TILT_DIRECTION: &str = "Direction";
-/// The name of the land mode of the brush, and of its setting.
+/// The name of the land mode of the brush, and of its settings.
 pub const LAND: &str = "Land";
 pub const ROUGHNESS: &str = "Roughness";
+pub const SHELF_NOISE: &str = "Shelf noise";
 /// The name of the coastline mode of the brush, and of its inlets.
 pub const COASTLINE: &str = "Coastline";
 pub const INLETS: &str = "Inlets";
@@ -2391,6 +2392,10 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
     if globe.brush.mode == Mode::Land {
         let roughness = &mut globe.brush.land_roughness;
         number::slider(ROUGHNESS, roughness, LAND_ROUGHNESS_LIMITS)
+            .percent()
+            .show(ui);
+        let noise = &mut globe.brush.land_shelf_noise;
+        number::slider(SHELF_NOISE, noise, LAND_SHELF_NOISE_LIMITS)
             .percent()
             .show(ui);
     }

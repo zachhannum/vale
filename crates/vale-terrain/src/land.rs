@@ -5,7 +5,7 @@
 //! painted area, and with a roughness above 0, noise moves it.
 
 use crate::area::{AreaGrid, Plane, euclid, flood, transposed};
-use crate::coast::CoastProfile;
+use crate::coast::{CoastProfile, Shelf};
 use crate::cube::{Elevation, FACES};
 use crate::heightmap::{Heightmap, Limits, TexelRect, noise3, noise3x};
 use crate::line::smoothstep;
@@ -15,6 +15,9 @@ use crate::par;
 /// The range of the roughness, and its default.
 pub const LAND_ROUGHNESS_RANGE: (f64, f64) = (0.0, 1.0);
 pub const LAND_ROUGHNESS: f64 = 0.0;
+/// The range of the noise of the shelf, and its default.
+pub const LAND_SHELF_NOISE_RANGE: (f64, f64) = (0.0, 1.0);
+pub const LAND_SHELF_NOISE: f64 = 0.4;
 /// The most cells of the grid of the area.
 const MOST_NODES: f64 = 3_000_000.0;
 /// The largest move of the shore, and the size of the largest bays, in brush
@@ -46,6 +49,21 @@ const SWELL_KM: f64 = 140.0;
 /// kilometers.
 const WIDE: f64 = 0.6;
 const WIDE_KM: f64 = 260.0;
+/// The size of the largest features of the noise of the shelf, in widths of
+/// the shelf, and the weight of each octave relative to the one before it, for
+/// the edge and for the floor. A larger weight at the edge breaks the slope
+/// into lumps.
+const SHELF_SIZE: f64 = 2.0;
+const EDGE_GAIN: f64 = 0.5;
+const BANK_GAIN: f64 = 0.55;
+/// How far the full noise moves the edge of the shelf, in widths of the
+/// shelf, and how much it changes the depth of the shelf.
+const SHELF_EDGE: f64 = 0.9;
+const SHELF_DEPTH: f64 = 0.7;
+/// The smallest width of the shelf relative to its profile.
+const SHELF_LEAST: f64 = 0.15;
+const SALT_EDGE: u32 = 0x4a0b_c6e1;
+const SALT_BANK: u32 = 0x0d57_39f3;
 const SALT_BAY: u32 = 0x51a7_c0a5;
 const SALT_BEND: u32 = 0x3d95_70e1;
 const SALT_INLET: u32 = 0x64f2_0b8d;
@@ -66,6 +84,8 @@ pub struct LandArea {
     /// 0 keeps the shore on the edge of the area. 1 gives the largest bays
     /// and capes.
     pub roughness: f64,
+    /// 0 gives a smooth shelf. 1 gives the most uneven edge and floor.
+    pub shelf_noise: f64,
     pub seed: u32,
     /// The radius of the world, in kilometers.
     pub world_km: f64,
@@ -95,6 +115,8 @@ pub struct Land {
     shore: Vec<f64>,
     profile: CoastProfile,
     octaves: u32,
+    /// The octaves of the noise of the shelf.
+    shelf_octaves: u32,
     elevation: Elevation,
 }
 
@@ -115,6 +137,8 @@ impl Land {
         let (low, high) = LAND_ROUGHNESS_RANGE;
         let area = LandArea {
             roughness: area.roughness.clamp(low, high),
+            shelf_noise: (area.shelf_noise)
+                .clamp(LAND_SHELF_NOISE_RANGE.0, LAND_SHELF_NOISE_RANGE.1),
             world_km: area.world_km.max(1.0),
             radius: area.radius.max(1e-6),
             ..area
@@ -123,7 +147,8 @@ impl Land {
         let elevation = map.elevation();
         let profile = CoastProfile::new(area.radius * area.world_km);
         let deepest = elevation.min.abs().max(elevation.max.abs());
-        let reach = profile.reach_km(deepest, 1.0 + WIDE) / area.world_km;
+        let reach =
+            profile.reach_km(deepest, 1.0 + WIDE + SHELF_EDGE * area.shelf_noise) / area.world_km;
         let pad = area.bay_depth() + reach.min(1.0) + 4.0 * texel;
         let grid = AreaGrid::new(
             Plane::whole(middle(&area.rings)),
@@ -145,9 +170,11 @@ impl Land {
         }
         let edge = Edge::new(&area.rings, &grid);
         // The noise has features down to two texels.
-        let smallest = (BAY_SIZE * area.radius / (2.0 * texel)).max(1.0);
+        let octaves =
+            |size: f64| ((size / (2.0 * texel)).max(1.0).log2().floor() as u32 + 1).min(10);
         let mut land = Land {
-            octaves: (smallest.log2().floor() as u32 + 1).min(10),
+            octaves: octaves(BAY_SIZE * area.radius),
+            shelf_octaves: octaves(SHELF_SIZE * profile.shelf_km / area.world_km),
             area,
             grid,
             edge,
@@ -282,6 +309,32 @@ impl Land {
         d + most * fade * (bays + sea * INLET_DEPTH * inlet).clamp(-1.0, 1.0)
     }
 
+    /// The change of the width and of the depth of the shelf at `p` by its
+    /// noise.
+    fn uneven(&self, p: V3) -> [f64; 2] {
+        let part = self.area.shelf_noise;
+        if part <= 0.0 {
+            return [0.0; 2];
+        }
+        let size = SHELF_SIZE * self.profile.shelf_km / self.area.world_km;
+        let sum = |salt: u32, gain: f64| {
+            let mut q = turned(scale(p, 1.0 / size));
+            let (mut sum, mut total, mut weight) = (0.0, 0.0, 1.0);
+            for octave in 0..self.shelf_octaves {
+                let salt = salt ^ octave.wrapping_add(1).wrapping_mul(0x6d2b_79f5);
+                sum += weight * noise3x(q, self.area.seed ^ salt);
+                total += weight;
+                q = scale(turned(q), 2.0);
+                weight *= gain;
+            }
+            (1.6 * sum / total).clamp(-1.0, 1.0) * part
+        };
+        [
+            SHELF_EDGE * sum(SALT_EDGE, EDGE_GAIN),
+            SHELF_DEPTH * sum(SALT_BANK, BANK_GAIN),
+        ]
+    }
+
     /// The cells of `open`. Add fills each pool of sea that does not reach
     /// the ground around the paint. For Subtract, land outside the paint that
     /// does not touch the new sea in the paint stays land.
@@ -344,9 +397,13 @@ impl Land {
         let far = crate::area::bilinear(&self.shore, g.origin, g.cell, g.size, x, y) * km;
         let noise =
             |size_km: f64, salt: u32| noise3x(scale(p, km / size_km), self.area.seed ^ salt);
-        let wide = || {
+        let shelf = || {
             let noise = noise(WIDE_KM, SALT_WIDE) + 0.4 * noise(0.3 * WIDE_KM, SALT_WIDE);
-            1.0 + WIDE * noise / 1.4
+            let [edge, bank] = self.uneven(p);
+            Shelf {
+                wide: (1.0 + WIDE * noise / 1.4 + edge).max(SHELF_LEAST),
+                deep: 1.0 + bank,
+            }
         };
         let new = self.takes(x, y, p);
         let new_m = match (new, subtract) {
@@ -354,8 +411,8 @@ impl Land {
                 let swell = noise(SWELL_KM, SALT_SWELL) + 0.4 * noise(0.4 * SWELL_KM, SALT_SWELL);
                 self.profile.plain_m(far, PLAIN_M + SWELL_M * swell)
             }
-            (true, true) => self.profile.shelf_m(far, wide()),
-            (false, false) => self.profile.floor_m(far, wide(), old_m),
+            (true, true) => self.profile.shelf_m(far, shelf()),
+            (false, false) => self.profile.floor_m(far, shelf(), old_m),
             (false, true) => self.profile.behind_m(far, old_m),
         };
         // A small step of the range can put a low height on the wrong side.
@@ -563,6 +620,7 @@ mod tests {
             subtract,
             radius: 300.0 / KM,
             roughness,
+            shelf_noise: LAND_SHELF_NOISE,
             seed: 3,
             world_km: KM,
             limits: Limits::default(),
@@ -714,6 +772,30 @@ mod tests {
                 if signed(&ring, p) < -1000.0 / KM {
                     assert_eq!(old, new);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn the_shelf_noise_changes_the_sea_floor_by_the_seed_and_keeps_the_shore() {
+        let sea = Elevation::default().sea_level();
+        for subtract in [false, true] {
+            let before = flat(if subtract { 900.0 } else { -4000.0 });
+            let shelf = |seed: u32, shelf_noise: f64| {
+                let area = LandArea {
+                    seed,
+                    shelf_noise,
+                    ..area(8.0, subtract, 0.0)
+                };
+                let after = lay(area, &before);
+                let texels = texels(&before, &after);
+                texels.iter().map(|t| t.2).collect::<Vec<u32>>()
+            };
+            let (smooth, one, two) = (shelf(3, 0.0), shelf(3, 1.0), shelf(4, 1.0));
+            assert!(smooth != one && one != two);
+            assert!(one == shelf(3, 1.0));
+            for (a, b) in smooth.iter().zip(&one) {
+                assert!(if *a >= sea { a == b } else { *b < sea });
             }
         }
     }

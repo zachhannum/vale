@@ -20,6 +20,15 @@ const BEND_KM: f64 = 8.0;
 /// profile.
 const BLEND: f64 = 0.25;
 
+/// The shape of the shelf at one place.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Shelf {
+    /// The width relative to the width of the profile.
+    pub wide: f64,
+    /// The depth relative to the depth of the profile.
+    pub deep: f64,
+}
+
 /// The heights at a distance from the shore.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CoastProfile {
@@ -43,10 +52,9 @@ impl CoastProfile {
     }
 
     /// The height of the shelf, in meters, `km` out to sea. It is below 0.
-    /// The shelf ends at `wide` times its width.
-    pub fn shelf_m(&self, km: f64, wide: f64) -> f64 {
-        let t = (km.max(0.0) / (self.shelf_km * wide)).min(1.0);
-        -SHORE_M - (SHELF_M - SHORE_M) * t * (1.5 - 0.5 * t) * self.share()
+    pub fn shelf_m(&self, km: f64, shelf: Shelf) -> f64 {
+        let t = (km.max(0.0) / (self.shelf_km * shelf.wide)).min(1.0);
+        -SHORE_M - (SHELF_M - SHORE_M) * t * (1.5 - 0.5 * t) * self.share() * shelf.deep
     }
 
     /// The part of the full profile that a small feature has. Its shelf is
@@ -57,8 +65,8 @@ impl CoastProfile {
 
     /// The height of the sea floor, in meters, `km` out to sea, where the
     /// old floor is at `old_m`. It is not below the old floor.
-    pub fn floor_m(&self, km: f64, wide: f64, old_m: f64) -> f64 {
-        let floor = self.shelf_m(km, wide) - SLOPE * bend(km - self.shelf_km * wide);
+    pub fn floor_m(&self, km: f64, shelf: Shelf, old_m: f64) -> f64 {
+        let floor = self.shelf_m(km, shelf) - SLOPE * bend(km - self.shelf_km * shelf.wide);
         higher(old_m, floor, BLEND * old_m.abs())
             .min(-SHORE_M)
             .max(old_m)

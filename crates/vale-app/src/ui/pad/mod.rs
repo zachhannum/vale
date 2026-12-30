@@ -22,10 +22,10 @@ use crate::globe::brush::{
     BRANCHING, CHANNEL_KM, COMPRESS_CURVE_LIMITS, COMPRESS_FEATHER_LIMITS, COMPRESS_TARGET_LIMITS,
     DEPOSITION, EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, FOLDS_SKEW,
     FOLDS_UNEVEN, HILL_BEND, HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS,
-    HOTSPOT_SPEED, INLET_WIDTH_KM, LAND_ROUGHNESS_LIMITS, NOISE_GRAIN, RIDGE_HILLS, RIDGE_MAGMA,
-    RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, RIVER_SIZE, SCALE_KM, SCARP_DROP,
-    SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M,
-    TILT_ANGLES, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height,
+    HOTSPOT_SPEED, INLET_WIDTH_KM, LAND_ROUGHNESS_LIMITS, LAND_SHELF_NOISE_LIMITS, NOISE_GRAIN,
+    RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, RIVER_SIZE,
+    SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG,
+    TERRACE_STEP_M, TILT_ANGLES, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height,
     range_spacing_limits, shape_text,
 };
 use crate::globe::brush::{AreaPaint, BrushSettings, brush_radius};
@@ -3745,6 +3745,13 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     }
     if mode == Mode::Land {
         row(ui, controls, state, Slider::Roughness);
+        let brush = &mut state.globe.brush;
+        let noise = brush.land_shelf_noise;
+        let number = Number::new(LAND_SHELF_NOISE, noise, LAND_SHELF_NOISE_LIMITS)
+            .label(panels::SHELF_NOISE)
+            .percent()
+            .default(BrushSettings::default().land_shelf_noise);
+        apply(number.slider(ui, controls), &mut brush.land_shelf_noise);
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
     if mode == Mode::Compress {
@@ -4684,6 +4691,7 @@ pub const ISLAND_FIDELITY: &str = "Brush island fidelity";
 pub const TILT_DIRECTION: &str = "Brush direction";
 /// The names of the curve and feather sliders of the Compress mode. Its
 /// target is the strength slider.
+pub const LAND_SHELF_NOISE: &str = "Brush shelf noise";
 pub const COMPRESS_CURVE: &str = "Brush compress curve";
 pub const COMPRESS_FEATHER: &str = "Brush compress feather";
 /// The names of the arc switch, the dip stepper, and the back-arc switch of

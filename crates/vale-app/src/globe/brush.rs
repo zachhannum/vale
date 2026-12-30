@@ -14,14 +14,14 @@ use vale_terrain::{
     HOTSPOT_SPACING, HOTSPOT_SPACING_RANGE, HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot,
     ISLAND_FOLLOW, ISLAND_FOLLOW_RANGE, ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND,
     ISLANDS_RADIUS_KM, ISLANDS_RIDGE, Inlet, InletKind, IslandArea, Islands, LAND_ROUGHNESS,
-    LAND_ROUGHNESS_RANGE, LINE_SPACING, LandArea, Limits, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS,
-    MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode, Momentum, MountainArea, MountainRock,
-    PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, ParticleSettings, Plateau, Rain,
-    RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM,
-    SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp, StampPlan,
-    StrataShape, TILT_ANGLE, TILT_ANGLE_RANGE, TILT_DIRECTION, TILT_EROSION, TILT_HEIGHT_M,
-    TILT_HEIGHT_RANGE, TRENCH_DIP_DEG, TRENCH_LINE_RADIUS, Taper, TaperCurve, TiltArea, Trench,
-    TrenchMargin, TrenchSide, talus_levels,
+    LAND_ROUGHNESS_RANGE, LAND_SHELF_NOISE, LAND_SHELF_NOISE_RANGE, LINE_SPACING, LandArea, Limits,
+    MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS, MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode,
+    Momentum, MountainArea, MountainRock, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE,
+    ParticleSettings, Plateau, Rain, RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS,
+    SCARP_WIDTH_KM, SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp,
+    StampPlan, StrataShape, TILT_ANGLE, TILT_ANGLE_RANGE, TILT_DIRECTION, TILT_EROSION,
+    TILT_HEIGHT_M, TILT_HEIGHT_RANGE, TRENCH_DIP_DEG, TRENCH_LINE_RADIUS, Taper, TaperCurve,
+    TiltArea, Trench, TrenchMargin, TrenchSide, talus_levels,
 };
 
 use super::PARTICLE_STEP_MYR;
@@ -152,6 +152,9 @@ pub const FOLDS_UNEVEN: std::ops::RangeInclusive<f64> = -1.0..=1.0;
 /// The limits of the roughness of the Land mode.
 pub const LAND_ROUGHNESS_LIMITS: std::ops::RangeInclusive<f64> =
     LAND_ROUGHNESS_RANGE.0..=LAND_ROUGHNESS_RANGE.1;
+/// The limits of the noise of the shelf of the Land mode.
+pub const LAND_SHELF_NOISE_LIMITS: std::ops::RangeInclusive<f64> =
+    LAND_SHELF_NOISE_RANGE.0..=LAND_SHELF_NOISE_RANGE.1;
 /// The limits of the angle of the Tilt mode in degrees, and of its height in
 /// meters.
 pub const TILT_ANGLES: std::ops::RangeInclusive<f64> = TILT_ANGLE_RANGE.0..=TILT_ANGLE_RANGE.1;
@@ -486,6 +489,9 @@ pub struct BrushSettings {
     /// How much the bays and the capes move the shore of the Land mode, from
     /// 0 to 1.
     pub land_roughness: f64,
+    /// How uneven the edge and the floor of the shelf of the Land mode are,
+    /// from 0 to 1.
+    pub land_shelf_noise: f64,
     /// The angle of the layers of the Tilt mode in degrees, and the direction
     /// in which they go down, in degrees clockwise from north.
     pub tilt_angle: f64,
@@ -665,6 +671,7 @@ impl Default for BrushSettings {
             compress_curve: COMPRESS_CURVE,
             compress_feather_km: COMPRESS_FEATHER_KM,
             land_roughness: LAND_ROUGHNESS,
+            land_shelf_noise: LAND_SHELF_NOISE,
             tilt_angle: TILT_ANGLE,
             tilt_direction: TILT_DIRECTION,
             tilt_height_m: TILT_HEIGHT_M,
@@ -1375,6 +1382,7 @@ impl BrushSettings {
             subtract,
             radius,
             roughness: clamped(self.land_roughness, LAND_ROUGHNESS_LIMITS),
+            shelf_noise: clamped(self.land_shelf_noise, LAND_SHELF_NOISE_LIMITS),
             seed,
             world_km,
             limits: self.limits(),

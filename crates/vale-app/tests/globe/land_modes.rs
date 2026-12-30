@@ -477,7 +477,7 @@ fn the_brush_panel_has_the_compress_mode_and_its_sliders() {
 
 #[test]
 fn the_brush_panel_has_the_land_mode_and_its_settings() {
-    use vale_app::ui::panels::{LAND, ROUGHNESS};
+    use vale_app::ui::panels::{LAND, ROUGHNESS, SHELF_NOISE};
     let mut h = harness();
     h.state_mut().globe.tool = Tool::Brush;
     h.run_steps(2);
@@ -495,6 +495,9 @@ fn the_brush_panel_has_the_land_mode_and_its_settings() {
     set_slider(&mut h, ROUGHNESS, 40.0);
     let roughness = h.state().globe.brush.land_roughness;
     assert!((roughness - 0.4).abs() < 1e-6, "{roughness}");
+    set_slider(&mut h, SHELF_NOISE, 80.0);
+    let noise = h.state().globe.brush.land_shelf_noise;
+    assert!((noise - 0.8).abs() < 1e-6, "{noise}");
 }
 
 #[test]

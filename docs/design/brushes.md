@@ -397,6 +397,7 @@ Add does not change land, and Subtract does not change sea, except in a blend ne
 The noise of Roughness moves the shore, so it gets bays, capes, and inlets. Their size follows the radius of the brush. Some stretches of the coast are rougher than others. A rough coast can have small islands. Add leaves no pools in the new land, and Subtract makes no lakes in the land around the painted area.
 
 - Roughness sets how far the noise moves the shore, from 0 to 100 percent. Its default is 0.
+- Shelf noise makes the edge and the floor of the shelf uneven, from 0 to 100 percent. Its default is 40 percent. It does not move the shore. The size of its features follows the width of the shelf.
 - Seed.
 
 The rock layers keep their elevations. Plain rock comes in on top of them under new land, and rock goes from the top under new sea.

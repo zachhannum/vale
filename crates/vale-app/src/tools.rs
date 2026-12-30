@@ -114,7 +114,7 @@ const POLYGON_MODES: [(PolygonMode, &str); 3] = [
 type Field<T> = (&'static str, fn(&mut BrushSettings) -> &mut T);
 
 /// The brush settings that one mode uses and all modes share.
-const FLOATS: [Field<f64>; 93] = [
+const FLOATS: [Field<f64>; 94] = [
     ("noise_raise_m", |b| &mut b.noise_raise_m),
     ("noise_lower_m", |b| &mut b.noise_lower_m),
     ("talus_deg", |b| &mut b.talus_deg),
@@ -187,6 +187,7 @@ const FLOATS: [Field<f64>; 93] = [
     ("compress_curve", |b| &mut b.compress_curve),
     ("compress_feather_km", |b| &mut b.compress_feather_km),
     ("land_roughness", |b| &mut b.land_roughness),
+    ("land_shelf_noise", |b| &mut b.land_shelf_noise),
     ("tilt_angle", |b| &mut b.tilt_angle),
     ("tilt_direction", |b| &mut b.tilt_direction),
     ("tilt_height_m", |b| &mut b.tilt_height_m),
@@ -1023,6 +1024,7 @@ mod tests {
         globe.brush.compress_curve = 0.2;
         globe.brush.compress_feather_km = 80.0;
         globe.brush.land_roughness = 0.35;
+        globe.brush.land_shelf_noise = 0.65;
         globe.brush.tilt_angle = 1.5;
         globe.brush.tilt_direction = 45.0;
         globe.brush.tilt_height_m = 300.0;
@@ -1128,6 +1130,7 @@ mod tests {
         assert_eq!(next.brush.compress_curve, 0.2);
         assert_eq!(next.brush.compress_feather_km, 80.0);
         assert_eq!(next.brush.land_roughness, 0.35);
+        assert_eq!(next.brush.land_shelf_noise, 0.65);
         assert_eq!(next.brush.tilt_angle, 1.5);
         assert_eq!(next.brush.tilt_direction, 45.0);
         assert_eq!(next.brush.tilt_height_m, 300.0);

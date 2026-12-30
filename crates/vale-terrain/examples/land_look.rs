@@ -12,7 +12,8 @@
 //! at the bay that Subtract cuts, and a near view of the real coast. Three
 //! overlapping strokes with Add draw the land, and one stroke with Subtract
 //! cuts into the old land in the north. The variable `ROUGHNESS` sets the
-//! roughness in percent (0). `REAL` sets the longitude and the latitude of
+//! roughness in percent (0), and `SHELF` the noise of the shelf in percent
+//! (40). `REAL` sets the longitude and the latitude of
 //! the real coast (`-77,33`). The real heights are the Terrain Tiles of the
 //! AWS Open Data program, and `curl` fetches the tiles that are not in
 //! `target/land-look/tiles`.
@@ -24,7 +25,7 @@ use std::process::Command;
 
 use image::{Rgb, RgbImage};
 use vale_terrain::math::{V3, dir_to_lonlat, lonlat_to_dir};
-use vale_terrain::{Elevation, Heightmap, Land, LandArea, Limits};
+use vale_terrain::{Elevation, Heightmap, LAND_SHELF_NOISE, Land, LandArea, Limits};
 
 const WORLD_KM: f64 = 6371.0;
 const N: usize = 8192;
@@ -223,7 +224,7 @@ impl Real {
     }
 }
 
-fn save(out: &Path, seed: u32, roughness: f64, real: &Real) {
+fn save(out: &Path, seed: u32, [roughness, shelf_noise]: [f64; 2], real: &Real) {
     let e = Elevation::default();
     let before = ground(&e, seed);
     let mut after = before.snapshot();
@@ -267,6 +268,7 @@ fn save(out: &Path, seed: u32, roughness: f64, real: &Real) {
             subtract,
             radius: radius / WORLD_KM,
             roughness,
+            shelf_noise,
             seed,
             world_km: WORLD_KM,
             limits: Limits::default(),
@@ -331,7 +333,11 @@ fn main() {
         seeds = vec![1, 2, 3];
     }
     let var = |key: &str| std::env::var(key).ok();
-    let roughness = var("ROUGHNESS").and_then(|v| v.parse::<f64>().ok());
+    let part = |key: &str, default: f64| {
+        let percent = var(key).and_then(|v| v.parse::<f64>().ok());
+        percent.map_or(default, |v| v / 100.0)
+    };
+    let noise = [part("ROUGHNESS", 0.0), part("SHELF", LAND_SHELF_NOISE)];
     let center = var("REAL").and_then(|v| {
         let (lon, lat) = v.split_once(',')?;
         Some((lon.parse().ok()?, lat.parse().ok()?))
@@ -344,6 +350,6 @@ fn main() {
         center: center.unwrap_or((-77.0, 33.0)),
     };
     for seed in seeds {
-        save(&out, seed, roughness.unwrap_or(0.0) / 100.0, &real);
+        save(&out, seed, noise, &real);
     }
 }
