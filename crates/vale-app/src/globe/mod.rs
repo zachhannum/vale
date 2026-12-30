@@ -512,6 +512,23 @@ struct Uplifting {
     asked: Vec<Stamp>,
     /// The window of the cells of the stroke, after its first request.
     window: Option<Window>,
+    /// `Some`: the particles erode the stroke.
+    rising: Option<RisingUplift>,
+}
+
+/// An uplift stroke with particles. The stamps and the steps on the GPU are a
+/// preview, because their order follows the speed of the worker. At the end,
+/// the ground of the worker takes their place.
+#[derive(Default)]
+struct RisingUplift {
+    begun: bool,
+    /// The worker has all the stamps.
+    all_asked: bool,
+    /// The ground of the worker, and the parts of it that the GPU does not
+    /// have yet.
+    ground: Option<(Heightmap, Vec<(usize, TexelRect)>)>,
+    /// The GPU has the ground of the worker.
+    done: bool,
 }
 
 /// The rock of an uplift or a range stroke on rock layers. The erosion worker
@@ -690,7 +707,10 @@ fn line_of(brush: &BrushSettings, km: f64, seed: u32, n: usize, radius: f64) -> 
         }
         Mode::Range => {
             let spec = brush.range_spec(radius, km, seed);
-            let range = (brush.erosion > 0.0).then(Ranging::default);
+            let range = (brush.erosion > 0.0).then(|| Ranging {
+                particles: brush.range_particles,
+                ..Ranging::default()
+            });
             (BrushLine::Range(RangeLine::new(spec, n)), range, None)
         }
         Mode::Hotspot => {
@@ -737,6 +757,11 @@ struct Ranging {
     window: Option<Window>,
     /// The held steps went to the GPU.
     done: bool,
+    /// The particles erode the stroke.
+    particles: bool,
+    /// The worker has the stroke with particles, and its whole line.
+    begun: bool,
+    all_asked: bool,
 }
 
 /// A stroke that paints the band of an area. The band joins the area from

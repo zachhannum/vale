@@ -1153,3 +1153,146 @@ fn manual_frame_times_of_particles() {
         h.run_steps(5);
     }
 }
+
+/// An island with an uplift or a range brush that erodes with particles.
+fn rising_harness(mode: Mode) -> Harness<'static, AppState> {
+    let mut h = island_harness(1024, 0.35, 1.0);
+    h.state_mut().globe.tool = Tool::Brush;
+    choose_mode(&mut h, mode);
+    let brush = &mut h.state_mut().globe.brush;
+    (brush.uplift_particles, brush.range_particles) = (true, true);
+    brush.erosion = 0.5;
+    h.run_steps(2);
+    h
+}
+
+/// Runs frames until the stroke ends. The worker can have its own thread.
+fn finish_stroke(h: &mut Harness<'static, AppState>) {
+    let start = std::time::Instant::now();
+    while h.state().globe.busy() {
+        h.step();
+        assert!(start.elapsed().as_secs() < 120, "the stroke did not end");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// Paints a line along the equator with the pen, and lifts the pen.
+fn rising_line(h: &mut Harness<'static, AppState>, latitude: f64) {
+    h.state_mut().globe.pen_down();
+    for i in 0..=24 {
+        let sample = vale_app::globe::brush::Sample {
+            dir: Some(lonlat_to_dir(f64::from(i) - 12.0, latitude)),
+            flow: 0.5,
+            radius: 0.06,
+        };
+        let globe = &mut h.state_mut().globe;
+        globe.pen_sample(sample, std::time::Instant::now());
+        h.step();
+    }
+    h.state_mut().globe.pen_up();
+    h.step();
+}
+
+fn rising_stroke(h: &mut Harness<'static, AppState>, sync: bool) -> Vec<u16> {
+    h.state_mut().globe.set_rivers_sync(sync);
+    rising_line(h, 0.0);
+    finish_stroke(h);
+    all_levels(h)
+}
+
+/// The stroke raises land, it is one undo step, and the speed of the worker
+/// does not change it. Returns the levels before it and after it.
+fn check_rising(h: &mut Harness<'static, AppState>) -> (Vec<u16>, Vec<u16>) {
+    let before = all_levels(h);
+    let sync = rising_stroke(h, true);
+    let up = before.iter().zip(&sync).filter(|(old, new)| new > old);
+    assert!(up.count() > 0);
+    undo_stroke(h, &before);
+    let own_thread = rising_stroke(h, false);
+    assert!(
+        sync == own_thread,
+        "the speed of the worker changes the stroke"
+    );
+    undo_stroke(h, &before);
+    assert!(h.state_mut().globe.redo());
+    h.run_steps(2);
+    assert!(all_levels(h) == sync);
+    (before, sync)
+}
+
+#[test]
+#[ignore = "gpu"]
+fn an_uplift_stroke_with_particles_is_one_undo_step_and_equal_on_each_worker() {
+    let _gpu = one_gpu_test();
+    check_rising(&mut rising_harness(Mode::Uplift));
+}
+
+#[test]
+#[ignore = "gpu"]
+fn an_uplift_stroke_with_particles_stays_below_its_ceiling() {
+    let _gpu = one_gpu_test();
+    let mut h = rising_harness(Mode::Uplift);
+    let brush = &mut h.state_mut().globe.brush;
+    (brush.ceiling_on, brush.ceiling_m) = (true, 1000.0);
+    let ceiling = brush.limits().ceiling;
+    let (before, after) = check_rising(&mut h);
+    for (&old, &new) in before.iter().zip(&after) {
+        assert!(new <= old.max(ceiling), "{new} from {old} over {ceiling}");
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_range_stroke_with_particles_is_one_undo_step_and_equal_on_each_worker() {
+    let _gpu = one_gpu_test();
+    check_rising(&mut rising_harness(Mode::Range));
+}
+
+/// The second stroke begins while the worker has the first one.
+#[test]
+#[ignore = "gpu"]
+fn a_stroke_during_the_work_of_the_particles_is_its_own_undo_step() {
+    let _gpu = one_gpu_test();
+    for mode in [Mode::Uplift, Mode::Range] {
+        let mut h = rising_harness(mode);
+        h.state_mut().globe.set_rivers_sync(false);
+        let before = all_levels(&h);
+        rising_line(&mut h, 0.0);
+        assert!(h.state().globe.busy(), "{mode:?}");
+        rising_line(&mut h, 6.0);
+        finish_stroke(&mut h);
+        let both = all_levels(&h);
+        assert!(h.state_mut().globe.undo());
+        h.run_steps(2);
+        let first = all_levels(&h);
+        assert!(first != both && first != before, "{mode:?}");
+        undo_stroke(&mut h, &before);
+    }
+}
+
+/// Prints the time from pen up to the end of an uplift and of a range with
+/// particles on a large heightmap.
+#[test]
+#[ignore = "manual"]
+fn manual_times_of_an_uplift_and_a_range_with_particles() {
+    let _gpu = one_gpu_test();
+    for mode in [Mode::Uplift, Mode::Range] {
+        let mut h = island_harness_on(headless::hardware_setup(), 8192, 0.7, 2.0);
+        h.state_mut().globe.tool = Tool::Brush;
+        choose_mode(&mut h, mode);
+        let globe = &mut h.state_mut().globe;
+        globe.set_rivers_sync(false);
+        (globe.brush.uplift_particles, globe.brush.range_particles) = (true, true);
+        h.run_steps(5);
+        for name in ["first", "second"] {
+            let start = std::time::Instant::now();
+            rising_line(&mut h, 0.0);
+            let (stroke, up) = (start.elapsed(), std::time::Instant::now());
+            finish_stroke(&mut h);
+            eprintln!(
+                "{mode:?}, {name}: stroke {stroke:?}, after it {:?}",
+                up.elapsed()
+            );
+        }
+    }
+}
