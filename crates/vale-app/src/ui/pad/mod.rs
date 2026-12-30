@@ -3717,6 +3717,12 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
                 &mut brush.mountains_variance,
                 defaults.mountains_variance,
             ),
+            (
+                MOUNTAINS_ROCK,
+                panels::ROCK_INFLUENCE,
+                &mut brush.mountains_rock,
+                defaults.mountains_rock,
+            ),
         ] {
             let number = percent(name, *value).label(label).default(default);
             apply(number.slider(ui, controls), value);
@@ -4657,6 +4663,7 @@ pub const MOUNTAINS_PLATEAU: &str = "Brush mountains plateau";
 pub const MOUNTAINS_BASINS: &str = "Brush mountains basins";
 pub const MOUNTAINS_VALLEYS: &str = "Brush mountains valleys";
 pub const MOUNTAINS_VARIANCE: &str = "Brush mountains variance";
+pub const MOUNTAINS_ROCK: &str = "Brush mountains rock influence";
 /// The name of the fidelity slider of the Island mode.
 pub const ISLAND_FIDELITY: &str = "Brush island fidelity";
 /// The name of the compass dial of the Tilt mode.

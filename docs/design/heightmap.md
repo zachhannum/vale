@@ -28,15 +28,16 @@ A type is a number, and the Raster record holds the hardness of each number, fro
 
 New layers come from painting. At the end of a stroke, the rock changes by the group of the brush mode:
 
-- The modes of the Land group and the Sea floor group, except Coastline, Uplift, Range, Folds, and Tilt, bring new layers. If the ground rises, the rock goes up by a smooth lift, and the new layers come in at the bottom. Then the rock above the ground goes away. If the ground falls, rock goes from the top.
+- The modes of the Land group and the Sea floor group, except Coastline, Uplift, Range, Folds, Tilt, and Mountains, bring new layers. If the ground rises, the rock goes up by a smooth lift, and the new layers come in at the bottom. Then the rock above the ground goes away. If the ground falls, rock goes from the top.
 - Raise, Lower, Push, and Warp move the rock up and down. If the ground rises, plain rock comes in at the bottom. If it falls, rock goes from the bottom. Push and Warp do not move the rock to the side.
 - The other modes change only the surface. If the ground falls, rock goes from the top, and the layers below stay at their elevations. If it rises, plain rock comes in on top.
 
 - Folds bends the layers that are there, and they go up with the folds and with the uplift of the belt. Below them, its own layers come in at the bottom. In plain rock, it lays its own layers on the mean of the ground and bends them. If a cell has older layers, the stroke puts its own layers only in the parts of plain rock that are 160 m thick or more. They have the same elevations as in a cell of plain rock, so they continue around the older layers. They are weaker near the edge of the belt. Cracks cross the belt, and hard rock is weaker there, so rivers cut gaps through the ridges. The erosion of the stroke then takes rock from the top.
 - Uplift and Range raise the layers that are there with the ground. With the choice Add rock, their own layers come in below them and in thick plain rock, by the rules of Folds. With the choice Keep rock, plain rock comes in below them, and plain ground gets no layers. The rock goes up by the uplift with no erosion, and then the erosion of the stroke takes rock from the top. An erosion worker holds the raised rock during the stroke, and it gives the rock of the stroke after the ground is in the heightmap. Thus one undo step has both.
 - Tilt sets the rock of its area. The older layers tilt from their old elevations and go up with the ground. The layers of the stroke fill the plain rock above, between, and below them. The erosion of the stroke then takes rock from the top.
+- Mountains sets the rock of its area. The older layers go up by a part of the relief, and the layers of the stroke fill the plain rock. The valleys then take rock from the top. Equal strokes in one world lay equal rock, because the ground follows the rock.
 
-Except for Uplift, Range, Folds, and Tilt, the new layers of a stroke have hard and soft types in turn. They come from a random seed, and each stroke has a new one. A noise changes their thickness slowly over the globe. A held stroke is one stroke.
+Except for Uplift, Range, Folds, Tilt, and Mountains, the new layers of a stroke have hard and soft types in turn. They come from a random seed, and each stroke has a new one. A noise changes their thickness slowly over the globe. A held stroke is one stroke.
 
 Three rules keep the layers smooth and clear after many strokes:
 

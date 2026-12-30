@@ -624,9 +624,10 @@ impl Tilt {
             before.rock_ground(old, keys[k]).into_iter().max()
         });
         let high = high.into_iter().flatten().max().unwrap_or(0);
+        let hardness: Vec<f64> = self.beds.iter().map(|bed| bed.hardness).collect();
         old.tilted(
             keys,
-            &self.beds,
+            &hardness,
             high,
             |key| [before, after].map(|map| map.rock_ground(old, key)),
             |face, x, y, ground| {
@@ -648,7 +649,7 @@ impl Tilt {
 }
 
 /// The face, the column, and the row of each tile of rectangles.
-fn tiles_of(rects: &[Option<TexelRect>; FACES]) -> Vec<(usize, usize, usize)> {
+pub(crate) fn tiles_of(rects: &[Option<TexelRect>; FACES]) -> Vec<(usize, usize, usize)> {
     let mut keys = Vec::new();
     for (face, rect) in rects.iter().enumerate() {
         let Some(rect) = rect else { continue };

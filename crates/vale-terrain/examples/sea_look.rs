@@ -1845,6 +1845,7 @@ impl Strokes {
                 basins: basins(),
                 valleys: valleys(),
                 variance: variance(),
+                rock: None,
             };
             let m = Mountains::grow(area, &map, old.as_ref());
             let t_new = t.elapsed().as_secs_f64();
@@ -1908,6 +1909,7 @@ impl Strokes {
             basins: basins(),
             valleys: valleys(),
             variance: variance(),
+            rock: None,
         };
         let mountains = Mountains::new(area, &map);
         map.begin_stroke();
@@ -1936,6 +1938,7 @@ impl Strokes {
             basins: basins(),
             valleys: valleys(),
             variance: variance(),
+            rock: None,
         };
         let t = std::time::Instant::now();
         let mountains = Mountains::new(area, &map);

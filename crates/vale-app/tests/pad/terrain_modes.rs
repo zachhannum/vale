@@ -2635,13 +2635,14 @@ fn the_tool_strip_has_the_mountains_mode() {
 }
 
 /// The rows of the mountains mode in the brush panel.
-const MOUNTAINS_ROWS: [&str; 7] = [
+const MOUNTAINS_ROWS: [&str; 8] = [
     "Brush size",
     "Brush strength",
     MOUNTAINS_PLATEAU,
     MOUNTAINS_BASINS,
     MOUNTAINS_VALLEYS,
     MOUNTAINS_VARIANCE,
+    MOUNTAINS_ROCK,
     "Brush seed",
 ];
 
@@ -2693,6 +2694,10 @@ fn the_brush_panel_has_the_settings_of_the_mountains_mode() {
     assert_eq!(h.state().globe.brush.mountains_variance, 0.5);
     slide_to_end(&mut h, MOUNTAINS_VARIANCE, false);
     assert_eq!(h.state().globe.brush.mountains_variance, 0.0);
+    // The rock influence goes from 0 to 100 percent.
+    assert_eq!(h.state().globe.brush.mountains_rock, 0.3);
+    slide_to_end(&mut h, MOUNTAINS_ROCK, true);
+    assert_eq!(h.state().globe.brush.mountains_rock, 1.0);
     // The brush panel has no area paint: the area cell of the strip has it.
     for name in ["Add", "Subtract"] {
         assert!(row_of(&h, name).is_none(), "{name}");

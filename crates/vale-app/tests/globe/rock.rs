@@ -256,12 +256,12 @@ fn erode_reads_the_rock() {
 }
 
 /// Two equal strokes on the same ground, and the world closes and opens between
-/// them. The second mode holds its stroke until the user applies it.
+/// them. Mountains and Island hold their stroke until the user applies it.
 #[test]
 #[ignore = "gpu"]
 fn an_equal_stroke_after_a_reopen_brings_other_rock_only_with_random_layers() {
     let _gpu = one_gpu_test();
-    for mode in [Mode::Uplift, Mode::Mountains] {
+    for mode in [Mode::Uplift, Mode::Mountains, Mode::Island] {
         let mut h = rock_harness(mode);
         h.state_mut().globe.brush.erosion = 0.0;
         let dir = tempfile::tempdir().unwrap();
@@ -298,8 +298,9 @@ fn an_equal_stroke_after_a_reopen_brings_other_rock_only_with_random_layers() {
         assert!((all_levels(&h), rock(&h)) == start, "{mode:?}");
         let second = stroke(&mut h);
         assert!(second.0 == first.0, "{mode:?} is not the same stroke");
-        // The layers of an uplift come from the seed of the world.
-        assert_eq!(second.1 == first.1, mode == Mode::Uplift, "{mode:?}");
+        // The ground of an uplift and of mountains follows their layers, so
+        // the layers come from the seed of the world.
+        assert_eq!(second.1 == first.1, mode != Mode::Island, "{mode:?}");
     }
 }
 
@@ -329,7 +330,7 @@ fn a_held_stroke_changes_the_rock_by_its_own_mode() {
 }
 
 /// Runs frames until the tiles of the overlay are there, and gives the canvas.
-fn overlay_image(h: &mut Harness<'static, AppState>) -> image::RgbaImage {
+pub fn overlay_image(h: &mut Harness<'static, AppState>) -> image::RgbaImage {
     for _ in 0..400 {
         h.step();
         if !h.state().pipeline.vtiles().loading() {
@@ -343,7 +344,7 @@ fn overlay_image(h: &mut Harness<'static, AppState>) -> image::RgbaImage {
 }
 
 /// The count of the pixels that differ.
-fn differing(a: &image::RgbaImage, b: &image::RgbaImage) -> usize {
+pub fn differing(a: &image::RgbaImage, b: &image::RgbaImage) -> usize {
     a.pixels().zip(b.pixels()).filter(|(a, b)| a != b).count()
 }
 

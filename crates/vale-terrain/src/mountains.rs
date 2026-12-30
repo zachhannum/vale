@@ -25,6 +25,11 @@ use crate::margin::circle_window;
 use crate::math::{V3, add, angle, normalize, scale};
 use crate::par;
 
+mod strata;
+
+pub use strata::MountainRock;
+use strata::{Lattice, Strata};
+
 /// The height of the highest peak above the ground from before the stroke,
 /// in meters, and its limits.
 pub const MOUNTAINS_HEIGHT_M: f64 = 3000.0;
@@ -455,6 +460,9 @@ pub struct MountainArea {
     /// How much the large rivers and their basins differ in size, from 0
     /// to 1. At 0, the basins along the edge have about the same size.
     pub variance: f64,
+    /// The rock that the mountains lay and follow. `None`: they do nothing
+    /// with the rock.
+    pub rock: Option<MountainRock>,
 }
 
 /// One piece of a river: a straight bed from one node to the node below
@@ -529,6 +537,8 @@ pub struct Mountains {
     elevation: Elevation,
     /// The broad ground from before the stroke.
     ground: Ground,
+    /// The rock that the mountains follow. `None`: they do not read the rock.
+    strata: Option<Strata>,
     /// The middle of the area and the largest angle from it to the area.
     middle: V3,
     reach: f64,
@@ -621,6 +631,18 @@ impl Mountains {
         Mountains::grow_until(area, map, old, &|| false).expect("the mountains do not stop")
     }
 
+    /// Grows the mountains, as `grow` does, so that they follow the rock.
+    /// `Mountains::rock` gives the rock of the result.
+    pub fn with_rock(
+        area: MountainArea,
+        map: &Heightmap,
+        old: Option<&Mountains>,
+        rock: MountainRock,
+    ) -> Mountains {
+        Mountains::grow_with(area, map, old, Some(rock), &|| false)
+            .expect("the mountains do not stop")
+    }
+
     /// Grows the mountains, as `grow` does, and stops when `stop` returns
     /// true. `stop` is called between the steps of the work. Mountains that
     /// stop are `None`.
@@ -628,6 +650,17 @@ impl Mountains {
         area: MountainArea,
         map: &Heightmap,
         old: Option<&Mountains>,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Option<Mountains> {
+        let rock = area.rock;
+        Mountains::grow_with(area, map, old, rock, stop)
+    }
+
+    fn grow_with(
+        area: MountainArea,
+        map: &Heightmap,
+        old: Option<&Mountains>,
+        rock: Option<MountainRock>,
         stop: &(dyn Fn() -> bool + Sync),
     ) -> Option<Mountains> {
         let area = MountainArea {
@@ -697,6 +730,19 @@ impl Mountains {
             ny,
             full_cells / 2,
         );
+
+        let strata = rock.map(|rock| {
+            let lattice = Lattice {
+                plane,
+                origin: (x0, y0),
+                cell,
+                size: (nx, ny),
+                foot: &foot,
+                half: &half,
+                ground: &ground,
+            };
+            Strata::new(rock, &area, map, seed, &lattice)
+        });
 
         // The nodes, moved from the lattice points.
         let pos: Vec<(f64, f64)> = par::cells(n, |k| {
@@ -886,7 +932,10 @@ impl Mountains {
             // some rivers run straight out and others wander.
             let pull =
                 PULL * (1.0 + PULL_CHANGE * smooth2(x, y, 1.5 * s, seed ^ SALT_SIZE)).max(0.2);
-            -trough(k, x, y) - grain - BASIN_PULL * basin_pull[k]
+            let (hard, valleys) =
+                (strata.as_ref()).map_or((0.0, 1.0), |strata| strata.flood_at(k, foot[k], half[k]));
+            -trough(k, x, y) * valleys - grain - BASIN_PULL * basin_pull[k]
+                + hard
                 + pull * foot[k] / s
                 + DOWNHILL * ground.rough_at(x, y) / area.height_m
                 + SMOOTH
@@ -905,7 +954,11 @@ impl Mountains {
         // The flood: from the outlets, the node of the least weight next to
         // the flooded nodes drains into the node that reached it first.
         // A node far from the change keeps the river of `old`.
-        let old = old.filter(|o| o.cell == cell && o.plane.center == plane.center);
+        let old = old.filter(|o| {
+            o.cell == cell
+                && o.plane.center == plane.center
+                && o.strata.as_ref().map(|strata| strata.spec) == rock
+        });
         let mut down = vec![usize::MAX; n];
         let mut kept: Vec<Option<usize>> = vec![None; n];
         if let Some(old) = old {
@@ -1151,7 +1204,10 @@ impl Mountains {
                 * steep
                 * uplift(px, py, base[k])
                 * (area_of[k] / CHANNEL).max(1.0).powf(-bend);
-            slope * len
+            let rock = strata.as_ref().map_or(1.0, |strata| {
+                Strata::steeper(strata.hard[k], strata.spec.climb)
+            });
+            slope * len * rock
         });
         let mut z = vec![0.0; n];
         for &k in &order {
@@ -1289,6 +1345,7 @@ impl Mountains {
                 ^ u64::from(outlet[k])
                 ^ u64::from((drain[k] as f32).to_bits()).rotate_left(29)
                 ^ u64::from((cut[k] as f32).to_bits()).rotate_left(53)
+                ^ strata.as_ref().map_or(0, |strata| strata.mark(k))
         });
         let mut mountains = Mountains {
             plane,
@@ -1319,6 +1376,7 @@ impl Mountains {
             seed,
             elevation: map.elevation(),
             ground,
+            strata,
             middle,
             reach: reach + pad,
             area,
@@ -1431,7 +1489,10 @@ impl Mountains {
     /// part `scaled`, the relief of the beds scales by it and the large
     /// rivers cut below the ground.
     fn relief_with(&self, x: f64, y: f64, scaled: Option<f64>) -> f64 {
-        let (scale, hill) = (self.scale, self.hill);
+        // The part is equal for all the beds, so the limits of the buckets
+        // stay true.
+        let steeper = (self.strata.as_ref()).map_or(1.0, |strata| strata.hill_at(x, y));
+        let (scale, hill) = (self.scale, self.hill * steeper);
         let wall = GORGE_WALL * SIZE_KM / self.area.world_km;
         let o = self.bucket_origin;
         let bx = ((x - o.0) / self.bucket).floor() as i64;
@@ -1758,6 +1819,7 @@ mod tests {
             basins: 0.0,
             valleys: 0.3,
             variance: 0.6,
+            rock: None,
         }
     }
 

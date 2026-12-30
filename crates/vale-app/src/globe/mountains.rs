@@ -32,7 +32,7 @@ impl super::area::AreaBrush for Mountains {
                 m.height_m, m.plateau, m.basins, m.valleys, m.variance, m.world_km,
             ]
         };
-        values(a) == values(b) && (a.seed, a.limits) == (b.seed, b.limits)
+        values(a) == values(b) && (a.seed, a.limits, a.rock) == (b.seed, b.limits, b.rock)
     }
 
     fn with_rings(settings: &MountainArea, rings: &MountainArea) -> MountainArea {
@@ -106,6 +106,7 @@ mod tests {
             basins: 0.0,
             valleys: 0.3,
             variance: 0.5,
+            rock: None,
         }
     }
 

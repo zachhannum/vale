@@ -1,8 +1,7 @@
 use super::super::column::LEAST_M;
 use super::*;
 
-const NEW: [Mode; 13] = [
-    Mode::Mountains,
+const NEW: [Mode; 12] = [
     Mode::Basin,
     Mode::Island,
     Mode::IslandChain,
@@ -17,7 +16,8 @@ const NEW: [Mode; 13] = [
     Mode::Hotspot,
 ];
 const MOVE: [Mode; 4] = [Mode::Raise, Mode::Lower, Mode::Warp, Mode::Push];
-const SURFACE: [Mode; 14] = [
+const SURFACE: [Mode; 15] = [
+    Mode::Mountains,
     Mode::Uplift,
     Mode::Range,
     Mode::Smooth,

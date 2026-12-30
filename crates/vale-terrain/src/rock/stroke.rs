@@ -33,8 +33,7 @@ impl Mode {
     /// How a stroke of the mode changes the rock.
     pub fn rock_rule(self) -> RockRule {
         match self {
-            Mode::Mountains
-            | Mode::Basin
+            Mode::Basin
             | Mode::Island
             | Mode::IslandChain
             | Mode::Compress
@@ -63,7 +62,8 @@ impl Mode {
             | Mode::Uplift
             | Mode::Range
             | Mode::Folds
-            | Mode::Tilt => RockRule::Surface,
+            | Mode::Tilt
+            | Mode::Mountains => RockRule::Surface,
         }
     }
 }

@@ -2,10 +2,10 @@
 //! island, and the worker of `area` lays the island of the newest area with
 //! no erosion while the pen paints. The island erodes when it is applied.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use vale_terrain::{
-    Compress, CompressArea, FACES, Heightmap, Island, IslandArea, MountainArea, Mountains,
+    Compress, CompressArea, FACES, Heightmap, Island, IslandArea, MountainArea, Mountains, RockMap,
     RunWater, TexelRect, Tilt, TiltArea,
 };
 
@@ -151,11 +151,24 @@ impl AreaBrush for Tilt {
     }
 }
 
+/// Mountains, and the rock after them.
+pub struct Range {
+    mountains: Mountains,
+    /// The lay sets it. `None`: the ground has no rock layers.
+    rock: OnceLock<Option<RockMap>>,
+}
+
+impl Range {
+    pub fn rock(&self) -> Option<&RockMap> {
+        self.rock.get()?.as_ref()
+    }
+}
+
 /// The relief of a painted area: the mountains of the Mountains mode, the
 /// island of the Island mode, the lowered ground of the Compress mode, or the
 /// tilted layers of the Tilt mode.
 pub enum Relief {
-    Mountains(Box<Mountains>),
+    Mountains(Box<Range>),
     Island(Box<Island>),
     Compress(Box<Compress>),
     Tilt(Box<Tilt>),
@@ -182,10 +195,13 @@ impl AreaBrush for Relief {
         Some(match area {
             ReliefArea::Mountains(area) => {
                 let base = match base {
-                    Some(Relief::Mountains(m)) => Some(&**m),
+                    Some(Relief::Mountains(m)) => Some(&m.mountains),
                     _ => None,
                 };
-                Relief::Mountains(Box::new(Mountains::grow_until(area, ground, base, stop)?))
+                Relief::Mountains(Box::new(Range {
+                    mountains: Mountains::grow_until(area, ground, base, stop)?,
+                    rock: OnceLock::new(),
+                }))
             }
             ReliefArea::Island(area) => Relief::Island(Box::new(<Island as AreaBrush>::grow(
                 area, ground, None, stop,
@@ -244,10 +260,15 @@ impl AreaBrush for Relief {
         match self {
             Relief::Mountains(m) => {
                 let old = match old {
-                    Some(Relief::Mountains(o)) => Some(&**o),
+                    Some(Relief::Mountains(o)) => Some(&o.mountains),
                     _ => None,
                 };
-                m.lay(work, old, fresh, ground, stop)
+                let rects = m.mountains.lay(work, old, fresh, ground, stop)?;
+                if stop() {
+                    return None;
+                }
+                m.rock.get_or_init(|| m.mountains.rock(ground, work));
+                Some(rects)
             }
             Relief::Island(i) => {
                 let old = match old {
