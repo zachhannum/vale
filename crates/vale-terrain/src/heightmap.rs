@@ -142,6 +142,9 @@ pub enum Mode {
     /// The mode of the compress brush. A stamp of this mode changes
     /// nothing. `Heightmap::compress` makes the change.
     Compress,
+    /// The mode of the land brush. A stamp of this mode changes nothing.
+    /// `Heightmap::land` makes the change.
+    Land,
     /// Moves the ground in the direction of `Stamp::motion`. Each texel takes
     /// the level of the ground behind it, at the motion times the effect of
     /// the brush. Each new level is between the lowest level and the highest

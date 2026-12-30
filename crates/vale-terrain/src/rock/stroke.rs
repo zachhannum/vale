@@ -58,6 +58,7 @@ impl Mode {
             | Mode::Weather
             | Mode::Noise
             | Mode::Coastline
+            | Mode::Land
             // These strokes set their rock, so the rule has no effect.
             | Mode::Uplift
             | Mode::Range

@@ -76,6 +76,7 @@ impl Heightmap {
                 | Mode::Mountains
                 | Mode::Island
                 | Mode::Compress
+                | Mode::Land
                 | Mode::Basin
                 | Mode::Seamounts
                 | Mode::AbyssalHills
@@ -315,6 +316,7 @@ impl Heightmap {
                             | Mode::Mountains
                             | Mode::Island
                             | Mode::Compress
+                            | Mode::Land
                             | Mode::Basin
                             | Mode::Seamounts
                             | Mode::AbyssalHills
