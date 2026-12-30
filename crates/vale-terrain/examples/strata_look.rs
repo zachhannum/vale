@@ -3,12 +3,14 @@
 //! and a cross section below them.
 //!
 //! ```sh
-//! cargo run --release -p vale-terrain --example strata_look -- [brush=uplift] [rock=lay] [seed=1] [radius=110] [height=1500] [erosion=0.5] [long=0.5] [spacing=30] [uniformity=0] [detail=1] [zoom=1] [over=folds] [then-erode] [name=look] [real=<png>]
+//! cargo run --release -p vale-terrain --example strata_look -- [brush=uplift] [rock=lay] [seed=1] [radius=110] [height=1500] [erosion=0.5] [long=0.5] [spacing=30] [uniformity=0] [detail=1] [zoom=1] [over=folds] [ground=hills] [particles] [then-erode] [name=look] [real=<png>]
 //! ```
 //!
 //! `brush` is `uplift` or `range`. With `rock=lay`, the stroke lays a set of
 //! layers. With `rock=keep`, it keeps the rock. With `rock=random`, random
-//! layers come in below the ground, and the erosion does not read them. The
+//! layers come in below the ground, and the erosion does not read them. With
+//! `rock=none`, the ground has plain rock. With `ground=flat`, the stroke starts
+//! on a plain. With `particles`, the particles erode the stroke. The
 //! radius is in texels, the height is in meters, and the spacing is in km.
 //! `uniformity` is a number from 0 to 1 for the range.
 //! `long` is the length of the stroke, as a part of the picture. `zoom` makes
@@ -25,9 +27,9 @@ use image::{Rgb, RgbImage};
 use vale_terrain::{
     BELT_BRANCHING, BELT_ERODE_GAIN, CoarseHeights, Elevation, ErodeBrush, Erosion,
     FOLDS_ASYMMETRY, FOLDS_EROSION, FOLDS_FOLD_M, FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH,
-    FoldsSpec, FoldsStroke, Heightmap, Mode, ROCK_LIFT_KM, RangeLine, RangeSpec, RockReader,
-    RockRule, Stamp, Strata, StrataShape, TexelRect, Window, WindowHeights, erode_range, face_dir,
-    talus_levels, unwarp,
+    FoldsSpec, FoldsStroke, Heightmap, Mode, ParticleSettings, ROCK_LIFT_KM, RangeLine, RangeSpec,
+    RisingSpec, RisingStroke, RockReader, RockRule, Stamp, Strata, StrataShape, TexelRect, Window,
+    WindowHeights, erode_range, face_dir, talus_levels, unwarp,
 };
 
 const N: usize = 8192;
@@ -170,7 +172,9 @@ fn main() {
         )
     };
     let e = Elevation::default();
-    let mut map = Heightmap::new(N, e.level(300.0));
+    let flat = text("ground") == Some("flat");
+    // The water of the picture flows out of it.
+    let mut map = Heightmap::new(N, e.level(if flat { 100.0 } else { 15.0 }));
     let rect = TexelRect {
         x0: first[0] - PAD,
         y0: first[1] - PAD,
@@ -182,7 +186,7 @@ fn main() {
         .map(|(x, y)| {
             let x = x as f64 - first[0] as f64;
             let y = (first[1] + HIGH - 1) as f64 - y as f64;
-            e.level(ground_m(x, y, seed))
+            e.level(if flat { 100.0 } else { ground_m(x, y, seed) })
         })
         .collect();
     map.store_rect(0, rect, &levels);
@@ -227,7 +231,7 @@ fn main() {
     } else {
         StrataShape::Dome(height)
     };
-    let strata = (choice != "random")
+    let strata = (!matches!(choice, "random" | "none"))
         .then(|| {
             Strata::new(
                 before.snapshot(),
@@ -239,6 +243,16 @@ fn main() {
         })
         .flatten();
     map.begin_stroke_with(rule, seed, ROCK_LIFT_KM / WORLD_KM);
+    let rising = flag("particles").then(|| {
+        let spec = RisingSpec {
+            settings: ParticleSettings::default(),
+            erosion,
+            branching: (seed as u32, 0.5),
+            limits: Default::default(),
+            world_km: WORLD_KM,
+        };
+        RisingStroke::new(before.snapshot(), spec)
+    });
     let begin = std::time::Instant::now();
     let rock = if range {
         let spec = RangeSpec {
@@ -254,7 +268,7 @@ fn main() {
         for k in 0..=points {
             line.push(path(2.0 * k as f64 / points as f64 - 1.0), 1.0);
         }
-        paint_range(&mut map, &before, strata, &line, erosion)
+        paint_range(&mut map, &before, strata, &line, erosion, rising)
     } else {
         let count = (2.0 * long / (SPACING * radius / TEXEL)).ceil() as usize;
         let centers: Vec<_> = (0..=count)
@@ -268,6 +282,7 @@ fn main() {
             (&centers, center),
             [radius, height, erosion],
             seed as u32,
+            rising,
         )
     };
     if let Some(rock) = rock {
@@ -346,8 +361,16 @@ fn paint_range(
     mut strata: Option<Strata>,
     line: &RangeLine,
     amount: f64,
+    rising: Option<RisingStroke>,
 ) -> Option<vale_terrain::RockMap> {
     map.range(&line.plan_between(0.0..line.length()));
+    if let Some(mut rising) = rising {
+        rising.range(line, true, strata.as_mut(), |step| {
+            map.erode(&step);
+            true
+        });
+        return strata.map(|strata| strata.finish(map));
+    }
     let radius = line.spec().radius;
     // The erosion that cuts the new layers has finer cells.
     let (cell, gain, branching) = if strata.as_ref().is_some_and(Strata::lays) {
@@ -391,6 +414,7 @@ fn paint_uplift(
     (centers, middle): (&[[f64; 3]], [f64; 3]),
     [radius, height, amount]: [f64; 3],
     seed: u32,
+    rising: Option<RisingStroke>,
 ) -> Option<vale_terrain::RockMap> {
     let e = before.elevation();
     let mut erosion = window(before, middle, 1);
@@ -416,6 +440,23 @@ fn paint_uplift(
         inlet: Default::default(),
         limits: Default::default(),
     };
+    if let Some(mut rising) = rising {
+        let stamps: Vec<Stamp> = centers.iter().map(|&center| stamp(center)).collect();
+        rising.uplift(&stamps, true, strata.as_mut(), |_| true);
+        let rects = stamps.iter().flat_map(|s| {
+            let rects = map.stamp_plan(s).rects;
+            rects.into_iter().enumerate()
+        });
+        let rects: Vec<_> = rects
+            .filter_map(|(face, rect)| Some((face, rect?)))
+            .collect();
+        for (face, rect) in rects {
+            let mut levels = Vec::new();
+            rising.ground().read_rect(face, rect, &mut levels);
+            map.store_rect(face, rect, &levels);
+        }
+        return strata.map(|strata| strata.finish(map));
+    }
     for group in centers.chunks(GROUP) {
         let stamps: Vec<Stamp> = group.iter().map(|&center| stamp(center)).collect();
         for stamp in &stamps {

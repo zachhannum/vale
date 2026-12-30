@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::{Cells, ErodeBrush, ErodeStep, Erosion, Weights, add_changes};
 use crate::basin::fractal;
 use crate::cube::face_dir;
-use crate::flow::mix;
+use crate::flow::{WindowHeights, mix};
 use crate::par;
 use crate::particles::{ParticleSettings, Particles, RunWater};
 
@@ -48,6 +48,38 @@ impl Water {
 }
 
 impl Erosion {
+    /// Raises the land with `lift`, for the steps with particles after it.
+    /// The valleys stay steeper where the stroke raised the land more. The
+    /// result has the rises.
+    pub(crate) fn rise(&mut self, lift: impl FnOnce(&mut Erosion)) -> ErodeStep {
+        let (before, old) = (self.heights.clone(), self.levels.clone());
+        lift(self);
+        let per_level = self.elevation.meters_per_level() as f32;
+        self.risen.resize(before.len(), 0.0);
+        for ((risen, new), old) in self.risen.iter_mut().zip(&self.heights).zip(before) {
+            *risen += (new - old).max(0.0) * per_level;
+        }
+        let rises = (self.levels.iter().zip(old))
+            .map(|(new, old)| new.saturating_sub(old))
+            .collect();
+        self.empty_step().with_rises(rises)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn risen(&self) -> &[f32] {
+        &self.risen
+    }
+
+    /// Sets the rise of the land in the stroke, from the ground before the
+    /// stroke and the same ground with only the uplift of the stroke.
+    pub(crate) fn set_risen(&mut self, before: &WindowHeights, raised: &WindowHeights) {
+        let per_level = self.elevation.meters_per_level() as f32;
+        let pairs = raised.levels.iter().zip(&before.levels);
+        self.risen = pairs
+            .map(|(&raised, &before)| f32::from(raised.saturating_sub(before)) * per_level)
+            .collect();
+    }
+
     /// Sets the device that runs the water of the steps with particles.
     /// `None`: the CPU. The ground is equal with both.
     pub fn set_water_device(&mut self, device: Option<Arc<dyn RunWater>>) {
@@ -103,6 +135,7 @@ impl Erosion {
         particles.set_settings(brush.settings);
         particles.set_device(self.water_device.clone());
         particles.set_weight(cells);
+        particles.set_risen(&self.risen);
         if !water.settled {
             let area = |&(cell, solid): &(usize, f64)| (cell as u32, (solid * km2) as f32);
             particles.set_inflow(inflow.iter().map(area).collect());
@@ -153,7 +186,7 @@ impl Erosion {
 mod tests {
     use super::*;
     use crate::cube::Elevation;
-    use crate::flow::{Window, WindowHeights};
+    use crate::flow::Window;
     use crate::heightmap::{Heightmap, Limits};
 
     const N: usize = 8192;

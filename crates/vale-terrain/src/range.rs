@@ -27,6 +27,10 @@ pub const RANGE_STEPS: usize = 4;
 /// length of line of a request.
 pub const RANGE_ERODE_RATE: f64 = 1.0;
 
+/// The particles stay this number of brush radii behind the open end of the
+/// range.
+const PARTICLES_BEHIND: f64 = 1.25;
+
 // A pair `[varied, even]` has the number of a range at a uniformity of 0 and
 // the number at 1.
 
@@ -291,6 +295,37 @@ impl RangeLine {
         self.brushes_at(u.start - 2.0 * r, end)
     }
 
+    /// The brushes of the particles after the range grew by the distances `u`
+    /// along the line. They stay farther behind the open end than those of
+    /// `erode_brushes`. The last part has the brushes of the end.
+    pub(crate) fn particle_brushes(&self, u: Range<f64>) -> Vec<ErodeBrush> {
+        let r = self.spec.radius;
+        if u.end >= self.length() {
+            return self.brushes_at(u.end - 2.0 * r, u.end);
+        }
+        // At the start of the line, the ground around a brush is still low.
+        let end = u.end - PARTICLES_BEHIND * r;
+        if end < 0.0 {
+            return Vec::new();
+        }
+        self.brushes_at(u.start - 2.0 * r, end)
+    }
+
+    /// As `StrokeLine::at`.
+    pub(crate) fn at(&self, u: f64) -> V3 {
+        self.line.at(u)
+    }
+
+    /// The line up to the first point that the levels before the distance `u`
+    /// need. Each longer line gives this same line.
+    pub(crate) fn until(&self, u: f64) -> RangeLine {
+        let end = u + TAPER * self.spec.radius;
+        RangeLine {
+            line: self.line.until(end),
+            ..self.clone()
+        }
+    }
+
     fn brushes_at(&self, from: f64, to: f64) -> Vec<ErodeBrush> {
         let r = self.spec.radius;
         let points = self.line.points_in(from..=to);
@@ -502,6 +537,20 @@ pub fn erode_range(
     // grows with the number of cells in the radius.
     let rate = amount * RANGE_ERODE_RATE * (cells / 16.0).sqrt();
     erosion.steps_without_deposits(&line.erode_brushes(u), rate, RANGE_STEPS)
+}
+
+/// Raises the cells under the line of the distances `u` to the levels of the
+/// range, as `erode_range` does, for the steps with particles after it. The
+/// result has the rises.
+pub(crate) fn raise_range(erosion: &mut Erosion, line: &RangeLine, u: Range<f64>) -> ErodeStep {
+    let plan = line.plan_between(u.clone());
+    let mut step = erosion.rise(|erosion| {
+        erosion.lift(&line.brushes(u.clone()), |dir, start| {
+            plan.settled_level(dir, start, u.clone())
+        });
+    });
+    step.set_rects(plan.rects);
+    step
 }
 
 #[cfg(test)]

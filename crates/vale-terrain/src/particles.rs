@@ -145,6 +145,10 @@ const HEAD_KM2: f32 = 2.0;
 /// cell, in kilometers.
 const AROUND_KM: f32 = 12.0;
 
+/// The lowest steepness of the valleys of land that rises is its rise divided
+/// by this length, in kilometers.
+const RISE_KM: f32 = 40.0;
+
 /// The largest part of the slope to a neighbor that a small valley ignores.
 const UNEVEN: f32 = 0.7;
 
@@ -288,6 +292,9 @@ pub struct Particles {
     /// the slope of a valley of `GRADED_KM2`, in meters for each kilometer.
     /// `NAN`: not known yet.
     around: Vec<f32>,
+    /// The least steepness of the valleys around each cell, from the rise of
+    /// the land. Empty: the land does not rise.
+    risen: Vec<f32>,
     /// The cells in the order of the flood, from the outlets.
     order: Vec<u32>,
     /// The place of each cell in `order`.
@@ -400,6 +407,7 @@ impl Particles {
             area: vec![0.0; count],
             along: [vec![0.0; count], vec![0.0; count]],
             around: vec![f32::NAN; count],
+            risen: Vec::new(),
             order: Vec::new(),
             rank: Vec::new(),
             sums: std::iter::repeat_with(Sums::default).take(count).collect(),
@@ -470,6 +478,17 @@ impl Particles {
     /// empty `rock` is plain rock everywhere.
     pub(crate) fn set_rock(&mut self, rock: Vec<f32>) {
         self.rock = rock;
+    }
+
+    /// Sets how far the stroke raised each cell, in meters. The valleys of
+    /// land that rises are steeper, so its peaks stay high.
+    pub(crate) fn set_risen(&mut self, risen: &[f32]) {
+        self.risen = if risen.is_empty() {
+            Vec::new()
+        } else {
+            let steep: Vec<f32> = risen.iter().map(|rise| rise / RISE_KM).collect();
+            blur(&steep, self.side, AROUND_KM / self.cell_km)
+        };
     }
 
     /// Sets the device that runs the water. `None`: the CPU.
@@ -1177,9 +1196,20 @@ impl Particles {
             if let Some(rock) = self.rock.get(i) {
                 bed.part *= rock;
             }
-            let least_slope = set.grade.min(set.ease * self.around[i]) / Self::steeper(flow[i]);
+            let mut steepness = set.grade.min(set.ease * self.around[i]);
+            if let Some(&risen) = self.risen.get(i) {
+                steepness = steepness.max(risen);
+            }
+            let least_slope = steepness / Self::steeper(flow[i]);
             bed.rest = least_slope * self.far(i, to);
-            bed.floor = self.fill[to];
+            // Land that rises falls behind its rivers if a valley grows only one
+            // cell in a step. Only standing water holds the bed there.
+            let dry = self.fill[to] <= self.level[to] + 0.01;
+            bed.floor = if dry && !self.risen.is_empty() {
+                f32::MIN
+            } else {
+                self.fill[to]
+            };
             bed
         });
         let before = self.level.clone();
@@ -1349,6 +1379,27 @@ impl Particles {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Many steps on even land that goes down to the right. The result is the
+    /// highest level.
+    #[test]
+    fn many_steps_leave_higher_land_where_the_stroke_raised_it_more() {
+        const SIDE: usize = 96;
+        let run = |rise: f32| {
+            let level = (0..SIDE * SIDE).map(|i| 1000.0 - 10.0 * (i % SIDE) as f32);
+            let mut water = Particles::new(level.collect(), SIDE, 1.2, 1);
+            // The land was flat before the stroke.
+            water.around = vec![0.0; SIDE * SIDE];
+            water.set_risen(&vec![rise; SIDE * SIDE]);
+            water.settle(3);
+            (0..60).for_each(|_| water.step());
+            let middle = |i: &usize| (20..SIDE - 20).contains(&(i / SIDE)) && i % SIDE > 8;
+            let cells = (0..SIDE * SIDE).filter(middle);
+            cells.map(|i| water.level()[i]).fold(0.0, f32::max)
+        };
+        let (low, high) = (run(400.0), run(4000.0));
+        assert!(low < high, "{low} {high}");
+    }
 
     #[test]
     fn the_water_starts_on_the_known_streams() {

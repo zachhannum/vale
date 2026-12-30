@@ -151,6 +151,10 @@ impl ErodeStep {
         out
     }
 
+    pub(crate) fn set_rects(&mut self, rects: [Option<TexelRect>; FACES]) {
+        self.rects = rects;
+    }
+
     /// The step with the rises `rises`, in the order of `drops`. The texels
     /// that the step can change stay the same.
     pub fn with_rises(mut self, rises: Vec<u16>) -> ErodeStep {
@@ -1146,6 +1150,9 @@ pub struct Erosion {
     elevation: Elevation,
     /// The water of the steps with particles.
     water: Option<Box<particle_step::Water>>,
+    /// The rise of each cell in the stroke, in meters, for the steps with
+    /// particles. Empty: the stroke raises no land.
+    risen: Vec<f32>,
     /// The device that runs the water. `None`: the CPU.
     water_device: Option<Arc<dyn RunWater>>,
     /// The rock layers. `None`: all the ground erodes at one rate.
@@ -1317,6 +1324,7 @@ impl Erosion {
             dry: None,
             elevation,
             water: None,
+            risen: Vec::new(),
             water_device: None,
             rock: None,
         }
@@ -1790,6 +1798,14 @@ impl Erosion {
                 self.levels[i] = level;
                 self.stale = true;
             }
+        }
+    }
+
+    /// The window of the cells, if they are in one.
+    pub(crate) fn window_grid(&self) -> Option<Window> {
+        match self.grid() {
+            ErodeGrid::Window(window) => Some(window),
+            ErodeGrid::Global { .. } => None,
         }
     }
 

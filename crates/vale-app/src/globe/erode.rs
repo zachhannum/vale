@@ -54,43 +54,14 @@ pub fn stroke_window(center: V3, radius: f64, face_size: usize) -> Window {
     )
 }
 
-/// The largest cell of an erode stroke with particles, in kilometers. The
-/// rivers are some cells wide.
-const PARTICLE_CELL_KM: f64 = 1.6;
-
-/// The most cells along one side of the window of a stroke with particles,
-/// so that its steps are fast.
-const PARTICLE_MOST_CELLS: usize = 768;
-
 /// The room around the brush in the window of a stroke with particles, in
-/// brush radii, and the smallest number of cells along one side.
+/// brush radii.
 const PARTICLE_ROOM: f64 = 0.35;
-const PARTICLE_LEAST_CELLS: usize = 128;
 
-/// The window of an erode stroke with particles. The size of its cells comes
-/// from the world and not from the brush, so the rivers do not follow the
-/// size of the brush. Only a brush that is too large for
-/// `PARTICLE_MOST_CELLS` cells gets larger ones.
+/// The window of an erode stroke with particles.
 pub fn particle_window(center: V3, radius: f64, face_size: usize, world_km: f64) -> Window {
-    let texel_km = world_km * FRAC_PI_2 / face_size as f64;
-    let mut cell = 1;
-    while 2 * cell <= face_size / PARTICLE_LEAST_CELLS
-        && (2 * cell) as f64 * texel_km <= PARTICLE_CELL_KM
-    {
-        cell *= 2;
-    }
-    let texels = 2.0 * (1.0 + PARTICLE_ROOM) * radius * world_km / texel_km;
-    while texels / cell as f64 > PARTICLE_MOST_CELLS as f64
-        && 2 * cell <= face_size / PARTICLE_LEAST_CELLS
-    {
-        cell *= 2;
-    }
-    let across = texels / cell as f64;
-    let cells = (across.ceil() as usize).next_multiple_of(8);
-    let cells = cells.clamp(PARTICLE_LEAST_CELLS, PARTICLE_MOST_CELLS);
-    let cells = cells.min(face_size / cell);
-    let window = Window::centered(center, face_size, cell, cells);
-    within_reach(window)
+    let reach = (1.0 + PARTICLE_ROOM) * radius;
+    Window::of_particles(center, reach, face_size, world_km)
 }
 
 /// Whether the circle of the brush leaves the window of a stroke with
@@ -123,19 +94,7 @@ fn sized_window(
         cell *= 2;
     }
     let cells = window_cells.min(n / cell);
-    within_reach(Window::centered(center, n, cell, cells))
-}
-
-/// The window, moved so that it does not go too far past an edge of its face.
-fn within_reach(mut window: Window) -> Window {
-    let (n, cell, cells) = (window.face_size, window.cell, window.cells);
-    // The window ends less than half a face past the face edge.
-    let step = cell as i64;
-    let past = (n as i64 / 2 - 1) / step * step;
-    let last = n as i64 + past - (cells * cell) as i64;
-    window.x0 = window.x0.clamp(-past, last);
-    window.y0 = window.y0.clamp(-past, last);
-    window
+    Window::centered(center, n, cell, cells).within_reach()
 }
 
 /// The cells of a range have at least this number of cells from one ridge
@@ -1060,7 +1019,7 @@ mod tests {
         for radius in [0.02, 0.1, 0.2, 0.5, 1.0, 1.5] {
             for face_size in [256, 1024, 8192] {
                 let window = particle_window([1.0, 0.0, 0.0], radius, face_size, 6371.0);
-                assert!(window.cells <= PARTICLE_MOST_CELLS, "{radius} {face_size}");
+                assert!(window.cells <= 768, "{radius} {face_size}");
                 assert!(window.cells * window.cell <= face_size);
             }
         }
