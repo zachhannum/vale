@@ -1,10 +1,11 @@
 //! The rock of the Mountains mode.
 //!
-//! The rock is that of a range like the Alps. Sheets of hard and soft layers
-//! lie along the edge of the area and go down toward its middle. Long folds
-//! bend them, and each fold ends along the range. Soft rock is at the foot, and
-//! schist is behind the sheets. Below them is a hard core, which comes to the
-//! surface in long massifs.
+//! The rock is that of a range like the Alps. Sheets of rock lie along the edge
+//! of the area and go down steeply toward its middle. Most of a sheet is hard,
+//! so branching valleys cut it, and a thin soft layer holds a long valley. Long
+//! folds bend the sheets, and each fold ends along the range. Soft rock is at
+//! the foot, and schist is behind the sheets. Below them is a hard core, which
+//! comes to the surface in long massifs.
 
 use super::*;
 use crate::rock::{RockMap, RockReader, TiltPlace, texel_dir};
@@ -39,25 +40,27 @@ impl Default for MountainRock {
     }
 }
 
-/// The rise of a layer in meters for each kilometer: an angle of 8 degrees.
-const DIP: f64 = 140.0;
+/// The rise of a layer in meters for each kilometer: an angle of 35 degrees.
+/// In steep layers, a ridge and the valley beside it have the rock that the
+/// network read there. In flat ones, a layer comes to the surface far from it.
+const DIP: f64 = 700.0;
 /// The layers of one sheet from the outside in: the start and the hardness in
 /// the zone of the sheets, in the foot, and in the schist. The starts are
 /// heights in meters.
 const LAYERS: [(f64, [f64; 3]); 4] = [
     (0.0, [0.15, 0.2, 0.2]),
-    (900.0, [0.85, 0.2, 0.85]),
-    (1600.0, [0.25, 0.2, 0.2]),
-    (2300.0, [0.6, 0.55, 0.5]),
+    (4500.0, [0.85, 0.25, 0.75]),
+    (16500.0, [0.4, 0.2, 0.35]),
+    (19500.0, [0.7, 0.5, 0.65]),
 ];
 /// The layer that ends in places.
-const ENDS: i64 = 1;
+const ENDS: i64 = 0;
 /// The thickness of a sheet, and the change of the start of a layer, in meters.
-const SHEET_M: f64 = 2800.0;
-const SHIFT_M: f64 = 260.0;
+const SHEET_M: f64 = 29000.0;
+const SHIFT_M: f64 = 1750.0;
 /// The height of a fold in meters, its width in kilometers, and its least width
 /// in lattice cells.
-const FOLD_M: f64 = 1100.0;
+const FOLD_M: f64 = 5500.0;
 const FOLD_KM: f64 = 26.0;
 const FOLD_CELLS: f64 = 10.0;
 /// The sheets differ in hardness by up to this number, in `VARIANTS` steps.
@@ -193,7 +196,7 @@ impl Strata {
             let side = (gx * cos + gy * sin) / gx.hypot(gy).max(1e-12);
             let massif = massif * smoothstep(-0.1, 0.6, side);
             let rise = smoothstep(0.15 * s, 0.45 * s, f);
-            let core = ground_m + 0.4 * fold + height * (-0.6 + 0.6 * rise + 1.1 * massif);
+            let core = ground_m + 0.08 * fold + height * (-0.6 + 0.6 * rise + 1.1 * massif);
             let relief = relief_of(height, top_m, ground.rough_at(x, y));
             let up = spec.lift * relief * smoothstep(-0.03 * s, 0.25 * s, foot[k]);
             [base, core, up]
@@ -334,7 +337,7 @@ impl Strata {
                 if i == ENDS {
                     // Where the layer ends, the layer above it comes down.
                     let seed = hash(self.seed, k as u32, 13, 0);
-                    let part = smoothstep(-0.55, -0.1, smooth2(x, y, 0.5 * self.s, seed));
+                    let part = smoothstep(-0.15, 0.3, smooth2(x, y, 0.5 * self.s, seed));
                     if let Some(last) = bottoms.last_mut() {
                         let (z, _): &mut (f64, usize) = last;
                         *z = base + start + (above - start) * part;
