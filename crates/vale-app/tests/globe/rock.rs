@@ -256,12 +256,12 @@ fn erode_reads_the_rock() {
 }
 
 /// Two equal strokes on the same ground, and the world closes and opens between
-/// them. The second mode holds its stroke until the user applies it.
+/// them. Mountains and Island hold their stroke until the user applies it.
 #[test]
 #[ignore = "gpu"]
 fn an_equal_stroke_after_a_reopen_brings_other_rock_only_with_random_layers() {
     let _gpu = one_gpu_test();
-    for mode in [Mode::Uplift, Mode::Mountains] {
+    for mode in [Mode::Uplift, Mode::Mountains, Mode::Island] {
         let mut h = rock_harness(mode);
         h.state_mut().globe.brush.erosion = 0.0;
         let dir = tempfile::tempdir().unwrap();
@@ -298,8 +298,9 @@ fn an_equal_stroke_after_a_reopen_brings_other_rock_only_with_random_layers() {
         assert!((all_levels(&h), rock(&h)) == start, "{mode:?}");
         let second = stroke(&mut h);
         assert!(second.0 == first.0, "{mode:?} is not the same stroke");
-        // The layers of an uplift come from the seed of the world.
-        assert_eq!(second.1 == first.1, mode == Mode::Uplift, "{mode:?}");
+        // The ground of an uplift and of mountains follows their layers, so
+        // the layers come from the seed of the world.
+        assert_eq!(second.1 == first.1, mode != Mode::Island, "{mode:?}");
     }
 }
 
