@@ -3,7 +3,7 @@
 //! selection and of the atlas in the dock.
 
 use eframe::egui::{self, Align2, Order, Rect, pos2, vec2};
-use vale_sphere::{INTERVALS, ProjectionKind, interval_text};
+use vale_sphere::{INTERVALS, ProjectionKind, ProjectionSpec, interval_text};
 use vale_store::{
     Border, BorderStyle, FrameShape, Graticule, GridColumns, LayerId, LayoutGrid, MapId,
     MapStyleId, Neatline, PageUnits, RasterId,
@@ -2312,8 +2312,7 @@ pub(crate) fn projection_tab(
     }
 }
 
-/// The center, the parallels, the oblique switch, and the azimuth of the
-/// projection of a map, and the Center on frame button.
+/// The rows of the projection of a map, and the Center on frame button.
 fn center_rows(
     ui: &mut egui::Ui,
     state: &mut AppState,
@@ -2324,64 +2323,77 @@ fn center_rows(
     // Each slider changes the map while it moves, so each frame of the map
     // redraws during the drag.
     let spec = state.doc.projection(map);
-    let lon = Number::new(CENTER_LONGITUDE, spec.lon0, -180.0..=180.0)
-        .label("Longitude")
-        .step(0.1)
-        .text(math::lon_text);
-    if let Some(lon) = lon.slider(ui, controls) {
-        atlas::set_projection_longitude(state, id, lon);
-    }
-    let has_latitude = spec.kind.has_origin_latitude() || spec.azimuth.is_some();
-    if has_latitude && spec.kind != ProjectionKind::PolarStereographic {
-        let lat = Number::new(CENTER_LATITUDE, spec.lat0, -90.0..=90.0)
-            .label("Latitude")
-            .step(0.1)
-            .text(math::lat_text);
-        if let Some(lat) = lat.slider(ui, controls) {
-            atlas::set_projection_latitude(state, id, lat);
-        }
-    }
-    if spec.kind == ProjectionKind::PolarStereographic {
-        let pole = ["South pole", "North pole"];
-        let north = usize::from(spec.lat0 >= 0.0);
-        if let Some(chosen) = widgets::choice_row(ui, controls, "Pole", &pole, Some(north)) {
-            atlas::set_projection_latitude(state, id, if chosen == 1 { 90.0 } else { -90.0 });
-        }
-    }
-    if spec.kind.is_conic() {
-        for (name, label, value, first) in [
-            (FIRST_PARALLEL, "Parallel 1", spec.lat1, true),
-            (SECOND_PARALLEL, "Parallel 2", spec.lat2, false),
-        ] {
-            let parallel = Number::new(name, value, -89.0..=89.0)
-                .label(label)
-                .step(0.1)
-                .text(math::lat_text);
-            if let Some(v) = parallel.slider(ui, controls) {
-                let (a, b) = if first {
-                    (v, spec.lat2)
-                } else {
-                    (spec.lat1, v)
-                };
-                atlas::set_parallels(state, id, a, b);
-            }
-        }
-    }
-    if spec.kind.can_tilt() {
-        let mut oblique = spec.azimuth.is_some();
-        if widgets::switch_row(ui, controls, OBLIQUE, OBLIQUE, &mut oblique) {
-            atlas::set_oblique(state, id, oblique);
-        }
-        if let Some(azimuth) = spec.azimuth {
-            let mut angle = azimuth as f32;
-            if widgets::compass_row(ui, controls, AZIMUTH, AZIMUTH, &mut angle) {
-                atlas::set_azimuth(state, id, f64::from(angle));
-            }
-        }
+    if let Some(spec) = spec_rows(ui, controls, spec, true) {
+        atlas::set_projection(state, id, spec);
     }
     if widgets::button_row(ui, controls, CENTER_ON_FRAME, true).clicked() {
         atlas::center_projection(state, id);
     }
+}
+
+/// The center, the parallels, the oblique switch, and the azimuth of a
+/// projection. Returns the projection after a change. `longitude`: the
+/// normal aspect has the row of the longitude.
+pub(crate) fn spec_rows(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    old: ProjectionSpec,
+    longitude: bool,
+) -> Option<ProjectionSpec> {
+    let mut spec = old;
+    if longitude || old.azimuth.is_some() {
+        let lon = Number::new(CENTER_LONGITUDE, old.lon0, -180.0..=180.0)
+            .label("Longitude")
+            .step(0.1)
+            .text(math::lon_text);
+        if let Some(lon) = lon.slider(ui, controls) {
+            spec.lon0 = lon;
+        }
+    }
+    let has_latitude = old.kind.has_origin_latitude() || old.azimuth.is_some();
+    if has_latitude && old.kind != ProjectionKind::PolarStereographic {
+        let lat = Number::new(CENTER_LATITUDE, old.lat0, -90.0..=90.0)
+            .label("Latitude")
+            .step(0.1)
+            .text(math::lat_text);
+        if let Some(lat) = lat.slider(ui, controls) {
+            spec.lat0 = lat;
+        }
+    }
+    if old.kind == ProjectionKind::PolarStereographic {
+        let pole = ["South pole", "North pole"];
+        let north = usize::from(old.lat0 >= 0.0);
+        if let Some(chosen) = widgets::choice_row(ui, controls, "Pole", &pole, Some(north)) {
+            spec.lat0 = if chosen == 1 { 90.0 } else { -90.0 };
+        }
+    }
+    if old.kind.is_conic() {
+        for (name, label, value) in [
+            (FIRST_PARALLEL, "Parallel 1", &mut spec.lat1),
+            (SECOND_PARALLEL, "Parallel 2", &mut spec.lat2),
+        ] {
+            let parallel = Number::new(name, *value, -89.0..=89.0)
+                .label(label)
+                .step(0.1)
+                .text(math::lat_text);
+            if let Some(v) = parallel.slider(ui, controls) {
+                *value = v;
+            }
+        }
+    }
+    if old.kind.can_tilt() {
+        let mut oblique = old.azimuth.is_some();
+        if widgets::switch_row(ui, controls, OBLIQUE, OBLIQUE, &mut oblique) {
+            spec.azimuth = oblique.then_some(atlas::OBLIQUE_AZIMUTH);
+        }
+        if let Some(azimuth) = old.azimuth {
+            let mut angle = azimuth as f32;
+            if widgets::compass_row(ui, controls, AZIMUTH, AZIMUTH, &mut angle) {
+                spec.azimuth = Some(f64::from(angle));
+            }
+        }
+    }
+    (spec != old).then_some(spec)
 }
 
 /// The rows of the custom projections, with a check on the projection of

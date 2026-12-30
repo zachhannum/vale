@@ -370,6 +370,7 @@ pub fn ui_png_safe(
             && !harness.state().pipeline.vtiles().loading()
             && !areas
             && !crate::ui::export_thumbs::pending(harness.state())
+            && !crate::ui::export_preview::pending(harness.state())
         {
             break;
         }

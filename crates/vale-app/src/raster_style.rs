@@ -172,6 +172,12 @@ pub fn load_image_styles(p: &mut Project) {
     }
 }
 
+/// The look of a raster layer on the globe.
+pub fn record_look(doc: &Document, raster: RasterId) -> Option<RasterLook> {
+    let base = doc.project.raster(raster)?;
+    Some(look_of(base, &symbolizer_of(base)))
+}
+
 /// The look of a raster layer in a map: its style in the map, or else its
 /// record. `bands` is `None` with the colors of the record.
 fn raster_look(doc: &Document, map: MapId, layer: LayerId, raster: RasterId) -> Option<RasterLook> {
@@ -179,7 +185,10 @@ fn raster_look(doc: &Document, map: MapId, layer: LayerId, raster: RasterId) -> 
     let style = doc.map_style(map, layer);
     let own = style.as_ref().and_then(|s| s.raster_symbolizer());
     let record = symbolizer_of(base);
-    let s = own.unwrap_or(&record);
+    Some(look_of(base, own.unwrap_or(&record)))
+}
+
+fn look_of(base: &Raster, s: &RasterSymbolizer) -> RasterLook {
     // The bands keep the range of the raster.
     let bands = (s.stops != base.stops || s.colors != base.colors).then(|| {
         let mut r = base.clone();
@@ -190,7 +199,7 @@ fn raster_look(doc: &Document, map: MapId, layer: LayerId, raster: RasterId) -> 
     });
     let mut hillshade = s.hillshade;
     hillshade.on &= crate::ui::is_height(base);
-    Some(RasterLook {
+    RasterLook {
         look: Look {
             opacity: s.opacity,
             blend: s.blend,
@@ -200,7 +209,7 @@ fn raster_look(doc: &Document, map: MapId, layer: LayerId, raster: RasterId) -> 
         smoothing: s.smoothing,
         hillshade,
         bands,
-    })
+    }
 }
 
 /// The look of an image layer in a map: its style in the map, or else its

@@ -5,12 +5,15 @@ use std::path::PathBuf;
 use anyhow::{Context, anyhow, bail};
 use clap::Parser;
 use vale_sphere::{ProjectionKind, ProjectionSpec};
+use vale_store::RasterId;
 use vale_terrain::LonLatBounds;
 
 use crate::document::Document;
 use crate::globe::Globe;
 use crate::globe::WorldView;
-use crate::globe::export::{Exported, RasterExport, RasterFormat, ValueRange, write_heightmap};
+use crate::globe::export::{
+    Content, DEFAULT_DPI, Exported, RasterExport, RasterFormat, ValueRange, write_heightmap,
+};
 use crate::globe::flat::{self, FlatView};
 use crate::globe::view::{GlobeView, ZOOM_MAX, ZOOM_MIN};
 use crate::measure::Measure;
@@ -168,7 +171,8 @@ pub struct Args {
     /// range of the selected height layer.
     #[arg(long)]
     pub range_page: bool,
-    /// Open the export form of the selected raster layer.
+    /// Open the export form of the selected raster layer, or of the first
+    /// height layer.
     #[arg(long)]
     pub layer_export_form: bool,
     /// With --layer-export-form: the region of the form.
@@ -187,6 +191,23 @@ pub struct Args {
         requires = "layer_export_form"
     )]
     pub layer_export_format: Option<LayerExportFormat>,
+    /// With --layer-export-form: the image of the form.
+    #[arg(
+        long,
+        value_enum,
+        value_name = "CONTENT",
+        requires = "layer_export_form"
+    )]
+    pub layer_export_content: Option<ExportContent>,
+    /// With --layer-export-form: the projection of the form, for example
+    /// `equal-earth`.
+    #[arg(
+        long,
+        value_name = "PROJECTION",
+        requires = "layer_export_form",
+        value_parser = projection_kind
+    )]
+    pub layer_export_projection: Option<ProjectionKind>,
     /// With --layer-export-form: the values of the form: `layer`, `data`,
     /// or `MIN,MAX`.
     #[arg(
@@ -383,6 +404,55 @@ pub struct Args {
         allow_hyphen_values = true
     )]
     pub export_bounds: Option<String>,
+    /// The image of `--export-heightmap`: the levels, or the colors as a
+    /// map frame draws them. Colors need a GPU and a .tif or .png file.
+    #[arg(
+        long,
+        value_enum,
+        value_name = "CONTENT",
+        requires = "export_heightmap",
+        default_value = "levels"
+    )]
+    pub export_content: ExportContent,
+    /// The projection of the image of `--export-heightmap`, for example
+    /// `equal-earth` or `lambert-azimuthal`. The default is
+    /// `equirectangular`.
+    #[arg(
+        long,
+        value_name = "PROJECTION",
+        requires = "export_heightmap",
+        value_parser = projection_kind
+    )]
+    pub export_projection: Option<ProjectionKind>,
+    /// The center of `--export-projection`, in degrees. The default is
+    /// `0,0`.
+    #[arg(
+        long,
+        value_name = "LON,LAT",
+        requires = "export_heightmap",
+        allow_hyphen_values = true
+    )]
+    pub export_center: Option<String>,
+    /// The standard parallels of a conic `--export-projection`, in degrees.
+    #[arg(
+        long,
+        value_name = "LAT,LAT",
+        requires = "export_projection",
+        allow_hyphen_values = true
+    )]
+    pub export_parallels: Option<String>,
+    /// The azimuth of an oblique `--export-projection`, in degrees.
+    #[arg(
+        long,
+        value_name = "DEGREES",
+        requires = "export_projection",
+        allow_hyphen_values = true
+    )]
+    pub export_azimuth: Option<f64>,
+    /// The dots per inch of `--export-content colors`, which set the width
+    /// of the lines. The default is 144.
+    #[arg(long, value_name = "DPI", requires = "export_heightmap")]
+    pub export_resolution: Option<u32>,
     /// Headless: paint a fixed stroke on the globe, print the stroke delay,
     /// and exit.
     #[arg(long)]
@@ -957,6 +1027,30 @@ fn apply_heightmap(args: &Args, state: &mut AppState, wait: bool) -> anyhow::Res
     Ok(())
 }
 
+/// The image of `--export-content` and of `--layer-export-content`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum ExportContent {
+    Levels,
+    Colors,
+}
+
+impl From<ExportContent> for Content {
+    fn from(content: ExportContent) -> Content {
+        match content {
+            ExportContent::Levels => Content::Levels,
+            ExportContent::Colors => Content::Colors,
+        }
+    }
+}
+
+/// The projection of an id of `ProjectionKind::id`.
+fn projection_kind(id: &str) -> Result<ProjectionKind, String> {
+    ProjectionKind::from_id(id).ok_or_else(|| {
+        let ids: Vec<&str> = ProjectionKind::ALL.iter().map(|k| k.id()).collect();
+        format!("use one of {}", ids.join(", "))
+    })
+}
+
 /// The region of `--layer-export-region`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum LayerExportRegion {
@@ -976,16 +1070,23 @@ pub enum LayerExportFormat {
 }
 
 /// Opens the export form of `--layer-export-form` for the selected raster
-/// layer, with the region, the format, and the values of the flags.
+/// layer or the first height layer, with the region, the format, and the values of the flags.
 fn apply_layer_export_form(args: &Args, state: &mut AppState) -> anyhow::Result<()> {
     use crate::ui::raster_export_form::RegionMode;
     if !args.layer_export_form {
         return Ok(());
     }
-    let Some(id) = state.selected_raster() else {
+    let height = |state: &AppState| {
+        let mut rasters = state.doc.project.rasters().iter();
+        rasters.find(|raster| is_height(raster)).map(|r| r.id)
+    };
+    let Some(id) = state.selected_raster().or_else(|| height(state)) else {
         return Ok(());
     };
-    state.pad.layer = Some(crate::ui::LayerRef::Raster(id));
+    // The panel of the layer selects it, and that loads the full layer.
+    if state.selected_raster().is_some() {
+        state.pad.layer = Some(crate::ui::LayerRef::Raster(id));
+    }
     state.open_raster_export(id);
     let Some(form) = &mut state.raster_export_form else {
         return Ok(());
@@ -1016,6 +1117,12 @@ fn apply_layer_export_form(args: &Args, state: &mut AppState) -> anyhow::Result<
             LayerExportFormat::R16 => RasterFormat::Raw16,
         });
     }
+    if let Some(content) = args.layer_export_content {
+        form.set_content(content.into());
+    }
+    if let Some(kind) = args.layer_export_projection {
+        form.set_projection_kind(kind);
+    }
     match args.layer_export_values.as_deref().map(str::trim) {
         None | Some("layer") => {}
         Some("data") => form.set_range_mode(1),
@@ -1029,12 +1136,33 @@ fn apply_layer_export_form(args: &Args, state: &mut AppState) -> anyhow::Result<
     Ok(())
 }
 
-/// Runs `--export-heightmap`. The call needs no window and no GPU. `None`:
-/// the run has no such flag.
+/// The layer and the options of `--export-heightmap` with
+/// `--export-content colors`, which needs a GPU.
+pub fn color_export(
+    args: &Args,
+    doc: &Document,
+) -> anyhow::Result<Option<(RasterId, RasterExport)>> {
+    if args.export_heightmap.is_none() || args.export_content != ExportContent::Colors {
+        return Ok(None);
+    }
+    let raster = doc
+        .project
+        .rasters()
+        .iter()
+        .find(|raster| is_height(raster));
+    let raster = raster.context("the world has no height layer: no raster layer has the unit m")?;
+    Ok(Some((raster.id, export_options(args)?)))
+}
+
+/// Runs `--export-heightmap` for levels. The call needs no window and no
+/// GPU. `None`: the run has no such flag, or it exports colors.
 pub fn export_heightmap(args: &Args) -> anyhow::Result<Option<Exported>> {
     let (Some(out), Some(path)) = (&args.export_heightmap, &args.project) else {
         return Ok(None);
     };
+    if args.export_content == ExportContent::Colors {
+        return Ok(None);
+    }
     // `Session::open` makes a file that is not there.
     if !path.is_file() {
         bail!("the project file {} does not exist", path.display());
@@ -1056,8 +1184,23 @@ pub fn export_heightmap(args: &Args) -> anyhow::Result<Option<Exported>> {
     done.map(Some).map_err(|e| anyhow!("{e}"))
 }
 
-/// The options of `--export-heightmap`, `--export-bits`, `--export-size`,
-/// `--export-values`, and `--export-bounds`.
+/// The projection of `--export-projection` and its parameters.
+fn export_projection(args: &Args) -> anyhow::Result<ProjectionSpec> {
+    let [lon, lat] = match &args.export_center {
+        Some(text) => parse_pair(text)?,
+        None => [0.0, 0.0],
+    };
+    let kind = args.export_projection;
+    let kind = kind.unwrap_or(ProjectionKind::Equirectangular);
+    let mut spec = ProjectionSpec::new(kind, lon, lat);
+    if let Some(text) = &args.export_parallels {
+        [spec.lat1, spec.lat2] = parse_pair(text)?;
+    }
+    spec.azimuth = args.export_azimuth;
+    Ok(spec.normalized())
+}
+
+/// The options of `--export-heightmap` from the other `--export` flags.
 fn export_options(args: &Args) -> anyhow::Result<RasterExport> {
     let bits = match &args.export_bits {
         Some(text) => Some(text.parse::<u8>()?),
@@ -1104,6 +1247,9 @@ fn export_options(args: &Args) -> anyhow::Result<RasterExport> {
         size,
         range,
         bounds,
+        content: args.export_content.into(),
+        projection: export_projection(args)?,
+        dpi: args.export_resolution.unwrap_or(DEFAULT_DPI),
     };
     options.check().map_err(|why| anyhow!("{why}"))?;
     Ok(options)

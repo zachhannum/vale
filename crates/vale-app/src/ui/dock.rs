@@ -86,7 +86,7 @@ fn named(resp: &egui::Response, kind: egui::WidgetType, name: &str) {
 
 /// A text field that shows `shown`. Returns the text at the end of an
 /// edit, when the field loses the focus.
-fn field(ui: &mut egui::Ui, name: &str, shown: &str) -> Option<String> {
+pub(super) fn field(ui: &mut egui::Ui, name: &str, shown: &str) -> Option<String> {
     let key = ui.id().with(("atlas-field", name));
     let mut text = ui
         .data(|d| d.get_temp::<String>(key))

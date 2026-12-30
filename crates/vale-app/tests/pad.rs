@@ -487,6 +487,9 @@ fn check_controls(h: &Pad, what: &str) {
     // A sheet at half or full height covers the rows of the tool strip.
     let least = if rects.row && rects.sheet.is_some() && rects.tool_cells == 0 {
         3
+    } else if h.state().raster_export_form.is_some() {
+        // The rows of the form scroll on a short screen.
+        5
     } else {
         6
     };

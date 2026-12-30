@@ -127,11 +127,20 @@ The thumbnail blends the visible layers with no symbols. The store reads the nam
 
 ## Export layer
 
-The form "Export layer" writes a raster layer to an equirectangular image.
+The form "Export layer" writes a raster layer to an image.
 
-- Format: a GeoTIFF of 16-bit levels or 32-bit floats, a 16-bit or 8-bit grayscale PNG, or a RAW file of 16-bit levels. Only a GeoTIFF has a georeference, on the sphere of the world.
+- Image: the levels in grayscale, or the colors of the layer.
+- Format: for the levels, a GeoTIFF of 16-bit levels or 32-bit floats, a 16-bit or 8-bit grayscale PNG, or a RAW file of 16-bit levels. For the colors, a GeoTIFF or a PNG with 8 bits for each of red, green, blue, and alpha.
 - Region: the whole world, the current view, or custom bounds in degrees.
-- Size: the native size, a scale of it, or a width and a height. The native world image is four face sizes wide and two tall.
-- Range: the range of the layer, of the data in the region, or a custom range. A value outside the range gets the nearest end.
+- Projection: each preset of the map frames, with its center, its standard parallels, and its oblique aspect. The default is equirectangular. In a projection, the image is the smallest rectangle that holds the region.
+- Size: the native size, a scale of it, or a width and a height. The native world image in the equirectangular projection is four face sizes wide and two tall. In another projection, a native pixel is as wide as a pixel of that image at the equator.
+- Resolution: for the colors, the dots per inch. It sets the width of the lines and the detail of the hillshade.
+- Range: for the levels, the range of the layer, of the data in the region, or a custom range. A value outside the range gets the nearest end.
 
-A worker thread writes the file, and "Cancel export" removes it. The file holds the layer at the start of the export.
+Only a GeoTIFF has a georeference, on the sphere of the world. GeoTIFF cannot describe an oblique aspect, so a file in an oblique projection has no coordinate system, and the form shows a warning.
+
+A place outside the map has no value. It is transparent in colors, "not a number" in a file of floats, and level 0 in a file of levels. A 16-bit GeoTIFF in a projection declares level 0 as the value for no data, and its lowest value has level 1.
+
+The GPU draws the image in colors as it draws a map frame, with the bands, the band lines, the hillshade, and the smoothing of the layer. The image is opaque, and it has no rivers and no graticule. The GPU draws one tile at a time, and the memory holds a few bands of rows.
+
+A worker thread writes the file, and "Cancel export" removes it. A file of levels holds the layer at the start of the export. If the layer changes during an export in colors, the export stops with an error.

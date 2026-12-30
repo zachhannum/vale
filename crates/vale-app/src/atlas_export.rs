@@ -45,7 +45,7 @@ pub fn page_pixels(page: &PageRecord) -> [u32; 2] {
 pub const MAX_SIDE: u32 = 8192;
 /// The most times that egui drops the capture of one strip before the
 /// export fails.
-const MAX_LOST: u32 = 60;
+pub(crate) const MAX_LOST: u32 = 60;
 
 /// The options of an export.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
@@ -63,8 +63,37 @@ static MASK_ID: AtomicU64 = AtomicU64::new(1);
 /// frames on the screen.
 static DRAW_ID: AtomicU32 = AtomicU32::new(1 << 31);
 
-fn next_draw_id() -> u32 {
+pub(crate) fn next_draw_id() -> u32 {
     DRAW_ID.fetch_add(1, Ordering::Relaxed) | (1 << 31)
+}
+
+/// The channel of the result of a capture.
+pub type CaptureReceiver = mpsc::Receiver<Result<Captured, String>>;
+
+/// An export that asks for captures of a map frame.
+pub trait CaptureJob {
+    /// The pixels in one point of the capture.
+    fn pixel_ratio(&self) -> f64;
+
+    /// Draws the rest of the pending frame in smaller strips. Returns
+    /// `false` if the strips do not become smaller.
+    fn split_capture(&mut self) -> bool;
+
+    /// The raster masks of the pending capture. Each needs a capture of its
+    /// cover in the strip, from `Globe::capture_frame_mask`.
+    fn capture_masks(&self) -> Vec<RasterMask> {
+        Vec::new()
+    }
+
+    /// Gives the pending capture the result channel of each run of
+    /// `FrameDraw::runs`, and the channel of the cover of each mask of
+    /// `capture_masks`. A run with no channel draws nothing. A mask with no
+    /// channel has no cover, and its layer draws no fills and no strokes.
+    fn set_capture_receiver(
+        &mut self,
+        runs: Vec<Option<CaptureReceiver>>,
+        masks: Vec<Option<CaptureReceiver>>,
+    );
 }
 
 struct PendingCapture {
@@ -284,47 +313,6 @@ impl PdfExport {
         ((self.page + 1).min(self.pages.len()), self.pages.len())
     }
 
-    /// Draws the rest of the pending frame in strips of half the rows of
-    /// the strip that waits. Returns `false` if the strip has
-    /// `MIN_STRIP_ROWS` or fewer, or the GPU draws it now.
-    pub fn split_capture(&mut self) -> bool {
-        let Some(pending) = &mut self.pending else {
-            return false;
-        };
-        let [.., cols, rows] = pending.draw.rect;
-        let half = rows.div_ceil(2).max(MIN_STRIP_ROWS);
-        if pending.receivers.is_some() || half >= rows {
-            return false;
-        }
-        let at = (pending.col, pending.row);
-        pending.draw = strip(&pending.whole, at, [cols, half]);
-        true
-    }
-
-    /// The raster masks of the frame of the pending capture. Each needs a
-    /// capture of its cover in the strip, from `Globe::capture_frame_mask`.
-    pub fn capture_masks(&self) -> Vec<RasterMask> {
-        let masks = self.pending.iter().flat_map(|p| &p.masks);
-        masks.map(|(_, mask, _)| *mask).collect()
-    }
-
-    /// Gives the pending raster capture the result channel of each run of
-    /// `FrameDraw::runs`, and the channel of the cover of each mask of
-    /// `capture_masks`. A run with no channel draws nothing. A mask with no
-    /// channel has no cover, and its layer draws no fills and no strokes.
-    pub fn set_capture_receiver(
-        &mut self,
-        runs: Vec<Option<mpsc::Receiver<Result<Captured, String>>>>,
-        masks: Vec<Option<mpsc::Receiver<Result<Captured, String>>>>,
-    ) {
-        if let Some(pending) = &mut self.pending {
-            let count = pending.rgba.len();
-            let runs = runs.into_iter().chain(std::iter::repeat_with(|| None));
-            let all = runs.take(count).chain(masks);
-            pending.receivers = Some(all.map(|r| r.map(|r| (r, None))).collect());
-        }
-    }
-
     fn page_list(page: &PageRecord, transparent: bool) -> DisplayList {
         let size = Point::new(page.width_mm * PT_PER_MM, page.height_mm * PT_PER_MM);
         let mut list = DisplayList::new(size.x, size.y);
@@ -337,12 +325,6 @@ impl PdfExport {
             rule: FillRule::NonZero,
         });
         list
-    }
-
-    /// The pixels in one point of the raster images of the page that the
-    /// export draws.
-    pub fn pixel_ratio(&self) -> f64 {
-        self.page_ratio(&self.pages[self.page.min(self.pages.len() - 1)])
     }
 
     /// The pixels in one point of the raster images of `page`.
@@ -771,10 +753,53 @@ impl PdfExport {
     }
 }
 
+impl CaptureJob for PdfExport {
+    fn pixel_ratio(&self) -> f64 {
+        self.page_ratio(&self.pages[self.page.min(self.pages.len() - 1)])
+    }
+
+    /// The strips get half the rows, and at least `MIN_STRIP_ROWS`.
+    fn split_capture(&mut self) -> bool {
+        let Some(pending) = &mut self.pending else {
+            return false;
+        };
+        let [.., cols, rows] = pending.draw.rect;
+        let half = rows.div_ceil(2).max(MIN_STRIP_ROWS);
+        if pending.receivers.is_some() || half >= rows {
+            return false;
+        }
+        let at = (pending.col, pending.row);
+        pending.draw = strip(&pending.whole, at, [cols, half]);
+        true
+    }
+
+    fn capture_masks(&self) -> Vec<RasterMask> {
+        let masks = self.pending.iter().flat_map(|p| &p.masks);
+        masks.map(|(_, mask, _)| *mask).collect()
+    }
+
+    fn set_capture_receiver(
+        &mut self,
+        runs: Vec<Option<CaptureReceiver>>,
+        masks: Vec<Option<CaptureReceiver>>,
+    ) {
+        if let Some(pending) = &mut self.pending {
+            let count = pending.rgba.len();
+            let runs = runs.into_iter().chain(std::iter::repeat_with(|| None));
+            let all = runs.take(count).chain(masks);
+            pending.receivers = Some(all.map(|r| r.map(|r| (r, None))).collect());
+        }
+    }
+}
+
 /// The strip of `cols` columns and `rows` rows of a frame from the column
 /// and the row `(col, row)`. Each strip has its own id and the part of the
 /// mask under it.
-fn strip(whole: &FrameDraw, (col, row): (u32, u32), [cols, rows]: [u32; 2]) -> FrameDraw {
+pub(crate) fn strip(
+    whole: &FrameDraw,
+    (col, row): (u32, u32),
+    [cols, rows]: [u32; 2],
+) -> FrameDraw {
     let [.., width, height] = whole.rect;
     let (cols, rows) = (cols.min(width - col), rows.min(height - row));
     let mut draw = whole.clone();

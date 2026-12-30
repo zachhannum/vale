@@ -1,6 +1,7 @@
 //! The import, the fit, the export, and the stroke and zoom tests of the globe.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::time::Instant;
 
 use vale_globe::{flat, view};
@@ -12,6 +13,7 @@ use super::import::{ImportResult, Job, Source, Step};
 use super::stroke_test::StrokeTest;
 use super::zoom_test::ZoomTest;
 use super::{Globe, WorldView, export, import, import_rows, level_fit, stroke_test};
+use crate::color_export::{Band, write_bands};
 
 impl Globe {
     /// Starts the import of an equirectangular image on a worker thread. The
@@ -250,19 +252,9 @@ impl Globe {
         options: RasterExport,
         loaded: Option<Heightmap>,
     ) -> bool {
-        let name = import::file_name(&path);
-        let refusal = match &self.export {
-            Some(job) => Some(format!("{} is still exporting", job.name)),
-            // The heightmap is behind the GPU during a stroke.
-            None if self.busy() => Some("an edit is still in progress".to_string()),
-            None => None,
-        };
-        if let Some(why) = refusal {
-            let text = format!("Cannot export {name}: {why}");
-            self.export_result = Some(Err(ExportError::Failed(text)));
+        if !self.can_start_export(&path) {
             return false;
         }
-        self.export_result = None;
         let map = raster.and_then(|raster| self.raster_map(raster.id));
         let map = match (map, loaded) {
             (Some(map), _) => map.snapshot(),
@@ -270,6 +262,44 @@ impl Globe {
             (None, None) => self.map.snapshot(),
         };
         let job = export::Job::start(map, world.clone(), raster.cloned(), options, path);
+        self.export = Some(job);
+        true
+    }
+
+    /// Clears the last result. Returns `false` with an error result if the
+    /// globe is busy or an export runs.
+    fn can_start_export(&mut self, path: &Path) -> bool {
+        let name = import::file_name(path);
+        let refusal = match &self.export {
+            Some(job) => Some(format!("{} is still exporting", job.name)),
+            // The heightmap is behind the GPU during a stroke.
+            None if self.busy() => Some("an edit is still in progress".to_string()),
+            None => None,
+        };
+        self.export_result = refusal.map(|why| {
+            let text = format!("Cannot export {name}: {why}");
+            Err(ExportError::Failed(text))
+        });
+        self.export_result.is_none()
+    }
+
+    /// Starts the worker that writes the bands of an export in colors of
+    /// `size` pixels. Returns `false` with an error result if the globe is
+    /// busy or an export runs.
+    pub fn start_color_export(
+        &mut self,
+        path: PathBuf,
+        world: vale_store::World,
+        options: RasterExport,
+        size: (usize, usize),
+        bands: mpsc::Receiver<Band>,
+    ) -> bool {
+        if !self.can_start_export(&path) {
+            return false;
+        }
+        let job = export::Job::spawn(&path.clone(), size.1 as u32, move |progress| {
+            write_bands(&world, &options, size, &path, &bands, progress)
+        });
         self.export = Some(job);
         true
     }

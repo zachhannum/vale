@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use clap::Parser;
 use tiff::decoder::{Decoder, DecodingResult};
 use tiff::tags::Tag;
-use vale_app::atlas_export::{ExportStep, PdfExport};
+use vale_app::atlas_export::{CaptureJob, ExportStep, PdfExport};
 use vale_app::cli::{Args, export_heightmap};
 use vale_app::document::Document;
 use vale_app::files::ExportEvent;
@@ -1249,4 +1249,42 @@ fn cancel_export_removes_the_file_and_keeps_the_form() {
     assert!(!note.warning);
     assert!(!pipe.exists());
     assert!(state.raster_export_form.is_some());
+}
+
+#[test]
+fn the_command_line_exports_a_projection() {
+    use vale_app::cli::color_export;
+    use vale_app::globe::export::Content;
+    use vale_sphere::ProjectionKind;
+    let dir = tempfile::tempdir().unwrap();
+    let (file, out) = (dir.path().join("w.gpkg"), dir.path().join("w.tif"));
+    project(&file, 3000.0, true);
+    let parse = |more: &[&str]| {
+        let (file, out) = (file.to_str().unwrap(), out.to_str().unwrap());
+        let list = ["vale-app", "--project", file, "--export-heightmap", out];
+        Args::try_parse_from(list.iter().chain(more)).unwrap()
+    };
+    let flags = [
+        "--export-projection",
+        "lambert-azimuthal",
+        "--export-center",
+        "45,35",
+    ];
+    let done = export_heightmap(&parse(&flags)).unwrap().unwrap();
+    assert_eq!(done.width, done.height);
+    let ((width, _), levels) = read_tiff(&out);
+    let at = |x: u32, y: u32| levels[(y * width + x) as usize];
+    // The painted place is the center, and level 0 is off the map.
+    assert!(at(width / 2, width / 2) > BASE + 5000);
+    assert_eq!(at(0, 0), 0);
+
+    // The colors need a GPU, so the run without one exports nothing.
+    let colors = parse(&[&flags[..], &["--export-content", "colors"]].concat());
+    assert!(export_heightmap(&colors).unwrap().is_none());
+    let mut doc = Document::sample();
+    let _session = Session::open(&file, &mut doc).unwrap();
+    let (_, options) = color_export(&colors, &doc).unwrap().unwrap();
+    assert_eq!(options.content, Content::Colors);
+    assert_eq!(options.projection.kind, ProjectionKind::LambertAzimuthal);
+    assert_eq!(options.projection.lon0, 45.0);
 }

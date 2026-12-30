@@ -24,6 +24,7 @@ mod detail_tests;
 mod draw;
 pub mod erode;
 pub mod export;
+pub mod export_plane;
 mod features;
 pub mod fit;
 pub mod folds;

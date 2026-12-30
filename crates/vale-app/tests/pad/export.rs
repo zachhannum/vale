@@ -86,6 +86,61 @@ fn the_layer_export_form_asks_for_the_file_with_the_format_of_the_form() {
 }
 
 #[test]
+fn the_layer_export_form_has_the_colors_and_the_projection() {
+    use raster_export_form::{
+        CANCEL, DEPTH, EXPORT, FORMAT, IMAGE, KEEP_PROPORTIONS, NO_PLACE, VALUES, choice_name,
+    };
+    use vale_app::globe::export::Content;
+    use vale_app::ui::pad::atlas::{OBLIQUE, PROJECTION, RESOLUTION};
+    use vale_sphere::ProjectionKind;
+    for size in [BOARDS[0], BOARDS[3]] {
+        let what = format!("{size:?}");
+        let mut h = layer_export_pad(size);
+        tap_form(&mut h, &choice_name(IMAGE, "Colors"));
+        for name in [
+            choice_name(FORMAT, "RAW"),
+            choice_name(DEPTH, "16-bit"),
+            choice_name(VALUES, "Custom"),
+            KEEP_PROPORTIONS.to_string(),
+        ] {
+            assert!(h.query_by_label(&name).is_none(), "{what}: {name}");
+        }
+        scroll_form_to(&mut h, RESOLUTION);
+        type_text(&mut h, RESOLUTION, "300");
+
+        // The list has each projection of the map frames.
+        tap_form(&mut h, PROJECTION);
+        for kind in ProjectionKind::ALL {
+            scroll_form_to(&mut h, kind.name());
+            let row = control(&h, kind.name()).unwrap();
+            assert!(row.height() >= 44.0, "{what}: {row:?}");
+        }
+        tap_form(&mut h, ProjectionKind::EqualEarth.name());
+        assert!(h.query_by_label(NO_PLACE).is_none(), "{what}");
+        tap_form(&mut h, OBLIQUE);
+        assert!(h.query_by_label(NO_PLACE).is_some(), "{what}");
+        assert!(!disabled(&h, EXPORT), "{what}");
+
+        tap_form(&mut h, EXPORT);
+        let export = match h.state().actions.as_slice() {
+            [Action::ExportRasterDialog(spec)] => spec.export,
+            actions => panic!("{what}: {actions:?}"),
+        };
+        assert_eq!((export.content, export.dpi), (Content::Colors, 300));
+        assert_eq!(export.projection.kind, ProjectionKind::EqualEarth);
+        assert!(export.projection.azimuth.is_some(), "{what}");
+
+        // The next form of the layer has the same choices.
+        h.state_mut().actions.clear();
+        tap_form(&mut h, CANCEL);
+        let id = h.state().selected_raster().unwrap();
+        h.state_mut().open_raster_export(id);
+        let form = h.state().raster_export_form.as_ref().unwrap();
+        assert_eq!(form.export(), export, "{what}");
+    }
+}
+
+#[test]
 fn a_custom_region_shows_four_fields_and_an_error_turns_the_export_off() {
     use raster_export_form::{EAST, EXPORT, NORTH, REGION, SOUTH, WEST, choice_name};
     for size in [BOARDS[0], BOARDS[3]] {

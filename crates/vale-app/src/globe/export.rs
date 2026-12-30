@@ -1,5 +1,5 @@
-//! The export of a raster layer to an equirectangular GeoTIFF, PNG, or RAW
-//! file, on a worker thread.
+//! The export of a raster layer to a GeoTIFF, PNG, or RAW file, on a worker
+//! thread.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -9,9 +9,11 @@ use std::sync::mpsc;
 
 use vale_import::geotiff::{self, GeoTiff, GeoTiffError, Rows, Sample};
 use vale_import::levels::{self, PngDepth, WriteError};
+use vale_sphere::ProjectionSpec;
 use vale_store::{Raster, World};
 use vale_terrain::{EquirectGrid, Heightmap, LonLatBounds};
 
+use super::export_plane::{Plane, Warp, WarpRows, equirectangular};
 use super::import::file_name;
 
 /// What an export wrote. The size is that of the image.
@@ -179,34 +181,63 @@ pub enum ValueRange {
     Custom(f64, f64),
 }
 
-/// The format, the size, the value range, and the region of an exported
-/// image.
+/// What the pixels of an exported image hold.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Content {
+    /// The levels or the values of the layer.
+    #[default]
+    Levels,
+    /// The colors that a map frame draws, with an alpha.
+    Colors,
+}
+
+/// The least and the most dots per inch of an image in colors.
+pub const DPI: (u32, u32) = (36, 1200);
+/// The dots per inch of a new image in colors: two pixels in a point.
+pub const DEFAULT_DPI: u32 = 144;
+
+/// The content, the format, the size, the value range, the region, and the
+/// projection of an exported image.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RasterExport {
+    pub content: Content,
     pub format: RasterFormat,
     /// The width and the height of the image. `None`: the size at which one
     /// pixel at the equator is one texel.
     pub size: Option<(usize, usize)>,
     pub range: ValueRange,
     pub bounds: LonLatBounds,
+    pub projection: ProjectionSpec,
+    /// The dots per inch of an image in colors. The widths of the lines and
+    /// the sizes of the smoothing are in points.
+    pub dpi: u32,
 }
 
 impl Default for RasterExport {
     fn default() -> Self {
         RasterExport {
+            content: Content::default(),
             format: RasterFormat::default(),
             size: None,
             range: ValueRange::default(),
             bounds: LonLatBounds::WORLD,
+            projection: equirectangular(),
+            dpi: DEFAULT_DPI,
         }
     }
 }
 
 impl RasterExport {
+    /// The place of the image in its projection.
+    pub fn plane(&self) -> Result<Plane, &'static str> {
+        Plane::new(self.projection, self.bounds)
+    }
+
     /// The size of the image of a heightmap with `face_size` texels along
     /// one side of a face.
     pub fn size_for(&self, face_size: usize) -> (usize, usize) {
-        (self.size).unwrap_or_else(|| EquirectGrid::native_size(face_size, self.bounds))
+        let native = || self.plane().map_or((1, 1), |p| p.native_size(face_size));
+        self.size.unwrap_or_else(native)
     }
 
     /// The error text if the options cannot make an image.
@@ -225,13 +256,29 @@ impl RasterExport {
         {
             return Err("the lowest value must be below the highest value".to_string());
         }
-        self.bounds.check().map_err(|why| {
+        let plane = self.plane().map_err(|why| {
             // The texts of the bounds are sentences.
             let why = why.trim_end_matches('.');
             let mut chars = why.chars();
             let first = chars.next().map(|c| c.to_lowercase().to_string());
             first.unwrap_or_default() + chars.as_str()
-        })
+        })?;
+        if self.content == Content::Colors {
+            if self.format == RasterFormat::Raw16 {
+                return Err("an image in colors needs a .tif or .png file".to_string());
+            }
+            if !(DPI.0..=DPI.1).contains(&self.dpi) {
+                let (least, most) = DPI;
+                return Err(format!("the resolution must be from {least} to {most}"));
+            }
+            if let Some((width, height)) = self.size
+                && !plane.fits((width, height))
+            {
+                let fit = plane.height_for(width);
+                return Err(format!("the height of {width} pixels in colors is {fit}"));
+            }
+        }
+        Ok(())
     }
 
     /// The values of level 0 and of the highest level of the image of
@@ -239,7 +286,10 @@ impl RasterExport {
     pub fn values(&self, map: &Heightmap, layer: (f64, f64)) -> (f64, f64) {
         match self.range {
             ValueRange::Layer => layer,
-            ValueRange::Data => data_values(map.level_range_in(&self.bounds), layer),
+            ValueRange::Data => {
+                let cover = self.plane().map_or(self.bounds, |p| p.cover);
+                data_values(map.level_range_in(&cover), layer)
+            }
             ValueRange::Custom(min, max) => (min, max),
         }
     }
@@ -356,17 +406,39 @@ pub fn write_heightmap(
         .map_err(|why| ExportError::Failed(format!("Cannot export {name}: {why}")))?;
     let format = options.format;
     let (width, height) = options.size_for(map.face_size());
-    let bounds = options.bounds;
+    if options.content == Content::Colors {
+        let text = format!("Cannot export {name}: the colors need a GPU");
+        return Err(ExportError::Failed(text));
+    }
+    let plane = (options.plane())
+        .map_err(|why| ExportError::Failed(format!("Cannot export {name}: {why}")))?;
     let mut tags = GeoTiff::new(world, raster, width as u32, height as u32);
     let layer = (tags.value_min, tags.value_max);
-    let range = options.values(map, layer);
-    let source = level_rows(map, (width, height), bounds);
+    let mut range = options.values(map, layer);
+    let source: Box<Means> = if plane.plain {
+        Box::new(level_rows(map, (width, height), plane.cover))
+    } else {
+        let pixel = Plane::native_pixel(map.face_size());
+        let warp = Warp::new(plane, (width, height), pixel);
+        let rows = WarpRows::new(warp, |d| map.sample_bilinear(d), !format.georeferenced());
+        Box::new(move |row, out| rows.row(row, out))
+    };
+    // In a projection, level 0 of a GeoTIFF is a pixel off the map, so the
+    // values start at level 1.
+    let nodata = !plane.plain && format == RasterFormat::GeoTiff16;
+    if nodata {
+        range.0 -= (range.1 - range.0) / 65534.0;
+    }
+    let least = u16::from(nodata);
     let level = to_levels(layer, range, format.max_level());
     let level_rows = |row: usize, out: &mut [u16]| {
         let mut means = vec![0.0; out.len()];
         source(row, &mut means);
         for (out, &mean) in out.iter_mut().zip(&means) {
-            *out = level(mean);
+            *out = match mean.is_nan() {
+                true => 0,
+                false => level(mean).max(least),
+            };
         }
     };
     let value = to_value(layer);
@@ -377,10 +449,12 @@ pub fn write_heightmap(
             *out = value(mean);
         }
     };
-    tags.bounds = [bounds.west, bounds.east, bounds.south, bounds.north];
+    place(&mut tags, &plane);
     if format.is_float() {
         tags.sample = Sample::Float32;
+        tags.nodata = (!plane.plain).then_some("nan");
     } else {
+        tags.nodata = nodata.then_some("0");
         (tags.value_min, tags.value_max) = range;
     }
     let canceled = || ExportError::Canceled(name.clone());
@@ -421,6 +495,56 @@ pub fn write_heightmap(
     })
 }
 
+/// Fills a row of the mean levels of the pixels.
+type Means<'a> = dyn Fn(usize, &mut [f64]) + Sync + 'a;
+
+/// Gives a GeoTIFF the place of its image.
+fn place(tags: &mut GeoTiff, plane: &Plane) {
+    let (b, e) = (plane.cover, plane.extent.scale_from_origin(tags.radius_m));
+    (tags.projection, tags.bounds) = match plane.plain {
+        true => (None, [b.west, b.east, b.south, b.north]),
+        false => (Some(plane.spec), [e.x0, e.x1, e.y0, e.y1]),
+    };
+}
+
+/// Writes an image in colors. `next(j, out)` fills row j with the bytes of
+/// its pixels, with no multiplication by the alpha. It gets each row one
+/// time, in order, and it returns false to stop the write. See
+/// `write_heightmap`.
+pub fn write_colors(
+    world: &World,
+    options: &RasterExport,
+    (width, height): (usize, usize),
+    path: &Path,
+    next: &mut dyn FnMut(usize, &mut [u8]) -> bool,
+    progress: &(dyn Fn(u32) -> bool + Sync),
+) -> ExportResult {
+    let name = file_name(path);
+    let failed = |why: String| ExportError::Failed(format!("Cannot export {name}: {why}"));
+    options.check().map_err(failed)?;
+    let plane = options.plane().map_err(|why| failed(why.to_string()))?;
+    let canceled = || ExportError::Canceled(name.clone());
+    if options.format.georeferenced() {
+        let mut tags = GeoTiff::new(world, None, width as u32, height as u32);
+        place(&mut tags, &plane.with_square_pixels((width, height)));
+        geotiff::write_rgba_file(path, &tags, next, progress).map_err(|e| match e {
+            GeoTiffError::Stopped => canceled(),
+            e => ExportError::Failed(e.to_string()),
+        })?;
+    } else {
+        levels::write_rgba_png(path, width, height, next, progress).map_err(|e| match e {
+            WriteError::Stopped => canceled(),
+            e => ExportError::Failed(e.to_string()),
+        })?;
+    }
+    Ok(Exported {
+        name,
+        path: path.to_path_buf(),
+        width,
+        height,
+    })
+}
+
 /// An export that runs on a worker thread. A dropped job stops its export.
 pub(super) struct Job {
     pub name: String,
@@ -443,8 +567,21 @@ impl Job {
         options: RasterExport,
         path: PathBuf,
     ) -> Job {
-        let name = file_name(&path);
         let height = options.size_for(map.face_size()).1 as u32;
+        Job::spawn(&path.clone(), height, move |progress| {
+            write_heightmap(&map, &world, raster.as_ref(), &options, &path, progress)
+        })
+    }
+
+    /// Starts a worker that runs `write` for a file of `height` rows. `write`
+    /// gives its count of rows to the function that it gets, and it stops if
+    /// that returns false.
+    pub fn spawn(
+        path: &Path,
+        height: u32,
+        write: impl FnOnce(&(dyn Fn(u32) -> bool + Sync)) -> ExportResult + Send + 'static,
+    ) -> Job {
+        let name = file_name(path);
         let rows = Arc::new(AtomicU32::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::sync_channel(1);
@@ -454,8 +591,7 @@ impl Job {
                 done.store(rows, Ordering::Relaxed);
                 !stop.load(Ordering::Relaxed)
             };
-            let result = write_heightmap(&map, &world, raster.as_ref(), &options, &path, &progress);
-            let _ = tx.send(result);
+            let _ = tx.send(write(&progress));
         };
         let spawned = std::thread::Builder::new()
             .name("vale-export".to_string())
@@ -516,6 +652,8 @@ impl Drop for Job {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use vale_sphere::ProjectionKind;
 
     #[test]
     fn the_spans_of_a_reduction_cover_each_source_cell_once() {
@@ -603,6 +741,88 @@ mod tests {
         let expected = (-6000.0 + 32768.0 / 65535.0 * 12000.0) as f32;
         assert_eq!(values.len(), 16 * 8);
         assert!(values.iter().all(|&v| v == expected), "{expected}");
+    }
+
+    /// The samples of an export of `map` in `kind`.
+    fn projected(
+        map: &Heightmap,
+        kind: ProjectionKind,
+        format: RasterFormat,
+    ) -> (Exported, tiff::decoder::DecodingResult) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p.tif");
+        let options = RasterExport {
+            format,
+            projection: ProjectionSpec::new(kind, 0.0, 0.0),
+            ..RasterExport::default()
+        };
+        let world = World::default();
+        let done = write_heightmap(map, &world, None, &options, &path, &|_| true).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let mut decoder = tiff::decoder::Decoder::new(file).unwrap();
+        (done, decoder.read_image().unwrap())
+    }
+
+    #[test]
+    fn an_image_in_a_projection_has_the_levels_of_its_places() {
+        // The north is high, and the south is low.
+        let n = 64;
+        let mut map = Heightmap::new(n, 10_000);
+        for face in 0..6 {
+            for (x, y) in (0..n).flat_map(|y| (0..n).map(move |x| (x, y))) {
+                if map.texel_dir(face, x, y)[2] > 0.0 {
+                    map.set(face, x, y, 50_000);
+                }
+            }
+        }
+        let kind = ProjectionKind::EqualEarth;
+        let (done, samples) = projected(&map, kind, RasterFormat::GeoTiff32);
+        let tiff::decoder::DecodingResult::F32(values) = samples else {
+            panic!("the samples are not 32-bit floats");
+        };
+        let (w, h) = (done.width, done.height);
+        assert_eq!(values.len(), w * h);
+        let value = |level: f64| (-6000.0 + level / 65535.0 * 12000.0) as f32;
+        assert!(values[0].is_nan(), "the corner is off the map");
+        assert!((values[h / 4 * w + w / 2] - value(50_000.0)).abs() < 0.01);
+        assert!((values[h * 3 / 4 * w + w / 2] - value(10_000.0)).abs() < 0.01);
+
+        let (_, samples) = projected(&map, kind, RasterFormat::GeoTiff16);
+        let tiff::decoder::DecodingResult::U16(levels) = samples else {
+            panic!("the samples are not 16-bit levels");
+        };
+        assert_eq!(levels[0], 0, "level 0 is a pixel off the map");
+        assert!(levels[h / 4 * w + w / 2].abs_diff(50_000) <= 1);
+        assert!(levels[h * 3 / 4 * w + w / 2].abs_diff(10_000) <= 1);
+
+        // The lowest level of the layer is not level 0.
+        let (_, samples) = projected(&Heightmap::new(8, 0), kind, RasterFormat::GeoTiff16);
+        let tiff::decoder::DecodingResult::U16(levels) = samples else {
+            panic!("the samples are not 16-bit levels");
+        };
+        assert_eq!(levels.iter().max(), Some(&1));
+    }
+
+    #[test]
+    fn an_image_in_colors_needs_the_proportions_of_its_region() {
+        let colors = RasterExport {
+            content: Content::Colors,
+            format: RasterFormat::Png8,
+            ..RasterExport::default()
+        };
+        let size = |w, h| RasterExport {
+            size: Some((w, h)),
+            ..colors
+        };
+        assert!(colors.check().is_ok());
+        assert!(size(1000, 500).check().is_ok());
+        assert!(size(1000, 700).check().is_err());
+        let raw = RasterExport {
+            format: RasterFormat::Raw16,
+            ..colors
+        };
+        assert!(raw.check().is_err());
+        assert!(RasterExport { dpi: 5, ..colors }.check().is_err());
     }
 
     #[test]

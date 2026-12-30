@@ -671,8 +671,11 @@ fn export_layer_opens_the_layer_export_form_as_a_sheet() {
     let names = [
         form::CANCEL.to_string(),
         form::EXPORT.to_string(),
+        choice_name(form::IMAGE, "Grayscale"),
+        choice_name(form::IMAGE, "Colors"),
         choice_name(form::FORMAT, "GeoTIFF"),
         choice_name(form::FORMAT, "RAW"),
+        vale_app::ui::pad::atlas::PROJECTION.to_string(),
     ];
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     controls_are_inside(&h, card, &names, "layer export");
