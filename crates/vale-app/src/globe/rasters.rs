@@ -625,7 +625,7 @@ impl Globe {
     ) {
         let grid = self.view_grid(pixels_per_point);
         let link = self.format.map(|_| &self.link);
-        let rock = (self.tilted_rock().or(self.map.rock())).filter(|_| self.rock_overlay());
+        let rock = (self.held_rock().or(self.map.rock())).filter(|_| self.rock_overlay());
         let shown = rock.is_some();
         tiles.show_rock(rock);
         self.rock_tiles = shown;

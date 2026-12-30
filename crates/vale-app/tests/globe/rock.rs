@@ -329,7 +329,7 @@ fn a_held_stroke_changes_the_rock_by_its_own_mode() {
 }
 
 /// Runs frames until the tiles of the overlay are there, and gives the canvas.
-fn overlay_image(h: &mut Harness<'static, AppState>) -> image::RgbaImage {
+pub fn overlay_image(h: &mut Harness<'static, AppState>) -> image::RgbaImage {
     for _ in 0..400 {
         h.step();
         if !h.state().pipeline.vtiles().loading() {
@@ -343,7 +343,7 @@ fn overlay_image(h: &mut Harness<'static, AppState>) -> image::RgbaImage {
 }
 
 /// The count of the pixels that differ.
-fn differing(a: &image::RgbaImage, b: &image::RgbaImage) -> usize {
+pub fn differing(a: &image::RgbaImage, b: &image::RgbaImage) -> usize {
     a.pixels().zip(b.pixels()).filter(|(a, b)| a != b).count()
 }
 

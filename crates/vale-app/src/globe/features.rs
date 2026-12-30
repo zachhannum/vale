@@ -555,37 +555,25 @@ impl Globe {
         basin.done = true;
     }
 
-    /// The rock of the held area of the Tilt mode, after its last build.
+    /// The rock of the held area of the Mountains mode or the Tilt mode, after
+    /// its last build.
     /// `None` in another mode, or if the layer has no rock layers.
-    pub(super) fn tilted_rock(&self) -> Option<&RockMap> {
+    pub(super) fn held_rock(&self) -> Option<&RockMap> {
         let paint = self.stroke.as_ref()?.mountains.as_ref()?;
         match self.mountaineer.relief()? {
             Relief::Tilt(tilt) if paint.mode == Mode::Tilt => tilt.rock(),
+            Relief::Mountains(m) if paint.mode == Mode::Mountains => m.rock(),
             _ => None,
         }
     }
 
-    /// The rock after a folds stroke or a tilt. The heightmap gets it at the
+    /// The rock after a folds stroke, a tilt, or mountains. The heightmap gets it at the
     /// end of the stroke.
     pub(super) fn stroke_rock(&self) -> Option<RockMap> {
         let folds = self.stroke.as_ref().and_then(|a| a.folds.as_ref());
         (folds.and_then(|f| f.rock.as_ref()))
-            .or_else(|| self.tilted_rock())
+            .or_else(|| self.held_rock())
             .cloned()
-            .or_else(|| self.mountain_rock())
-    }
-
-    /// The rock after a stroke of the Mountains mode, when the heightmap has
-    /// the ground of the stroke.
-    fn mountain_rock(&self) -> Option<RockMap> {
-        let active = self.stroke.as_ref()?;
-        let paint = active.mountains.as_ref()?;
-        match self.mountaineer.relief()? {
-            Relief::Mountains(m) if paint.mode == Mode::Mountains => {
-                m.rock(active.ground.as_ref()?, &self.map)
-            }
-            _ => None,
-        }
     }
 
     /// Asks the erosion worker for the rock after an uplift or a range stroke.

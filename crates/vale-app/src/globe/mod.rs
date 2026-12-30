@@ -1567,9 +1567,6 @@ struct Active {
     /// The number of rectangles that the GPU has not given back. `None`: the
     /// stroke did not ask for its texels yet.
     reading: Option<usize>,
-    /// The heightmap from before a stroke of the Mountains mode, from the time
-    /// that its first texels arrive.
-    ground: Option<Heightmap>,
     /// The time of the first frame with the pen up and no held stroke.
     finishing: Option<Instant>,
     /// The stamps follow the rivers of the start of the stroke, so new

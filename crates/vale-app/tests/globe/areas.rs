@@ -1,5 +1,6 @@
 //! The held areas of the mountains and the island modes.
 
+use super::rock::{differing, overlay_image};
 use crate::*;
 
 #[test]
@@ -377,6 +378,38 @@ fn a_held_tilt_is_one_undo_step_of_the_ground_and_the_rock() {
     h.run_steps(2);
     assert!(all_levels(&h) == after);
     assert!(h.state().globe.map.rock().unwrap().same(&rock));
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_overlay_shows_the_rock_of_held_mountains() {
+    let _gpu = one_gpu_test();
+    let mut h = tilt_harness();
+    h.state_mut().globe.brush.mode = Mode::Mountains;
+    pen_line_of(&mut h, mountains_samples(0.0, 10.0), |_| {});
+    wait_held(&mut h);
+    let ground = overlay_image(&mut h);
+    h.state_mut().globe.preview.rock = true;
+    let held = overlay_image(&mut h);
+    assert!(h.state().globe.map.rock().unwrap().is_empty());
+    assert!(differing(&ground, &held) > 200);
+    // The rock does not change when the user applies the area. The outline of
+    // the area goes away, so the ground tells where to compare.
+    apply_mountains(&mut h);
+    let applied = overlay_image(&mut h);
+    h.state_mut().globe.preview.rock = false;
+    let bare = overlay_image(&mut h);
+    let (mut rock, mut other) = (0, 0);
+    for (((ground, held), bare), applied) in (ground.pixels().zip(held.pixels()))
+        .zip(bare.pixels())
+        .zip(applied.pixels())
+    {
+        if ground == bare && held != ground {
+            rock += 1;
+            other += usize::from((0..3).any(|k| held[k].abs_diff(applied[k]) > 2));
+        }
+    }
+    assert!(rock > 100 && other * 50 < rock, "{other} of {rock}");
 }
 
 #[test]

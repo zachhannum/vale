@@ -140,11 +140,6 @@ impl Globe {
                     // rivers, the reduced heightmap, and the reduced copy
                     // of the layer.
                     let face = face as usize;
-                    // The rock of the Mountains mode needs the ground from
-                    // before the stroke.
-                    if active.mountains.is_some() && active.ground.is_none() {
-                        active.ground = Some(self.map.snapshot());
-                    }
                     let changed = tracing::info_span!("heightmap.store_rect")
                         .in_scope(|| self.map.store_rect_changed(face, rect, &data));
                     tracing::info_span!("rivers.update", tiles = changed.len()).in_scope(|| {
@@ -401,7 +396,6 @@ impl Globe {
                         basin,
                         island: None,
                         folds: None,
-                        ground: None,
                         mountains,
                         sea,
                         held: None,
