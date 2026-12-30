@@ -56,6 +56,8 @@ pub enum Icon {
     Compress,
     /// Tilted layers of rock under two ridges with one steep side.
     Tilt,
+    /// A continent seen from above, with waves beside it.
+    Continent,
     /// A ragged coast seen from above, with a long inlet into the land and
     /// two small islands off the coast.
     Coastline,
@@ -272,6 +274,10 @@ impl Icon {
             }
             Icon::Compress => "M2 20l6-7 3 3 4-6 7 10M15 2v6M12.5 5.5l2.5 2.5 2.5-2.5",
             Icon::Tilt => "M2 14l8-7v5l9-8v6h3M2 20l6-5M9 20l7-6M16 20l5-4.5",
+            Icon::Continent => {
+                "M8 3l5-1 3 2.5 3.5.5 1.5 4-2.5 3-.5 3.5-3 1.5-2 4-2.5-3-1-4.5-4-1.5-2-4.5 3-1.5z\
+                 M2 18c1-.8 2-.8 3 0s2 .8 3 0M17 21c1-.8 2-.8 3 0s1.5.7 2 .3"
+            }
             Icon::Coastline => {
                 "M13 2l-2 3 2 2.5-1 2.5-7 1.5 7 1.5 1 2.5-2 2.5 2 2.5-2 2.5\
                  M17.5 5.5l2 1-1 2-2-1zM17.5 16l2.5.5-.5 2-2.5-.5z"
@@ -767,6 +773,7 @@ mod tests {
             Icon::Island,
             Icon::Compress,
             Icon::Tilt,
+            Icon::Continent,
             Icon::Coastline,
             Icon::Land,
             Icon::Erosion,
