@@ -84,6 +84,10 @@ pub struct ParticleSettings {
     /// ones. The lowest slope of a valley of more than 25 square kilometers
     /// falls with this power of its drained area, in addition to `grade`.
     pub deep: f32,
+    /// How much steeper hard rock stays than soft rock. The lowest slope
+    /// grows with this power of the time that the rock takes to wear down.
+    /// 0: the rock does not change the lowest slope.
+    pub hold: f32,
     /// The creep of the slopes, in square kilometers for each million years.
     pub creep: f32,
     /// The time of a step, in million years.
@@ -111,6 +115,7 @@ impl Default for ParticleSettings {
             confine: 30.0,
             rise_km: 75.0,
             deep: 0.0,
+            hold: 0.0,
             creep: 0.03,
             time: 0.1,
         }
@@ -1206,7 +1211,10 @@ impl Particles {
                 let deep = exp2(-set.deep * log2(large));
                 steepness = steepness.max(risen / set.rise_km * deep);
             }
-            let least_slope = steepness / Self::steeper(flow[i]);
+            let mut least_slope = steepness / Self::steeper(flow[i]);
+            if let Some(&rock) = self.rock.get(i).filter(|_| set.hold > 0.0) {
+                least_slope *= exp2(-set.hold * log2(rock));
+            }
             bed.rest = least_slope * self.far(i, to);
             // Land that rises falls behind its rivers if a valley grows only one
             // cell in a step. Only standing water holds the bed there.

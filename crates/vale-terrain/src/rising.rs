@@ -60,19 +60,22 @@ struct Valleys {
     /// The settings of the particles with these names.
     rise_km: f32,
     deep: f32,
+    hold: f32,
 }
 
-/// The small valleys of an uplift stay steep up to tall peaks, and the large
-/// ones cut deep into the land.
+/// Hard rock of an uplift stays as tall peaks, and the valleys open in soft
+/// rock.
 const UPLIFT_VALLEYS: Valleys = Valleys {
-    cut: 10.0,
-    rise_km: 26.0,
-    deep: 0.8,
+    cut: 2.0,
+    rise_km: 70.0,
+    deep: 0.2,
+    hold: 0.7,
 };
 const RANGE_VALLEYS: Valleys = Valleys {
     cut: 2.5,
     rise_km: 75.0,
     deep: 0.0,
+    hold: 0.0,
 };
 
 /// The largest part of the rise that a place loses for an erosion setting of
@@ -444,6 +447,7 @@ impl RisingStroke {
         let mut settings = self.spec.settings;
         settings.cut *= valleys.cut;
         (settings.rise_km, settings.deep) = (valleys.rise_km, valleys.deep);
+        settings.hold = valleys.hold;
         settings.time = (STEP_MYR * self.spec.erosion.clamp(0.0, 1.0)) as f32;
         let world_km = self.spec.world_km;
         erosion.particle_step(
