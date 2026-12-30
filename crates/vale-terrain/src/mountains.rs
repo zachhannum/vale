@@ -929,7 +929,7 @@ impl Mountains {
             let pull =
                 PULL * (1.0 + PULL_CHANGE * smooth2(x, y, 1.5 * s, seed ^ SALT_SIZE)).max(0.2);
             let (hard, valleys) =
-                (strata.as_ref()).map_or((0.0, 1.0), |strata| strata.flood_at(k, foot[k]));
+                (strata.as_ref()).map_or((0.0, 1.0), |strata| strata.flood_at(k, foot[k], half[k]));
             -trough(k, x, y) * valleys - grain - BASIN_PULL * basin_pull[k]
                 + hard
                 + pull * foot[k] / s
