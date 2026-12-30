@@ -4,17 +4,18 @@ use std::sync::{Arc, OnceLock, mpsc};
 
 use vale_terrain::math::{V3, add, angle, arc_motion, cross, dot, lonlat_to_dir, normalize, scale};
 use vale_terrain::{
-    AbyssalHills, AbyssalStroke, BandEdges, CHANNEL_WIDTHS_KM, ChannelMap, ChannelShape,
-    ChannelWindow, CoarseHeights, Elevation, ErodeBrush, ErodeStep, Erosion, FACES, FIELD_WGSL,
-    FLOODPLAINS_KM, FlowMap, GROUP_STAMPS, GpuHeightmap, GpuParticles, GpuPyramid, GpuTiles,
-    Heightmap, Hotspot, HotspotLine, HotspotPlan, Inlet, InletKind, LINE_SEGMENTS, LINE_SPACING,
-    Limits, LinePlan, Margin, MarginStroke, Mode, Momentum, OuterFlow, ParticleSettings, Particles,
-    PenPlace, Plateau, PlateauStroke, Pyramid, RIDGE_SLOTS, RangeLine, RangeMode, RangePlan,
-    RangeSpec, Readback, Ridge, RidgeLine, RidgePlan, RunWater, SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp,
-    ScarpStroke, SeamountStroke, Seamounts, Stamp, StampPlan, StrokeLine, TILE_SIZE, TILES_WGSL,
-    TILT_ANGLE, TILT_DIRECTION, TILT_EROSION, TILT_HEIGHT_M, TexelRect, Tilt, TiltArea, Trench,
-    TrenchLine, TrenchMargin, TrenchPlan, TrenchSide, WINDOW_CELLS, Window, WindowHeights,
-    channel_map, face_dir, pyramid_layout, tiles_layout, window_channels,
+    AbyssalHills, AbyssalStroke, BandEdges, BasinLine, BasinSpec, CHANNEL_WIDTHS_KM, ChannelMap,
+    ChannelShape, ChannelWindow, CoarseHeights, Elevation, ErodeBrush, ErodeStep, Erosion, FACES,
+    FIELD_WGSL, FLOODPLAINS_KM, FlowMap, GROUP_STAMPS, GpuHeightmap, GpuParticles, GpuPyramid,
+    GpuTiles, Heightmap, Hotspot, HotspotLine, HotspotPlan, Inlet, InletKind, LINE_SEGMENTS,
+    LINE_SPACING, Limits, LinePlan, Margin, MarginStroke, Mode, Momentum, OuterFlow,
+    ParticleSettings, Particles, PenPlace, Plateau, PlateauStroke, Pyramid, RIDGE_SLOTS, Rain,
+    RangeLine, RangeMode, RangePlan, RangeSpec, Readback, Ridge, RidgeLine, RidgePlan, RunWater,
+    SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp, ScarpStroke, SeamountStroke, Seamounts, Stamp, StampPlan,
+    StrokeLine, TILE_SIZE, TILES_WGSL, TILT_ANGLE, TILT_DIRECTION, TILT_EROSION, TILT_HEIGHT_M,
+    TexelRect, Tilt, TiltArea, Trench, TrenchLine, TrenchMargin, TrenchPlan, TrenchSide,
+    WINDOW_CELLS, Window, WindowHeights, basin_until, channel_map, face_dir, pyramid_layout,
+    tiles_layout, window_channels,
 };
 
 /// The largest difference between a GPU level and a CPU level after raise,
@@ -6565,4 +6566,47 @@ fn manual_times_of_a_long_stroke_with_particles() {
         }
     });
     assert!(!gpu.failed());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_basin_with_the_water_on_the_gpu_has_the_bits_of_the_cpu() {
+    let n = 512;
+    let mut map = Heightmap::new(n, Elevation::default().level(300.0));
+    for (y, x) in (0..n).flat_map(|y| (0..n).map(move |x| (y, x))) {
+        let p = map.texel_dir(0, x, y);
+        let hills = 150.0 * (40.0 * p[1]).sin() * (37.0 * p[2]).cos();
+        map.set(0, x, y, Elevation::default().level(300.0 + hills));
+    }
+    let outline = [(-9.0, -7.0), (9.0, -7.0), (9.0, 7.0), (-9.0, 7.0)];
+    let outline = outline.map(|(lon, lat)| lonlat_to_dir(lon, lat)).to_vec();
+    for seed in [1, 2] {
+        let spec = BasinSpec {
+            height: 1500.0 / Elevation::default().meters_per_level(),
+            density: 0.02,
+            seed,
+            erosion: 0.5,
+            age: 0.5,
+            lakes: 0.0,
+            river_cut: 0.8,
+            deposition: 0.0,
+            branching: 0.0,
+            uplift: true,
+            particles: Some(ParticleSettings::default()),
+            rain: Rain::default(),
+            channel: ChannelShape::default(),
+            world_km: 6371.0,
+            limits: Limits::default(),
+        };
+        let mut line = BasinLine::new(spec, std::slice::from_ref(&outline), n);
+        for k in 0..=20 {
+            line.push(lonlat_to_dir(-7.0 + 0.8 * f64::from(k), 0.0));
+        }
+        let run = |device: Option<Arc<dyn RunWater>>| {
+            basin_until(&map, &line, device, &|| false).unwrap()
+        };
+        let (cpu, gpu) = (run(None), run(Some(gpu_particles())));
+        assert!(!cpu.rects.is_empty());
+        assert!(cpu.rects == gpu.rects, "seed {seed}");
+    }
 }

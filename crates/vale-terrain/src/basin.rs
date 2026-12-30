@@ -22,9 +22,15 @@
 //! channels with less water than the coarser level, and the large channels
 //! of the coarser level keep their levels. Last, the rivers are cut into
 //! the texels as thin channels.
+//!
+//! With the `particles` setting, particles of water take the place of this
+//! erosion. The levels of the pyramid then only add rough ground, and the
+//! particles erode the finest one. They start on the streams of the network,
+//! and a trench holds them on the drawn rivers.
 
 use std::collections::BinaryHeap;
 use std::f64::consts::{FRAC_PI_2, PI, SQRT_2};
+use std::sync::Arc;
 
 use crate::basin_evolve::{Area, Evolution, evolve, route_branching};
 use crate::basin_network::Ground;
@@ -38,6 +44,7 @@ use crate::heightmap::{Heightmap, Limits, TexelRect, brush_rect, hash, noise3x};
 use crate::line::StrokeLine;
 use crate::math::{V3, add, angle, cross, dot, normalize, scale};
 use crate::par;
+use crate::particles::{ParticleSettings, Particles, RunWater, Stream};
 use crate::queue::FloodQueue;
 use crate::rain::Rain;
 
@@ -238,6 +245,45 @@ const BENDS: f64 = 1.5;
 /// joins it.
 const JOIN: f64 = 2.0;
 
+/// With particles, an area has this number of cells along one side or fewer,
+/// with this room around it.
+const AREA_CELLS: usize = 768;
+const MARGIN_CELLS: f64 = 8.0;
+
+/// With particles, the largest cells of an area with this many cells in its half-width, in
+/// kilometers. A larger area can have larger cells.
+const CELL_KM: f64 = 1.6;
+const GOOD_RADIUS_CELLS: f64 = 64.0;
+
+/// The particles take a smaller cell as a cell of this size, in kilometers.
+/// Thus a small area has as many valleys as a large area.
+const MODEL_CELL_KM: f64 = 1.2;
+
+/// The effect of the particles goes to zero over this part of the half-width
+/// at the side of the area. At the coast, the full effect stays.
+const PARTICLE_FADE: f64 = 0.2;
+
+/// The half-width of the trench that holds the water on a drawn river, in
+/// cells, and its depth, in meters for each kilometer of the half-width.
+const TRENCH_CELLS: f64 = 4.0;
+const TRENCH_SLOPE: f64 = 30.0;
+
+/// The lowest land for the particles, in meters above the sea.
+const SHORE_M: f32 = 0.1;
+
+/// The time of the particles at the smallest and the largest Age setting, in
+/// million years.
+const AGE_MYR: (f64, f64) = (1.0, 9.0);
+
+/// The time of the particles for an Age setting, in million years.
+fn basin_time(age: f64) -> f64 {
+    AGE_MYR.0 * (AGE_MYR.1 / AGE_MYR.0).powf(age)
+}
+
+/// With particles, the noise lowers the old ground by this part of its height
+/// above the sea or less.
+const NOISE_DEPTH: f64 = 0.5;
+
 /// The settings of a basin.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BasinSpec {
@@ -274,6 +320,11 @@ pub struct BasinSpec {
     /// Whether the basin can raise the ground. If not, it only cuts the old
     /// ground.
     pub uplift: bool,
+    /// The particles that erode the ground in place of the stream-power
+    /// erosion, or none. With them, the age sets the time of the erosion, and
+    /// the erosion, the deposition, the branching, and the rain have no
+    /// effect.
+    pub particles: Option<ParticleSettings>,
     pub rain: Rain,
     pub channel: ChannelShape,
     /// The radius of the world, in kilometers.
@@ -404,6 +455,17 @@ impl BasinLine {
 
 /// The settings inside their limits.
 fn clamp_spec(spec: BasinSpec) -> BasinSpec {
+    let spec = if spec.particles.is_some() {
+        BasinSpec {
+            erosion: 0.5,
+            deposition: 0.0,
+            branching: 0.0,
+            rain: Rain::default(),
+            ..spec
+        }
+    } else {
+        spec
+    };
     BasinSpec {
         height: spec.height.clamp(0.0, 65535.0),
         erosion: spec.erosion.clamp(0.0, 1.0),
@@ -527,15 +589,17 @@ struct River {
 /// Makes the basin of an area and its rivers on the ground of `map`. A
 /// drawn river that is not in the area is not used.
 pub fn basin(map: &Heightmap, line: &BasinLine) -> BasinCut {
-    basin_until(map, line, &|| false).expect("the basin does not stop")
+    basin_until(map, line, None, &|| false).expect("the basin does not stop")
 }
 
 /// Makes the basin, as `basin` does, and stops when `stop` returns true.
 /// `stop` is called between the steps of the work. A basin that stops is
-/// `None`.
+/// `None`. `device` runs the water of the particles. `None`: the CPU. The
+/// ground is equal with both.
 pub fn basin_until(
     map: &Heightmap,
     line: &BasinLine,
+    device: Option<Arc<dyn RunWater>>,
     stop: &(dyn Fn() -> bool + Sync),
 ) -> Option<BasinCut> {
     if !line.has_area() {
@@ -545,7 +609,11 @@ pub fn basin_until(
     let n = map.face_size();
     // The half-width of the basin.
     let radius = line.width;
-    let window = basin_window(&line.rings, radius, n);
+    let window = if spec.particles.is_some() {
+        particle_window(&line.rings, radius, n, spec.world_km)
+    } else {
+        basin_window(&line.rings, radius, n)
+    };
     let side = window.cells;
     let count = side * side;
     let cell = FRAC_PI_2 * window.cell as f64 / n as f64;
@@ -600,81 +668,95 @@ pub fn basin_until(
         factor *= 2;
     }
     let (mut grid, streams) = basin.first_level(coarser(&window, factor), stop)?;
-    grid.evolve(&basin, COARSE_STEPS, 1.0, FRONT, stop)?;
-
-    let rough = ROUGH;
-    while grid.window.cell > window.cell
-        || (grid.window.cell > 1 && 2 * grid.window.cells <= FINE_CELLS)
-    {
-        let target = if grid.window.cell > window.cell {
-            coarser(&window, grid.window.cell / 2 / window.cell)
-        } else {
-            Window {
-                cell: grid.window.cell / 2,
-                cells: 2 * grid.window.cells,
-                ..grid.window
+    let rough_at = |p: V3, size: f64| fractal(p, size, seed) * basin.gap(p);
+    if spec.particles.is_some() {
+        while grid.window.cell > window.cell {
+            let target = coarser(&window, grid.window.cell / 2 / window.cell);
+            grid = grid.finer(&basin, target, ROUGH, rough_at);
+            if stop() {
+                return None;
             }
-        };
-        let rough_at = |p: V3, size: f64| fractal(p, size, seed) * basin.gap(p);
-        grid = grid.finer(&basin, target, rough, rough_at);
-        if stop() {
-            return None;
         }
-        let steps = if target.cell >= window.cell {
-            LEVEL_STEPS
-        } else {
-            FINE_STEPS
-        };
-        grid.evolve(&basin, steps, 1.0, FINE_FRONT, stop)?;
+        grid.erode(&basin, device, stop)?;
+    } else {
+        grid.evolve(&basin, COARSE_STEPS, 1.0, FRONT, stop)?;
+
+        while grid.window.cell > window.cell
+            || (grid.window.cell > 1 && 2 * grid.window.cells <= FINE_CELLS)
+        {
+            let target = if grid.window.cell > window.cell {
+                coarser(&window, grid.window.cell / 2 / window.cell)
+            } else {
+                Window {
+                    cell: grid.window.cell / 2,
+                    cells: 2 * grid.window.cells,
+                    ..grid.window
+                }
+            };
+            grid = grid.finer(&basin, target, ROUGH, rough_at);
+            if stop() {
+                return None;
+            }
+            let steps = if target.cell >= window.cell {
+                LEVEL_STEPS
+            } else {
+                FINE_STEPS
+            };
+            grid.evolve(&basin, steps, 1.0, FINE_FRONT, stop)?;
+        }
+
+        // Then stages on the finest cells add smaller channels, down to the
+        // smallest channel of the Erosion setting.
+        while grid.has_stage(&basin) {
+            if stop() {
+                return None;
+            }
+            grid = grid.stage(&basin);
+            grid.evolve(&basin, FINE_STEPS, 1.0, FINE_FRONT, stop)?;
+        }
     }
 
-    // Then stages on the finest cells add smaller channels, down to the
-    // smallest channel of the Erosion setting.
-    while grid.has_stage(&basin) {
-        if stop() {
-            return None;
-        }
-        grid = grid.stage(&basin);
-        grid.evolve(&basin, FINE_STEPS, 1.0, FINE_FRONT, stop)?;
-    }
-
-    // Old land has flat floors along its large streams. Then each cell of
-    // the area gets a path down to a river, and lakes stand behind dams on
-    // the streams.
     let fine_cell = FRAC_PI_2 * grid.window.cell as f64 / n as f64;
     let min_water = grid.channel_water(&basin);
-    // Old land is worn: the relief of each cell above the channel that it
-    // drains to is lower by up to `WORN`.
-    let worn = WORN * smoothstep(spec.age);
-    if worn > 0.0 {
-        let routing = grid.route(&basin);
-        let mut end = grid.levels.clone();
-        for &i in &routing.order {
-            let i = i as usize;
-            if !routing.channel[i]
-                && let Some(r) = routing.primary(i)
-                && r != OUT
+    if spec.particles.is_none() {
+        // Old land is worn: the relief of each cell above the channel that it
+        // drains to is lower by up to `WORN`.
+        let worn = WORN * smoothstep(spec.age);
+        if worn > 0.0 {
+            let routing = grid.route(&basin);
+            let mut end = grid.levels.clone();
+            for &i in &routing.order {
+                let i = i as usize;
+                if !routing.channel[i]
+                    && let Some(r) = routing.primary(i)
+                    && r != OUT
+                {
+                    end[i] = end[r as usize];
+                }
+            }
+            for i in
+                (0..grid.levels.len()).filter(|&i| routing.is_routed(i) && !routing.is_river(i))
             {
-                end[i] = end[r as usize];
+                let above = grid.levels[i] - end[i];
+                if above > 0.0 {
+                    grid.levels[i] = end[i] + above * (1.0 - worn);
+                }
             }
         }
-        for i in (0..grid.levels.len()).filter(|&i| routing.is_routed(i) && !routing.is_river(i)) {
-            let above = grid.levels[i] - end[i];
-            if above > 0.0 {
-                grid.levels[i] = end[i] + above * (1.0 - worn);
-            }
+        // Old land has flat floors along its large streams.
+        let age = if spec.age < 0.5 {
+            FLOOR_MIDDLE * smoothstep(spec.age / 0.5)
+        } else {
+            FLOOR_MIDDLE + (1.0 - FLOOR_MIDDLE) * smoothstep((spec.age - 0.5) / 0.5)
+        };
+        if age > 0.0 {
+            let routing = grid.route(&basin);
+            let width = age * FLOOR_KM / (fine_cell * spec.world_km);
+            grid.floors(&routing, width, min_water);
         }
     }
-    let age = if spec.age < 0.5 {
-        FLOOR_MIDDLE * smoothstep(spec.age / 0.5)
-    } else {
-        FLOOR_MIDDLE + (1.0 - FLOOR_MIDDLE) * smoothstep((spec.age - 0.5) / 0.5)
-    };
-    if age > 0.0 {
-        let routing = grid.route(&basin);
-        let width = age * FLOOR_KM / (fine_cell * spec.world_km);
-        grid.floors(&routing, width, min_water);
-    }
+    // Each cell of the area gets a path down to a river, and lakes stand behind
+    // dams on the streams.
     grid.drain(spec.uplift);
     if spec.lakes > 0.0 {
         let routing = grid.route(&basin);
@@ -796,10 +878,12 @@ pub fn basin_until(
         }
         // Near the edge of the area, the distance is exact.
         let mut e = bilinear(&grid.edge, fine_side, u, v);
+        let mut to_side = bilinear(&grid.side_edge, fine_side, u, v);
         if e.abs() < 2.0 * cell {
             let (uc, vc) = window.place(p)?;
             if let Some(near) = bounds.near(uc, vc) {
                 e = near.copysign(e).min(window_border(side, uc, vc)) * cell;
+                to_side = to_side.min(near * cell);
             }
         }
         if e <= 0.0 {
@@ -811,7 +895,7 @@ pub fn basin_until(
             // The detail fades out at the main river.
             let calm = smoothstep(d / (3.0 * fine_cell));
             let relief = bilinear(&fine_relief, fine_side, u, v);
-            new += 0.5 * rough * relief * fractal(p, fine_cell, seed) * basin.gap(p) * calm;
+            new += 0.5 * ROUGH * relief * fractal(p, fine_cell, seed) * basin.gap(p) * calm;
         }
         if let Some(bin) = lines.window_bin(u, v) {
             let surface = new;
@@ -827,8 +911,10 @@ pub fn basin_until(
         if !spec.uplift {
             new = new.min(old);
         }
-        // The change goes to zero at the edge of the area.
-        Some(ease(old, old + (new - old) * smoothstep(e / edge_width)))
+        // The change goes to zero at the edge of the area. The particles fall all
+        // the way to the sea, so their change stays at the coast.
+        let fade = if spec.particles.is_some() { to_side } else { e };
+        Some(ease(old, old + (new - old) * smoothstep(fade / edge_width)))
     };
 
     // The cells that hold the water of a lake.
@@ -1079,13 +1165,21 @@ impl Basin<'_> {
                 noise3x(scale(dirs[i], size / wavelength), self.seed.wrapping_add(k)) / size
             };
             let noise = NOISE * start.relief[i] * (0..octaves).map(octave).sum::<f64>();
+            // The particles take land at sea level as the sea, so the noise makes
+            // no hollow there.
+            let deepest = if spec.particles.is_some() {
+                NOISE_DEPTH * (start.old[i] - self.sea).max(0.0)
+            } else {
+                f64::MAX
+            };
             if spec.uplift {
                 let fade = smoothstep(start.edge[i] / (UPLIFT_FADE * self.radius));
                 let low = 1.0 - smoothstep(local_relief[i] / height);
                 let lowland = smoothstep(to_coast[i] / (LOWLAND * self.radius));
-                spec.height * low * fade * lowland * network[i] * self.gap(dirs[i]) + noise
+                spec.height * low * fade * lowland * network[i] * self.gap(dirs[i])
+                    + noise.max(-deepest)
             } else {
-                -noise.abs()
+                -noise.abs().min(deepest)
             }
         });
         for i in (0..count).filter(|&i| level.inside[i]) {
@@ -1465,6 +1559,58 @@ fn basin_window(rings: &[Vec<V3>], radius: f64, n: usize) -> Window {
     }
 }
 
+/// The window of the cells of a basin with particles. The cell is the smallest that holds
+/// the rings of the area in the window, with `MIN_RADIUS_CELLS` cells in the
+/// half-width of the basin or more. If the half-width has enough cells, the
+/// cell grows up to `CELL_KM`. It is not larger than a cell of the coarse
+/// copy. A larger area is cut at the sides of the window.
+fn particle_window(rings: &[Vec<V3>], radius: f64, n: usize, world_km: f64) -> Window {
+    let center = rings_center(rings);
+    let global = n / CoarseHeights::size_for(n);
+    let make = |cell: usize| {
+        let most = AREA_CELLS.min(n / cell);
+        let window = Window::centered(center, n, cell, most);
+        let margin = MARGIN_CELLS;
+        // The largest distance of a ring from the middle, in cells.
+        let half = most as f64 / 2.0;
+        let reach = (rings.iter().flatten())
+            .map(|&p| {
+                (window.place(p)).map_or(f64::MAX, |(u, v)| (u - half).abs().max((v - half).abs()))
+            })
+            .fold(0.0, f64::max);
+        let fits = reach + margin <= half;
+        let cells = if fits {
+            (2 * (reach + margin).ceil() as usize)
+                .next_multiple_of(8)
+                .min(most)
+        } else {
+            most
+        };
+        let mut window = Window::centered(center, n, cell, cells);
+        // The window ends less than half a face past the face edge.
+        let step = cell as i64;
+        let past = (n as i64 / 2 - 1) / step * step;
+        let last = n as i64 + past - (cells * cell) as i64;
+        window.x0 = window.x0.clamp(-past, last);
+        window.y0 = window.y0.clamp(-past, last);
+        (window, fits)
+    };
+    let angle = FRAC_PI_2 / n as f64;
+    let mut cell = 1;
+    let (mut window, mut fits) = make(cell);
+    // Larger cells take less time.
+    while 2 * cell <= global {
+        let size = 2.0 * cell as f64 * angle;
+        let same = size * world_km <= CELL_KM && radius / size >= GOOD_RADIUS_CELLS;
+        if !(same || !fits && radius / size >= MIN_RADIUS_CELLS) {
+            break;
+        }
+        cell *= 2;
+        (window, fits) = make(cell);
+    }
+    window
+}
+
 /// The connected parts of the cells of `mask`, with the eight neighbors of
 /// each cell: the part of each cell, or `NONE` off the mask, and the number
 /// of parts.
@@ -1821,7 +1967,9 @@ impl Level {
             .collect();
         let cell = FRAC_PI_2 * window.cell as f64 / window.face_size as f64;
         std::thread::scope(|scope| {
-            let routing = scope.spawn(|| self.route_with(self.gully / self.unit()));
+            // Only the stream-power erosion keeps the channels of this level.
+            let routing = (basin.spec.particles.is_none())
+                .then(|| scope.spawn(|| self.route_with(self.gully / self.unit())));
             let change = up(&change);
             let distance = up(&self.distance);
             let mut along = up(&self.along);
@@ -1908,7 +2056,7 @@ impl Level {
             // level: in each of their cells, the finer cell with the lowest
             // ground.
             let mut frozen = Vec::new();
-            {
+            if let Some(routing) = routing {
                 let routing = routing.join().expect("a worker thread panicked");
                 let threshold = FROZEN * self.gully / self.unit();
                 let mut best: Vec<usize> = vec![usize::MAX; coarse * coarse];
@@ -2259,6 +2407,140 @@ impl Level {
             }
         }
         Some(())
+    }
+
+    /// Erodes the area with particles of water, for the time of the Age
+    /// setting. The particles start on the streams of the network.
+    fn erode(
+        &mut self,
+        basin: &Basin,
+        device: Option<Arc<dyn RunWater>>,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<()> {
+        let (side, spec) = (self.window.cells, basin.spec);
+        let settings = spec.particles.unwrap_or_default();
+        let count = side * side;
+        let km2 = spec.world_km * spec.world_km;
+        let size = (self.unit() * km2).sqrt();
+        let cell_km = size.max(MODEL_CELL_KM);
+        let elevation = basin.map.elevation();
+        let per_level = elevation.meters_per_level();
+        let meters = |level: f64| (elevation.min + level * per_level) as f32;
+
+        // The particles take a cell at sea level as the sea, so the land stays
+        // above it.
+        let shore = meters(self.sea) + SHORE_M;
+        let level = par::cells(count, |i| {
+            let level = meters(self.levels[i]);
+            if self.inside[i] && self.old[i] >= self.sea {
+                level.max(shore)
+            } else {
+                level
+            }
+        });
+        let mut water = Particles::new(level, side, cell_km as f32, self.seed);
+        water.set_device(device.clone());
+        water.set_settings(settings);
+        let fade = PARTICLE_FADE * basin.radius;
+        water.set_weight(par::cells(count, |i| {
+            if !self.inside[i] || self.old[i] < self.sea {
+                return 0.0;
+            }
+            smoothstep(self.side_edge[i] / fade) as f32
+        }));
+        // The trench along the drawn rivers holds the water on their lines. It
+        // does not change the ground.
+        if self.chains.iter().any(|chain| !chain.is_empty()) {
+            let half = TRENCH_CELLS * cell_km;
+            water.set_noise(par::cells(count, |i| {
+                let across = self.distance[i] * spec.world_km / (TRENCH_CELLS * size);
+                (-TRENCH_SLOPE * half / (1.0 + across * across)) as f32
+            }));
+        }
+        water.start_on(&self.streams(basin, cell_km));
+        let steps = (basin_time(spec.age) / f64::from(settings.time)).round() as usize;
+        for _ in 0..steps {
+            if stop() {
+                break;
+            }
+            water.step();
+        }
+        if let Some(device) = device {
+            device.release();
+        }
+        if stop() {
+            return None;
+        }
+
+        let ground = water.level();
+        let old = &self.old;
+        let (inside, before) = (&self.inside, &self.levels);
+        let levels = par::cells(count, |i| {
+            if !inside[i] {
+                return before[i];
+            }
+            let level = (f64::from(ground[i]) - elevation.min) / per_level;
+            if spec.uplift {
+                level
+            } else {
+                level.min(old[i])
+            }
+        });
+        // A drawn river has the lowest ground next to its line, and it is not
+        // above its profile from before the erosion.
+        let beds: Vec<Vec<f64>> = (self.chains.iter())
+            .map(|chain| {
+                let low = |&c: &usize| {
+                    let near = self.window.neighbors(c).into_iter();
+                    near.filter(|&j| j != NONE && self.inside[j as usize])
+                        .fold(before[c].min(levels[c]), |low, j| {
+                            low.min(levels[j as usize])
+                        })
+                };
+                chain.iter().map(low).collect()
+            })
+            .collect();
+        self.levels = levels;
+        for ((chain, bed), &end) in self.chains.iter().zip(&beds).zip(&self.ends) {
+            for (&c, &bed) in chain.iter().zip(bed) {
+                self.levels[c] = bed;
+            }
+            downhill_one(&mut self.levels, chain, end);
+        }
+        // The water of the particles leaves at each low place of the side.
+        let mut on_chain = vec![false; count];
+        for &c in self.chains.iter().flatten() {
+            on_chain[c] = true;
+        }
+        self.outlets = (0..count)
+            .filter(|&i| self.inside[i] && !on_chain[i])
+            .filter(|&i| {
+                let out = |&j: &u32| {
+                    j == NONE || !self.inside[j as usize] && self.old[j as usize] <= self.levels[i]
+                };
+                self.window.neighbors(i).iter().any(out)
+            })
+            .collect();
+        Some(())
+    }
+
+    /// The streams of the network on cells of `cell_km`, for the first maps of
+    /// the particles.
+    fn streams(&self, basin: &Basin, cell_km: f64) -> Vec<Stream> {
+        let side = self.window.cells;
+        let routing = self.route(basin);
+        let place = |i: usize| [(i % side) as f32 + 0.5, (i / side) as f32 + 0.5];
+        (0..self.levels.len())
+            .filter_map(|i| {
+                let to = routing.primary(i).filter(|&to| to != OUT)?;
+                let (at, to) = (place(i), place(to as usize));
+                Some(Stream {
+                    at,
+                    way: [to[0] - at[0], to[1] - at[1]],
+                    area: (routing.water[i] * cell_km * cell_km) as f32,
+                })
+            })
+            .collect()
     }
 
     /// The level of river `k` at each distance along its line, in the order
@@ -3054,10 +3336,19 @@ mod tests {
             deposition: 0.0,
             branching: 0.0,
             uplift: true,
+            particles: None,
             rain: Rain::default(),
             channel: ChannelShape::default(),
             world_km: 6371.0,
             limits: Limits::default(),
+        }
+    }
+
+    /// The settings of `spec` with particles.
+    fn with_particles(density_deg: f64, seed: u32) -> BasinSpec {
+        BasinSpec {
+            particles: Some(ParticleSettings::default()),
+            ..spec(density_deg, seed)
         }
     }
 
@@ -3912,6 +4203,79 @@ mod tests {
     }
 
     #[test]
+    fn the_main_river_falls_with_particles() {
+        let map = hills();
+        let cut = basin(&map, &line(with_particles(2.0, 7), -20.0, 20.0, 2.0));
+        let net = cut.net.unwrap();
+        for pair in net.chains[0].windows(2) {
+            assert!(net.levels[pair[1]] <= net.levels[pair[0]]);
+        }
+    }
+
+    #[test]
+    fn a_basin_with_particles_is_equal_for_equal_input_and_stays_in_the_outline() {
+        let map = hills();
+        let line = line(with_particles(2.0, 7), -20.0, 20.0, 2.0);
+        let cut = basin(&map, &line);
+        assert!(!cut.rects.is_empty());
+        assert!(cut.rects == basin(&map, &line).rects);
+        for (face, rect, data) in &cut.rects {
+            let width = rect.x1 - rect.x0;
+            for (k, &new) in data.iter().enumerate() {
+                let (x, y) = (rect.x0 + k % width, rect.y0 + k / width);
+                let (lon, lat) = dir_to_lonlat(map.texel_dir(*face, x, y));
+                if outside(lon, lat, -20.0, 20.0, 2.0, 1.0) {
+                    assert_eq!(new, map.get(*face, x as i64, y as i64), "{lon}, {lat}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_basin_with_particles_and_no_uplift_raises_no_texel() {
+        let map = hills();
+        let spec = BasinSpec {
+            uplift: false,
+            ..with_particles(2.0, 7)
+        };
+        let cut = basin(&map, &line(spec, -20.0, 20.0, 2.0));
+        assert!(!cut.rects.is_empty());
+        for (face, rect, data) in &cut.rects {
+            let width = rect.x1 - rect.x0;
+            for (k, &new) in data.iter().enumerate() {
+                let (x, y) = (rect.x0 + k % width, rect.y0 + k / width);
+                assert!(new <= map.get(*face, x as i64, y as i64));
+            }
+        }
+    }
+
+    #[test]
+    fn a_basin_with_particles_stops() {
+        let line = line(with_particles(2.0, 7), -20.0, 20.0, 2.0);
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let stop = || calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 8;
+        assert!(basin_until(&hills(), &line, None, &stop).is_none());
+    }
+
+    #[test]
+    fn the_settings_of_the_stream_power_have_no_effect_on_a_basin_with_particles() {
+        let map = hills();
+        let spec = with_particles(2.0, 7);
+        let other = BasinSpec {
+            erosion: 1.0,
+            deposition: 1.0,
+            branching: 1.0,
+            rain: Rain {
+                wind: 270.0,
+                shadow: 1.0,
+            },
+            ..spec
+        };
+        let run = |spec| basin(&map, &line(spec, -20.0, 20.0, 2.0)).rects;
+        assert!(run(spec) == run(other));
+    }
+
+    #[test]
     fn with_no_uplift_no_texel_rises() {
         let map = hills();
         for deposition in [0.0, 1.0] {
@@ -4034,7 +4398,7 @@ mod tests {
         let map = ground();
         let line = line(spec(2.0, 7), -20.0, 20.0, 2.0);
         let calls = AtomicUsize::new(0);
-        basin_until(&map, &line, &|| {
+        basin_until(&map, &line, None, &|| {
             calls.fetch_add(1, Relaxed);
             false
         })
@@ -4043,7 +4407,10 @@ mod tests {
         for last in (0..calls).step_by(calls.div_ceil(24)) {
             let count = AtomicUsize::new(0);
             let stop = || count.fetch_add(1, Relaxed) >= last;
-            assert!(basin_until(&map, &line, &stop).is_none(), "call {last}");
+            assert!(
+                basin_until(&map, &line, None, &stop).is_none(),
+                "call {last}"
+            );
         }
     }
 
@@ -4328,7 +4695,7 @@ mod tests {
         let ground = ground();
         let line = rivers_of(N, spec(2.0, 7), &[TRUNK, TRIBUTARY]);
         let calls = AtomicUsize::new(0);
-        let whole = basin_until(&ground, &line, &|| {
+        let whole = basin_until(&ground, &line, None, &|| {
             calls.fetch_add(1, Relaxed);
             false
         })
@@ -4340,7 +4707,7 @@ mod tests {
         for last in [0, 1, calls / 2, calls - 1] {
             let count = AtomicUsize::new(0);
             let stop = || count.fetch_add(1, Relaxed) >= last;
-            assert!(basin_until(&ground, &line, &stop).is_none());
+            assert!(basin_until(&ground, &line, None, &stop).is_none());
         }
     }
 

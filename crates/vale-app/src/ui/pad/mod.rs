@@ -3768,9 +3768,11 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             Slider::Age,
             Slider::Lakes,
             Slider::RiverCut,
-            Slider::Deposition,
         ] {
             row(ui, controls, state, slider);
+        }
+        if !state.globe.brush.basin_particles {
+            row(ui, controls, state, Slider::Deposition);
         }
         let uplift = &mut state.globe.brush.basin_uplift;
         widgets::switch_row(ui, controls, BASIN_UPLIFT, "Uplift", uplift);
@@ -3820,7 +3822,8 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             | Mode::Hotspot
             | Mode::IslandChain
             | Mode::Island
-    ) {
+    ) && !(mode == Mode::Basin && particles)
+    {
         row(ui, controls, state, Slider::Erosion);
     }
     if matches!(
@@ -3832,7 +3835,8 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             | Mode::Hotspot
             | Mode::IslandChain
             | Mode::Island
-    ) {
+    ) && !(mode == Mode::Basin && particles)
+    {
         row(ui, controls, state, Slider::Branching);
     }
     if mode == Mode::Erode && !particles {

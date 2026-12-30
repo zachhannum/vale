@@ -13,7 +13,8 @@
 //!
 //! The variables set the settings: `HEIGHT` in meters (50), `DENSITY` in km
 //! (40), `EROSION`, `AGE`, `LAKES`, and `RIVER_CUT` from 0 to 1 (0.5, 0.5,
-//! 0, 0.8), and `DEPOSITION` and `BRANCHING` from 0 to 1 (0, 0). `UPLIFT`
+//! 0, 0.8), and `DEPOSITION` and `BRANCHING` from 0 to 1 (0, 0). `PARTICLES`
+//! set to 1 erodes with particles in place of stream power. `UPLIFT`
 //! set to 0 turns off
 //! the uplift. `ZOOM` shows the middle
 //! of the band at that many times the scale. `GRADIENT`
@@ -49,7 +50,7 @@ use image::{Rgb, RgbImage};
 use vale_terrain::math::{V3, add, dir_to_lonlat, dot, lonlat_to_dir, scale};
 use vale_terrain::{
     BasinLine, BasinSpec, CHANNEL_WIDTH_KM, ChannelShape, Elevation, FLOODPLAIN_KM, Heightmap,
-    Limits, Rain, basin,
+    Limits, ParticleSettings, Rain, basin,
 };
 
 const WORLD_KM: f64 = 6371.0;
@@ -367,6 +368,7 @@ fn main() {
             deposition: var("DEPOSITION", 0.0),
             branching: var("BRANCHING", 0.0),
             uplift: var("UPLIFT", 1.0) > 0.0,
+            particles: (var("PARTICLES", 0.0) > 0.0).then(ParticleSettings::default),
             rain: Rain::default(),
             channel: ChannelShape::new(CHANNEL_WIDTH_KM, FLOODPLAIN_KM, WORLD_KM),
             world_km: WORLD_KM,

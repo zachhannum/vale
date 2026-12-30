@@ -118,6 +118,25 @@ fn the_tool_panel_has_the_rivers_of_the_tilt_brush_with_particles() {
 }
 
 #[test]
+fn the_tool_panel_of_the_basin_brush_has_the_settings_of_its_erosion() {
+    let mut h = desk();
+    h.state_mut().add_height();
+    h.state_mut().globe.tool = Tool::Brush;
+    h.state_mut().globe.brush.mode = Mode::Basin;
+    for on in [false, true] {
+        h.state_mut().globe.brush.basin_particles = on;
+        h.run_steps(3);
+        assert!(control(&h, "Brush particles").is_some());
+        for row in ["Brush river size value", "Brush bends value"] {
+            assert_eq!(control(&h, row).is_some(), on, "{row}");
+        }
+        for row in ["Brush deposition", "Brush erosion", "Brush branching"] {
+            assert_eq!(control(&h, row).is_some(), !on, "{row}");
+        }
+    }
+}
+
+#[test]
 fn the_tool_panel_has_the_branching_of_the_basin_brush() {
     let mut h = desk();
     h.state_mut().add_height();

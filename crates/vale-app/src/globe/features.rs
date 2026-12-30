@@ -510,7 +510,11 @@ impl Globe {
                 // The heightmap holds the ground from before the stroke.
                 let map =
                     tracing::info_span!("heightmap.snapshot").in_scope(|| self.map.snapshot());
-                self.basiner.request(map, basin.line(n));
+                let line = basin.line(n);
+                let device = (line.spec().particles.is_some())
+                    .then(|| self.eroder.particle_gpu.get(self.mountaineer.sync()))
+                    .flatten();
+                self.basiner.request(map, line, device);
                 basin.done = false;
             }
         }

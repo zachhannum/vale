@@ -417,6 +417,8 @@ pub struct BrushSettings {
     pub basin_deposition: f64,
     /// How much the valleys of the basin mode branch, from 0 to 1.
     pub basin_branching: f64,
+    /// The basin mode erodes with particles of water.
+    pub basin_particles: bool,
     /// Whether the basin mode raises the ground before it erodes it.
     pub basin_uplift: bool,
     /// The number of seamounts of the seamounts mode for each 10,000 km².
@@ -618,6 +620,7 @@ impl Default for BrushSettings {
             basin_river_cut: 0.8,
             basin_deposition: 1.0,
             basin_branching: 0.0,
+            basin_particles: false,
             basin_uplift: true,
             seamount_density: 50.0,
             seamount_height_m: 400.0,
@@ -1185,6 +1188,7 @@ impl BrushSettings {
         match self.mode {
             Mode::Erode => self.erode_particles,
             Mode::Tilt => self.tilt_particles,
+            Mode::Basin => self.basin_particles,
             _ => false,
         }
     }
@@ -1194,6 +1198,7 @@ impl BrushSettings {
         match self.mode {
             Mode::Erode => Some(&mut self.erode_particles),
             Mode::Tilt => Some(&mut self.tilt_particles),
+            Mode::Basin => Some(&mut self.basin_particles),
             _ => None,
         }
     }
@@ -1344,6 +1349,7 @@ impl BrushSettings {
             deposition: self.basin_deposition,
             branching: self.basin_branching,
             uplift: self.basin_uplift,
+            particles: (self.basin_particles).then(|| self.particle_settings(PARTICLE_STEP_MYR)),
             rain,
             channel: ChannelShape::new(CHANNEL_WIDTH_KM, FLOODPLAIN_KM, world_km),
             world_km,
@@ -2491,6 +2497,13 @@ mod tests {
         assert_eq!(spec.erosion, brush.erosion);
         assert_eq!((spec.age, spec.lakes), (0.9, 0.3));
         assert_eq!((spec.river_cut, spec.uplift), (0.6, false));
+        assert_eq!(spec.particles, None);
+        let water = BrushSettings {
+            basin_particles: true,
+            ..BrushSettings::default()
+        };
+        let spec_with = water.basin_spec(6371.0, 9, rain);
+        assert_eq!(spec_with.particles, Some(ParticleSettings::default()));
         assert_eq!(spec.deposition, 0.4);
         assert_eq!(BrushSettings::default().basin_deposition, 1.0);
         assert_eq!(spec.branching, 0.7);
