@@ -15,7 +15,7 @@ use vale_terrain::{
     ISLAND_FOLLOW, ISLAND_FOLLOW_RANGE, ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND,
     ISLANDS_RADIUS_KM, ISLANDS_RIDGE, Inlet, InletKind, IslandArea, Islands, LINE_SPACING, Limits,
     MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS, MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode,
-    Momentum, MountainArea, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE,
+    Momentum, MountainArea, MountainRock, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE,
     ParticleSettings, Plateau, Rain, RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS,
     SCARP_WIDTH_KM, SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp,
     StampPlan, StrataShape, TILT_ANGLE, TILT_ANGLE_RANGE, TILT_DIRECTION, TILT_EROSION,
@@ -404,6 +404,8 @@ pub struct BrushSettings {
     /// how much its river basins differ in size, each from 0 to 1.
     pub mountains_valleys: f64,
     pub mountains_variance: f64,
+    /// How much the rock guides the valleys of the Mountains mode, from 0 to 1.
+    pub mountains_rock: f64,
     /// The mean distance between two tributaries of the basin mode, in
     /// kilometers.
     pub basin_density_km: f64,
@@ -619,6 +621,7 @@ impl Default for BrushSettings {
             mountains_basins: 0.0,
             mountains_valleys: 0.3,
             mountains_variance: 0.5,
+            mountains_rock: MountainRock::default().flood,
             basin_density_km: 20.0,
             basin_age: 0.5,
             basin_lakes: 0.0,
@@ -1296,6 +1299,10 @@ impl BrushSettings {
             basins: self.mountains_basins.clamp(0.0, 1.0),
             valleys: self.mountains_valleys.clamp(0.0, 1.0),
             variance: self.mountains_variance.clamp(0.0, 1.0),
+            rock: Some(MountainRock {
+                flood: self.mountains_rock.clamp(0.0, 1.0),
+                ..MountainRock::default()
+            }),
         }
     }
 

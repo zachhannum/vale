@@ -1567,6 +1567,9 @@ struct Active {
     /// The number of rectangles that the GPU has not given back. `None`: the
     /// stroke did not ask for its texels yet.
     reading: Option<usize>,
+    /// The heightmap from before a stroke of the Mountains mode, from the time
+    /// that its first texels arrive.
+    ground: Option<Heightmap>,
     /// The time of the first frame with the pen up and no held stroke.
     finishing: Option<Instant>,
     /// The stamps follow the rivers of the start of the stroke, so new
@@ -1607,9 +1610,9 @@ enum HeldSpec {
     Ridge(Ridge),
     Basin(BasinSpec),
     Trench(Trench),
-    /// The height, the plateau, the basins, the valleys, and the variance of
-    /// the Mountains mode, and the seed.
-    Mountains([f64; 5], u32),
+    /// The height, the plateau, the basins, the valleys, the variance, and
+    /// the rock influence of the Mountains mode, and the seed.
+    Mountains([f64; 6], u32),
     /// The height and the follow setting of the Island mode, and the seed.
     Island([f64; 2], u32),
     /// The target, the curve, and the feather of the Compress mode.
@@ -1625,7 +1628,14 @@ impl HeldSpec {
     fn mountains(brush: &BrushSettings, km: f64, seed: u32) -> HeldSpec {
         let a = brush.mountains_area(Vec::new(), [0.0, 0.0, 1.0], km, seed);
         HeldSpec::Mountains(
-            [a.height_m, a.plateau, a.basins, a.valleys, a.variance],
+            [
+                a.height_m,
+                a.plateau,
+                a.basins,
+                a.valleys,
+                a.variance,
+                a.rock.map_or(0.0, |rock| rock.flood),
+            ],
             seed,
         )
     }

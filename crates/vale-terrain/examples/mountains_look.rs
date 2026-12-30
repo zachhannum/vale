@@ -253,6 +253,7 @@ fn main() {
         basins: 0.0,
         valleys: 0.3,
         variance: 0.5,
+        rock: None,
     };
     let mut times = Vec::new();
     let begin = Instant::now();

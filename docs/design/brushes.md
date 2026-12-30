@@ -375,6 +375,10 @@ Mountains builds a range in a painted area from a network of rivers, while you p
 
 The network is a tree of rivers on a lattice fixed to the first place that you paint. The beds rise upstream with the slope of stream power in balance with uplift, and the ridges form where the slopes of two valleys meet. Inside the area, the mountains replace the ground, and at the foot they blend into it. The relief stands on the roughed-out ground from before, so a front that you roughed out stays.
 
+The rock is that of a range like the Alps. Sheets of hard and soft layers lie along the edge of the area and go down toward its middle, and long folds bend them. Soft rock is at the foot. A hard core is below the sheets, and it comes to the surface in long massifs. The layers from before the stroke stay above the new ones, and they go up by a half of the relief in the middle of the range. The rock goes into the height layer when the user applies the area.
+
+The rock changes the mountains in three ways. Hard rock slows the flood that grows the network, so valleys follow the soft layers. The beds and the hillsides are steeper in hard rock. Near the foot, the flood ignores the rock, so the rivers leave the range by the shortest way. Rock influence is the strength of the first effect, from 0 to 100%, and its default is 30%. A high value gives many parallel valleys, as Folds does. The mountains follow this rock also on a layer with no rock layers, but that layer does not keep the rock.
+
 When you paint more, the rivers far from the change keep their place and height. Thus the result depends on the order of the strokes, and equal strokes in the same order give equal results.
 
 - Relief takes the place of Strength. It is the relief of the peaks over the roughed-out ground, with a soft cap.
