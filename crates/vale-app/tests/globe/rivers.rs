@@ -1,5 +1,7 @@
 //! The rivers, the lakes, and the carve and the ridge modes.
 
+use vale_app::globe::preview::RiverStyle;
+
 use crate::*;
 
 /// The number of pixels of the canvas that show a river on land.
@@ -521,6 +523,107 @@ fn the_river_sliders_make_thin_and_clear_lines() {
     h.state_mut().globe.preview.river_opacity = 0.0;
     let img = canvas_image(&mut h);
     assert_eq!(river_pixels(&h, &img), 0);
+}
+
+/// Sets the style of the rivers.
+fn set_style(h: &mut Harness<'static, AppState>, style: RiverStyle) {
+    h.state_mut().globe.preview.river_style = style;
+    h.run_steps(3);
+}
+
+/// The mean difference of two pictures, for each color of a pixel.
+fn difference(a: &image::RgbaImage, b: &image::RgbaImage) -> f64 {
+    assert_eq!(a.dimensions(), b.dimensions());
+    let sum: u64 = a
+        .iter()
+        .zip(b.iter())
+        .map(|(a, b)| u64::from(a.abs_diff(*b)))
+        .sum();
+    sum as f64 / a.len() as f64
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_opacity_changes_the_flow_style_and_the_width_does_not() {
+    let _gpu = one_gpu_test();
+    let mut h = island_harness(1024, 0.35, 8.0);
+    let lines = canvas_image(&mut h);
+    set_style(&mut h, RiverStyle::Flow);
+    assert_eq!(
+        h.state().globe.flow_window(),
+        h.state().globe.window().map(|w| w.window())
+    );
+    let flow = canvas_image(&mut h);
+    save(&flow, "rivers-flow");
+    assert!(difference(&lines, &flow) > 0.5);
+    // The width is for the lines only.
+    h.state_mut().globe.preview.river_width = 3.0;
+    assert!(canvas_image(&mut h) == flow);
+    h.state_mut().globe.preview.river_opacity = 0.0;
+    let img = canvas_image(&mut h);
+    assert_eq!(river_pixels(&h, &img), 0);
+    // The lines come back.
+    let preview = &mut h.state_mut().globe.preview;
+    (preview.river_width, preview.river_opacity) = (1.0, 0.9);
+    set_style(&mut h, RiverStyle::Lines);
+    assert!(h.state().globe.flow_window().is_none());
+    assert!(canvas_image(&mut h) == lines);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_far_view_with_the_flow_style_shows_the_lines() {
+    let _gpu = one_gpu_test();
+    let mut h = island_harness(1024, 0.6, 1.0);
+    let lines = canvas_image(&mut h);
+    set_style(&mut h, RiverStyle::Flow);
+    assert!(h.state().globe.flow_window().is_none());
+    assert!(canvas_image(&mut h) == lines);
+    h.state_mut().globe.view.zoom = 8.0;
+    h.run_steps(3);
+    assert!(h.state().globe.flow_window().is_some());
+    h.state_mut().globe.view.zoom = 1.0;
+    h.run_steps(3);
+    assert!(h.state().globe.flow_window().is_none());
+    assert!(canvas_image(&mut h) == lines);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_flow_style_follows_a_stroke_and_its_undo_from_the_worker() {
+    let _gpu = one_gpu_test();
+    let mut h = island_harness(1024, 0.35, 8.0);
+    set_style(&mut h, RiverStyle::Flow);
+    h.state_mut().globe.set_rivers_sync(false);
+    let settled = |h: &mut Harness<'static, AppState>| {
+        settle_rivers(h);
+        // The fade ends after the rivers arrive.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        h.run_steps(3);
+        canvas_image(h)
+    };
+    // The brush panel makes the canvas smaller.
+    let globe = &mut h.state_mut().globe;
+    globe.tool = Tool::Brush;
+    globe.brush.mode = Mode::Raise;
+    globe.brush.size_points = 80.0;
+    globe.brush.strength_m = 1500.0;
+    let before = settled(&mut h);
+    let c = h.state().globe.rect.center();
+    mouse_drag(
+        &mut h,
+        c + Vec2::new(-120.0, 0.0),
+        c + Vec2::new(120.0, 20.0),
+    );
+    let after = settled(&mut h);
+    assert!(difference(&before, &after) > 0.5);
+    h.state_mut().globe.undo();
+    let undone = settled(&mut h);
+    assert!(
+        difference(&before, &undone) < 0.01,
+        "{}",
+        difference(&before, &undone)
+    );
 }
 
 /// A drag of the primary mouse button from one place to another.

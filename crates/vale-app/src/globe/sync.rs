@@ -2,12 +2,14 @@
 
 use std::f64::consts::PI;
 use std::sync::Arc;
+use std::time::Instant;
 
 use vale_globe::gpu::{self, Op};
+use vale_globe::preview::RiverStyle;
 use vale_terrain::{ChannelMap, ChannelWindow, Window, WindowHeights};
 
 use super::erode::Ground;
-use super::rivers::choose_window;
+use super::rivers::{Device, choose_window};
 use super::{Globe, WorldView};
 
 impl Globe {
@@ -151,7 +153,8 @@ impl Globe {
         self.rivers.set_world_km(self.world_km);
         self.rivers.request();
         if let Some(window) = self.chosen {
-            self.rivers.request_window(&self.map, window);
+            let water = self.flow.on.then(|| self.water_device());
+            self.rivers.request_window(&self.map, window, water);
         }
     }
 
@@ -246,6 +249,47 @@ impl Globe {
     /// rivers of the changes. Asks for the window of the view if the view
     /// left the last one. Sends the rivers that arrived to the GPU.
     pub(super) fn queue_changes(&mut self) {
+        self.follow_river_style();
+        self.queue_maps();
+        if let Some(water) = self.rivers.poll_water() {
+            self.flow.show(water);
+        }
+        if let Some((slot, water)) = self.flow.step(Instant::now(), self.rivers.sync()) {
+            self.link.push(self.tag(), Op::Water(slot, water));
+        }
+    }
+
+    /// The device that runs the water of the rivers. `None`: the CPU.
+    fn water_device(&mut self) -> Device {
+        self.eroder.particle_gpu.for_rivers(self.rivers.sync())
+    }
+
+    /// Asks for the water when the rivers get the flow style, and fades to the
+    /// lines when they lose it.
+    fn follow_river_style(&mut self) {
+        let flow = self.preview.river_style == RiverStyle::Flow;
+        let on = flow && self.height && self.format.is_some() && self.river_layer().is_some();
+        if on == self.flow.on {
+            return;
+        }
+        self.flow.on = on;
+        if !on {
+            self.rivers.drop_water();
+            self.flow.show(None);
+        } else if let Some(window) = self.chosen {
+            let device = self.water_device();
+            self.rivers.request_water(&self.map, window, device);
+        }
+    }
+
+    /// The window of the flow style that the picture has, or `None` if it has
+    /// the lines.
+    pub fn flow_window(&self) -> Option<Window> {
+        self.flow.window()
+    }
+
+    /// The part of `queue_changes` for the heightmaps and the river maps.
+    fn queue_maps(&mut self) {
         let tag = self.tag();
         let budget = self.uploads.budget;
         self.sync_maps();
@@ -287,10 +331,12 @@ impl Globe {
             match window {
                 Some(window) => {
                     self.rivers.set_world_km(self.world_km);
-                    self.rivers.request_window(&self.map, window);
+                    let water = self.flow.on.then(|| self.water_device());
+                    self.rivers.request_window(&self.map, window, water);
                 }
                 None => {
                     self.rivers.drop_window();
+                    self.flow.show(None);
                     // The window on the GPU stays until the next one
                     // arrives. A far view has no next one.
                     if self.window.take().is_some() {

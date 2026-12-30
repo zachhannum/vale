@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 
 use crate::exact::{exp2, flush, log2};
-use crate::flow::mix;
+use crate::flow::{Window, cell_past_edge, mix};
 use crate::par;
 use crate::queue::BandQueue;
 
@@ -226,6 +226,90 @@ pub(crate) struct Stream {
     pub area: f32,
 }
 
+/// The place of the grid on the world. The random numbers then follow the
+/// ground, so two windows that overlap have equal particles there.
+struct Ground {
+    window: Window,
+    /// The number of cells along one side of a face.
+    m: usize,
+    /// A number of each cell that is equal in all windows.
+    keys: Vec<u32>,
+    /// The face and the place of each block that the grid touches.
+    blocks: Vec<[u32; 3]>,
+}
+
+/// The parts of a cell in the place of a start. A start is then equal in all
+/// windows, because each sum of a cell and a part is exact.
+const START_PARTS: f32 = 1024.0;
+
+impl Ground {
+    fn new(window: Window) -> Ground {
+        let (n, cell) = (window.cells, window.cell as i64);
+        let m = window.face_size / window.cell;
+        let owners = par::cells(n * n, |i| {
+            let x = window.x0 / cell + (i % n) as i64;
+            let y = window.y0 / cell + (i / n) as i64;
+            let on_face = |p: i64| (0..m as i64).contains(&p);
+            if on_face(x) && on_face(y) {
+                (window.face, x as usize, y as usize)
+            } else {
+                cell_past_edge(m, window.face, x, y)
+            }
+        });
+        let keys = owners.iter().map(|&(face, x, y)| {
+            let row = (face * m + y) as u32;
+            row.wrapping_mul(m as u32).wrapping_add(x as u32)
+        });
+        let block = |p: usize| (p / BLOCK) as u32;
+        let mut blocks: Vec<[u32; 3]> = owners
+            .iter()
+            .map(|&(face, x, y)| [face as u32, block(y), block(x)])
+            .collect();
+        blocks.dedup();
+        blocks.sort_unstable();
+        blocks.dedup();
+        Ground {
+            window,
+            m,
+            keys: keys.collect(),
+            blocks,
+        }
+    }
+
+    /// The start of the particle of a block. `None`: the block has no ground
+    /// at that place, because the face ends before it.
+    fn start(&self, [face, by, bx]: [u32; 3], key: u32) -> Option<[f32; 2]> {
+        let mut key = mix(key ^ mix(face ^ mix(bx ^ mix(by))));
+        let mut place = |block: u32| {
+            let part = (draw(&mut key) * BLOCK as f32 * START_PARTS).floor() / START_PARTS;
+            (block as i64 * BLOCK as i64, part)
+        };
+        let (x, y) = (place(bx), place(by));
+        let on_face = |(cell, part): (i64, f32)| cell as f32 + part < self.m as f32;
+        if !on_face(x) || !on_face(y) {
+            return None;
+        }
+        let window = &self.window;
+        if face as usize == window.face {
+            let from = |first: i64, (cell, part): (i64, f32)| {
+                (cell - first / window.cell as i64) as f32 + part
+            };
+            return Some([from(window.x0, x), from(window.y0, y)]);
+        }
+        let whole = Window {
+            face: face as usize,
+            x0: 0,
+            y0: 0,
+            cells: self.m,
+            ..*window
+        };
+        let place = |(cell, part): (i64, f32)| cell as f64 + f64::from(part);
+        let (u, v) = window.place(whole.dir(place(x), place(y)))?;
+        let round = |p: f64| (p as f32 * START_PARTS).floor() / START_PARTS;
+        Some([round(u), round(v)])
+    }
+}
+
 /// The maps of the water after a run.
 pub struct WaterMaps {
     area: Vec<f32>,
@@ -296,6 +380,8 @@ pub struct Particles {
     device: Option<Arc<dyn RunWater>>,
     /// The number of the result of the device that the maps have.
     maps_id: Option<u64>,
+    /// `None`: the random numbers follow the grid.
+    ground: Option<Ground>,
 }
 
 /// The weights of a bell of the standard deviation `sigma`, in cells.
@@ -405,6 +491,7 @@ impl Particles {
             sums: std::iter::repeat_with(Sums::default).take(count).collect(),
             device: None,
             maps_id: None,
+            ground: None,
             level,
         }
     }
@@ -472,6 +559,19 @@ impl Particles {
         self.rock = rock;
     }
 
+    /// Makes the random numbers follow the ground of `window`, which has the
+    /// cells of this grid.
+    pub(crate) fn set_ground(&mut self, window: Window) {
+        assert_eq!(window.cells, self.side, "the number of cells");
+        self.ground = Some(Ground::new(window));
+    }
+
+    /// The number of a cell for its random numbers.
+    fn key(&self, cell: usize) -> u32 {
+        let ground = self.ground.as_ref();
+        ground.map_or(cell as u32, |ground| ground.keys[cell])
+    }
+
     /// Sets the device that runs the water. `None`: the CPU.
     pub fn set_device(&mut self, device: Option<Arc<dyn RunWater>>) {
         self.device = device;
@@ -490,6 +590,23 @@ impl Particles {
     /// The surface of the lakes and the sea, or the ground.
     pub fn surface(&self) -> &[f32] {
         &self.fill
+    }
+
+    pub(crate) fn side(&self) -> usize {
+        self.side
+    }
+
+    pub(crate) fn cell_km(&self) -> f32 {
+        self.cell_km
+    }
+
+    pub(crate) fn to(&self) -> &[u32] {
+        &self.to
+    }
+
+    /// The cells from the outlets up, after `flood`.
+    pub(crate) fn order(&self) -> &[u32] {
+        &self.order
     }
 
     /// The deviation of the bell for a river of this width, in cells. The
@@ -631,7 +748,7 @@ impl Particles {
         }
         // On flat water, a small random cost of each cell gives the way out
         // bends. Without it, the way follows the 8 directions of the cells.
-        let cost = |i: usize| FLAT_COST * f64::from(1 + (mix(i as u32 ^ self.seed) & 7));
+        let cost = |i: usize| FLAT_COST * f64::from(1 + (mix(self.key(i) ^ self.seed) & 7));
         // 1 for each cell that the flood did not reach, with a border of 0.
         let wide = n + 2;
         let mut dry = vec![0u8; wide * wide + 1];
@@ -683,7 +800,7 @@ impl Particles {
                     if uneven {
                         // Without this, the small valleys of an even slope
                         // are straight and parallel.
-                        let mut key = mix(i as u32 ^ self.seed) ^ next as u32;
+                        let mut key = mix(self.key(i) ^ self.seed) ^ self.key(next);
                         drop *= 1.0 - UNEVEN * draw(&mut key);
                     }
                     if rank[next] < rank[i] && drop > best.0 {
@@ -839,14 +956,20 @@ impl Particles {
         let blocks = n.div_ceil(BLOCK);
         let key = mix(self.seed ^ mix((self.steps + after) as u32));
         let rain = self.rain();
-        let mut starts = par::cells(blocks * blocks, |k| {
-            let mut key = mix(key ^ k as u32);
-            let (x, y) = (draw(&mut key), draw(&mut key));
-            let block = BLOCK as f32;
-            let x = ((k % blocks) as f32 + x) * block;
-            let y = ((k / blocks) as f32 + y) * block;
-            [x, y, rain]
-        });
+        let mut starts = if let Some(ground) = &self.ground {
+            let starts = par::cells(ground.blocks.len(), |k| ground.start(ground.blocks[k], key));
+            let starts = starts.into_iter().flatten();
+            starts.map(|[x, y]| [x, y, rain]).collect()
+        } else {
+            par::cells(blocks * blocks, |k| {
+                let mut key = mix(key ^ k as u32);
+                let (x, y) = (draw(&mut key), draw(&mut key));
+                let block = BLOCK as f32;
+                let x = ((k % blocks) as f32 + x) * block;
+                let y = ((k / blocks) as f32 + y) * block;
+                [x, y, rain]
+            })
+        };
         // A river that comes in has one particle for each block that it
         // drains, up to a limit.
         for &(cell, area) in &self.inflow {
@@ -857,7 +980,8 @@ impl Particles {
             let count = (area / rain).ceil().clamp(1.0, 64.0);
             let (x, y) = (cell as usize % n, cell as usize / n);
             starts.extend((0..count as u32).map(|part| {
-                let mut key = mix(key ^ mix(cell) ^ part.wrapping_mul(0x85eb_ca6b));
+                let mut key =
+                    mix(key ^ mix(self.key(cell as usize)) ^ part.wrapping_mul(0x85eb_ca6b));
                 let (a, b) = (draw(&mut key), draw(&mut key));
                 [x as f32 + a, y as f32 + b, area / count]
             }));
@@ -1308,14 +1432,6 @@ impl Particles {
 /// What a device needs of the water.
 #[cfg(feature = "gpu")]
 impl Particles {
-    pub(crate) fn side(&self) -> usize {
-        self.side
-    }
-
-    pub(crate) fn cell_km(&self) -> f32 {
-        self.cell_km
-    }
-
     pub(crate) fn settings(&self) -> &ParticleSettings {
         &self.settings
     }
@@ -1326,10 +1442,6 @@ impl Particles {
 
     pub(crate) fn along(&self) -> &[Vec<f32>; 2] {
         &self.along
-    }
-
-    pub(crate) fn to(&self) -> &[u32] {
-        &self.to
     }
 
     pub(crate) fn rank(&self) -> &[u32] {

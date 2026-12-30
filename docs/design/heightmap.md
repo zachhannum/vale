@@ -115,7 +115,17 @@ The globe and the flat view draw the rivers and the lakes of each visible height
 
 `vale-terrain` fills the pits of a coarse copy of the heightmap and routes the flow downhill. A cell with enough land upstream is a river, and a filled pit is a lake. In a range with no sea, the rivers end at level 0. A range with no land has no rivers. A worker thread computes them again after each stroke and each undo. The Deposit mode reads the same fill levels. A close view of the active layer shows more small rivers.
 
-The Rivers page has three session settings, which are not in the project file: River width, River opacity, and Smallest lake.
+The Rivers page has four session settings, which are not in the project file: River style, River width, River opacity, and Smallest lake.
+
+River style is Lines or Flow. Lines draws each river as a line of its drainage tree. Flow draws the rivers that particles of water make, as the particles of Erode do. The lakes are the same in both styles. Printed maps and labels do not use the flow.
+
+- Flow shows on the active layer, in a view that is near enough for the window of the small rivers. The other layers, the wide views, and the ground outside the window show the lines.
+- The particles start at places that are fixed to the ground, and the window moves in whole cells. Thus the rivers keep their place when the view moves, and equal ground gives equal water. A river that comes in through the side of the window has the discharge of the whole map there.
+- Each river is one thread, also on a wide flat valley floor, where the particles spread. The thread follows the crest of their discharge: a drainage tree runs on ground that is deeper where more water flows. A side stream of less than 8 cells does not show.
+- The discharge of a river sets its color. A small stream is faint, and a large river has the full color of the lines. The width grows a little with the discharge. It is in pixels, so a near view does not make a river wide.
+- River width is a setting of Lines only, so the page does not show it with Flow.
+- The worker calculates the water after the lines, and a new view or a new stroke replaces an old request. The particles run on the GPU, with buffers of their own, so a brush does not wait for them. If the GPU cannot run them, the CPU gives the same water.
+- A change of the picture fades in 0.2 seconds, also between the lines and the flow.
 
 ## Elevation range
 

@@ -394,6 +394,26 @@ fn the_river_sliders_set_a_thin_width_and_the_opacity() {
 }
 
 #[test]
+fn the_rivers_page_sets_the_style_of_the_rivers() {
+    use vale_app::globe::preview::RiverStyle;
+    for size in BOARDS {
+        let mut h = painted_pad(size);
+        open_height(&mut h);
+        open_effect(&mut h, raster::RIVERS, Page::Rivers);
+        let style = |h: &Pad| h.state().globe.preview.river_style;
+        assert_eq!(style(&h), RiverStyle::Lines, "{size:?}");
+        tap(&mut h, RiverStyle::Flow.name());
+        assert_eq!(style(&h), RiverStyle::Flow, "{size:?}");
+        assert!(control(&h, raster::RIVER_WIDTH).is_none(), "{size:?}");
+        check_controls(&h, "the river style");
+        screenshot::save(&mut h, &format!("pad-river-style-{}", size.0));
+        tap(&mut h, RiverStyle::Lines.name());
+        assert_eq!(style(&h), RiverStyle::Lines, "{size:?}");
+        assert!(control(&h, raster::RIVER_WIDTH).is_some(), "{size:?}");
+    }
+}
+
+#[test]
 fn a_drag_along_a_slider_of_the_row_moves_its_value() {
     let mut h = phone_pad();
     quick_tap(&mut h, SCULPT);

@@ -17,7 +17,7 @@ use vale_terrain::{
     AbyssalPlan, ChannelMap, ChannelWindow, ErodeStep, FACES, FIELD_WGSL, GpuHeightmap, GpuPyramid,
     GpuTiles, Heightmap, HotspotPlan, MarginPlan, Mode, PlateauPlan, PyramidPipelines, RangePlan,
     Readback, RidgePlan, ScarpPlan, SeamountPlan, StampKind, StampPipelines, StampPlan, TILES_WGSL,
-    TexelRect, TrenchPlan, pyramid_layout, tiles_layout,
+    TexelRect, TrenchPlan, WINDOW_CELLS, WaterWindow, pyramid_layout, tiles_layout,
 };
 
 use crate::brushes::{Queue, Worker};
@@ -92,6 +92,29 @@ pub struct Uniforms {
     pub edge_info: [f32; 4],
     /// The stored values of the stops with an edge, from 0 to 1, in order.
     pub edge_stops: [[f32; 4]; STOP_VECTORS],
+    /// For each slot of the water of the rivers: the first texel of its
+    /// window, the texels along one side of a cell, and its face plus 1, or 0
+    /// for a slot that shows the lines.
+    pub flow: [[f32; 4]; WATER_SLOTS],
+    /// The part of slot 1 in the picture, from 0 to 1, the pixels of a
+    /// point, and 1 over the logarithms of the discharge from the smallest
+    /// river up to the full color and up to the full width.
+    pub flow_look: [f32; 4],
+}
+
+/// The number of windows of the water of the rivers on the GPU. A change goes
+/// from one to the other.
+pub const WATER_SLOTS: usize = 2;
+
+/// The bytes of the water of one window: 4 numbers of 16 bits for each cell.
+const WATER_BYTES: usize = WINDOW_CELLS * WINDOW_CELLS * 8;
+
+/// A number from 0 to 65,504 as a float of 16 bits.
+fn half(x: f32) -> u16 {
+    if x < 6.2e-5 {
+        return 0;
+    }
+    ((x.to_bits() + 0x1000 - (112 << 23)) >> 13) as u16
 }
 
 /// A render target that the passes of one callback draw into.
@@ -1070,6 +1093,8 @@ struct Resources {
     /// Channel textures with no river, for a pass with no rivers.
     no_channels: wgpu::TextureView,
     no_window: wgpu::TextureView,
+    /// The water of the rivers, one window for each slot.
+    water: wgpu::Buffer,
     /// The target and the pass of each slot.
     slots: HashMap<(TargetId, Pass), Slot>,
     /// The heightmap that the brush paints.
@@ -1221,6 +1246,18 @@ impl Resources {
                         sample_type: wgpu::TextureSampleType::Float { filterable: false },
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
+                    },
+                    count: None,
+                },
+                // A buffer, because the layer pass has the most textures that
+                // a device must offer.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
                     },
                     count: None,
                 },
@@ -1486,6 +1523,12 @@ impl Resources {
                 wgpu::TextureViewDimension::D2Array,
             ),
             no_window: empty("no window", 1, wgpu::TextureViewDimension::D2),
+            water: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("river water"),
+                size: (WATER_SLOTS * WATER_BYTES) as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
             layout,
             slots: HashMap::new(),
             full: None,
@@ -1936,6 +1979,16 @@ impl Resources {
         queue.write_texture(lakes, &map.lake_bytes(), copy, extent(map.lake_layers()));
     }
 
+    /// Writes the water of the rivers into a slot.
+    fn upload_water(&mut self, queue: &wgpu::Queue, slot: usize, water: &WaterWindow) {
+        self.damage(Damage::All);
+        assert_eq!(water.window().cells, WINDOW_CELLS, "the window size");
+        let cells = water.cells().iter();
+        let data: Vec<[u16; 4]> = cells.map(|&cell| cell.map(half)).collect();
+        let offset = (slot * WATER_BYTES) as u64;
+        queue.write_buffer(&self.water, offset, bytemuck::cast_slice(&data));
+    }
+
     /// The memory of the channel maps of the layers with their lakes, in
     /// bytes.
     fn river_bytes(&self) -> u64 {
@@ -2016,6 +2069,10 @@ impl Resources {
                                 .as_ref()
                                 .map_or(&self.no_backdrop, |(_, view)| view),
                         ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: self.water.as_entire_binding(),
                     },
                 ],
             });
@@ -4127,6 +4184,8 @@ pub enum Op {
     BeginStroke,
     /// Writes the channel map of the rivers of a layer, for the picture.
     LayerChannels(Arc<ChannelMap>),
+    /// Writes the water of the rivers into a slot, for the picture.
+    Water(usize, Arc<WaterWindow>),
     /// Writes the channel map of the rivers.
     Channels(Arc<ChannelMap>),
     /// Writes the window of small rivers. `None`: the brush follows the
@@ -4160,6 +4219,7 @@ impl Op {
             Op::ReleaseTile { .. } => "release_tile",
             Op::BeginStroke => "begin_stroke",
             Op::LayerChannels(_) => "layer_channels",
+            Op::Water(..) => "water",
             Op::Channels(_) => "channels",
             Op::Window(_) => "window",
         }
@@ -5060,7 +5120,10 @@ impl Batch<'_> {
                 let readback = heights.read_rect(device, self.encoder(), face, rect);
                 self.readbacks.push((stroke, face, rect, readback));
             }
-            Op::LayerChannels(_) | Op::UploadLevel { .. } | Op::ReleaseTile { .. } => {}
+            Op::LayerChannels(_)
+            | Op::Water(..)
+            | Op::UploadLevel { .. }
+            | Op::ReleaseTile { .. } => {}
             Op::BeginStroke => {
                 // The change runs at the next submit, so the stamps of the
                 // last stroke go first.
@@ -5117,8 +5180,8 @@ fn op_damage(map: MapKey, op: &Op, mut damage: impl FnMut(Damage)) {
                 damage(Damage::Texels(map, *face, *rect));
             }
         }
-        // `upload_channels` gives the change of the channels of a layer.
-        Op::LayerChannels(_) | Op::Readback { .. } | Op::BeginStroke => {}
+        // The uploads give the change of the rivers of a layer.
+        Op::LayerChannels(_) | Op::Water(..) | Op::Readback { .. } | Op::BeginStroke => {}
     }
 }
 
@@ -5192,13 +5255,17 @@ fn run_ops(device: &wgpu::Device, queue: &wgpu::Queue, res: &mut Resources, fram
         op_damage(*map, op, |damage| res.damage(damage));
         op_edges(*map, op, |change| res.edge_cache.change(*map, &change));
     }
-    // The channel maps of the layers are for the picture only, so their
+    // The rivers of the layers are for the picture only, so their
     // order in the queue has no effect.
     ops.retain(|(map, op)| match op {
         Op::LayerChannels(channels) => {
             if frame.rivers.contains(&map.layer) {
                 res.upload_channels(device, queue, map.layer, channels);
             }
+            false
+        }
+        Op::Water(slot, water) => {
+            res.upload_water(queue, *slot, water);
             false
         }
         _ => true,

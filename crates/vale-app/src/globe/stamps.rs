@@ -186,6 +186,10 @@ impl Globe {
             Some(w) => ([1.0, w.face as f32, w.x0 as f32, w.y0 as f32], w.cell),
             None => ([0.0; 4], 1),
         };
+        let (flow, flow_look) = match layer {
+            Some(layer) if rivers.is_some() && layer.window => self.flow.uniforms(scale),
+            _ => Default::default(),
+        };
         let window_size = (2 * vale_terrain::WINDOW_CELLS) as f32;
         let graticule_degrees: f64 = if !graticule {
             0.0
@@ -322,6 +326,8 @@ impl Globe {
             lines,
             edge_info: [stops.len() as f32, texel_points as f32, 0.0, 0.0],
             edge_stops,
+            flow,
+            flow_look,
         }
     }
 
@@ -346,6 +352,15 @@ impl Globe {
         copy.loaded.then_some(copy.key).or(layer.old_copy)
     }
 
+    /// The layer that the brush paints, if its rivers are in the picture.
+    pub(super) fn river_layer(&self) -> Option<LayerKey> {
+        match (self.raster, &self.stack) {
+            (Some(id), _) if self.shows_rivers(id) => Some(LayerKey::Raster(id)),
+            (None, None) => Some(LayerKey::Solo),
+            _ => None,
+        }
+    }
+
     /// Sends the channel map of each layer that the GPU does not have, and
     /// returns the layers that have rivers in the picture, each with the
     /// size of its channel map. The rivers of the layer that the brush
@@ -353,11 +368,7 @@ impl Globe {
     pub(super) fn send_rivers(&mut self) -> Vec<(LayerKey, usize)> {
         let key = |layer| MapKey { layer, ..NO_MAP };
         let mut out = Vec::new();
-        let brush = match (self.raster, &self.stack) {
-            (Some(id), _) if self.shows_rivers(id) => Some(LayerKey::Raster(id)),
-            (None, None) => Some(LayerKey::Solo),
-            _ => None,
-        };
+        let brush = self.river_layer();
         match (brush, &self.channels) {
             (Some(layer), Some(channels)) if self.height => {
                 if !std::mem::replace(&mut self.channels_sent, true) {

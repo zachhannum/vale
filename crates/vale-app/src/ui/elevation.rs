@@ -8,7 +8,7 @@ use vale_terrain::{Bands, Rgb, StopLine};
 use super::gradient::{self, DESKTOP};
 use super::pad::raster::RampChoice;
 use super::{Action, AppState, LayerRef, RampApply, number, pad, style_editor};
-use crate::globe::preview::{LAKE_KM2_RANGE, Preview};
+use crate::globe::preview::{LAKE_KM2_RANGE, Preview, RiverStyle};
 use crate::ramps::Ramps;
 use crate::world;
 
@@ -241,6 +241,7 @@ fn body(ui: &mut egui::Ui, state: &mut AppState) {
         let (bands, unit) = (&mut state.globe.map.bands, super::HEIGHT_UNIT);
         ui.checkbox(&mut preview.rivers, pad::raster::RIVERS);
         let on = preview.rivers;
+        river_style(ui, &mut preview, on);
         river_width(ui, &mut preview, on);
         river_opacity(ui, &mut preview, on);
         lake_size(ui, &mut preview, on);
@@ -581,20 +582,34 @@ fn name_field(ui: &mut egui::Ui, ramps: &Ramps, index: usize, name: &str) -> Opt
 /// The name of the unit field.
 pub const UNIT: &str = "Unit";
 
-/// The switch of the rivers of a height layer, the width and the opacity of
-/// all rivers, and the size of the smallest lake.
+/// The switch of the rivers of a height layer, the style, the width, and the
+/// opacity of all rivers, and the size of the smallest lake.
 fn rivers(ui: &mut egui::Ui, state: &mut AppState, raster: &Raster) {
     let mut on = raster.rivers;
     if ui.checkbox(&mut on, pad::raster::RIVERS).changed() {
         state.set_raster_rivers(raster.id, on);
     }
+    river_style(ui, &mut state.globe.preview, on);
     river_width(ui, &mut state.globe.preview, on);
     river_opacity(ui, &mut state.globe.preview, on);
     lake_size(ui, &mut state.globe.preview, on);
 }
 
+/// The choice of the style of the rivers.
+fn river_style(ui: &mut egui::Ui, preview: &mut Preview, enabled: bool) {
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(pad::raster::RIVER_STYLE);
+            for style in RiverStyle::ALL {
+                ui.selectable_value(&mut preview.river_style, style, style.name());
+            }
+        });
+    });
+}
+
 /// The slider of the width of the rivers.
 fn river_width(ui: &mut egui::Ui, preview: &mut Preview, enabled: bool) {
+    let enabled = enabled && preview.river_style == RiverStyle::Lines;
     number::slider(
         pad::raster::RIVER_WIDTH,
         &mut preview.river_width,

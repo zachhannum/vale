@@ -14,6 +14,8 @@ pub struct ParticleGpu {
     device: Option<(wgpu::Device, wgpu::Queue)>,
     ready: Arc<OnceLock<Option<Arc<GpuParticles>>>>,
     compile: Option<JoinHandle<()>>,
+    /// The same GPU for the rivers, so the brush does not wait for them.
+    rivers: OnceLock<Arc<GpuParticles>>,
     /// The CPU runs the particles, for a comparison of the times.
     pub off: bool,
 }
@@ -25,6 +27,7 @@ impl ParticleGpu {
         let supported = GpuParticles::supports(&render_state.adapter, device);
         self.device = supported.then(|| (device.clone(), render_state.queue.clone()));
         self.ready = Arc::default();
+        self.rivers = OnceLock::new();
     }
 
     /// Whether the device can run the particles.
@@ -35,6 +38,17 @@ impl ParticleGpu {
     /// The GPU for the next step. `None`: the CPU runs the particles. The
     /// first call starts the compile, and with `wait` it waits for its end.
     pub fn get(&mut self, wait: bool) -> Option<Arc<dyn RunWater>> {
+        Some(self.ready(wait)?)
+    }
+
+    /// The same as `get`, for the worker of the rivers.
+    pub fn for_rivers(&mut self, wait: bool) -> Option<Arc<dyn RunWater>> {
+        let ready = self.ready(wait)?;
+        let rivers = self.rivers.get_or_init(|| Arc::new(ready.sibling()));
+        Some(rivers.clone())
+    }
+
+    fn ready(&mut self, wait: bool) -> Option<Arc<GpuParticles>> {
         if self.off {
             return None;
         }
@@ -59,8 +73,7 @@ impl ParticleGpu {
         }
         // A request comes from a frame, so the app is in the foreground.
         GpuParticles::pause(false);
-        let ready = self.ready.get()?.clone()?;
-        Some(ready)
+        self.ready.get()?.clone()
     }
 
     fn wait(&mut self) {

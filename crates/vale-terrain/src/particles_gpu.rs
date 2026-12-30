@@ -177,17 +177,26 @@ struct State {
     pace: [f64; KINDS],
 }
 
+impl State {
+    fn new() -> State {
+        State {
+            buffers: None,
+            pace: [2e-9, 2e-8, 2e-8],
+        }
+    }
+}
+
 /// The pipelines of the particles, and the buffers of the last stroke.
 pub struct GpuParticles {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    pipelines: Vec<wgpu::ComputePipeline>,
+    pipelines: Arc<Vec<wgpu::ComputePipeline>>,
     main: wgpu::BindGroupLayout,
     arm: wgpu::BindGroupLayout,
     state: Mutex<State>,
     run: AtomicU32,
     /// A submit failed, so the CPU does all later runs.
-    failed: AtomicBool,
+    failed: Arc<AtomicBool>,
 }
 
 fn entry(binding: u32, ty: wgpu::BufferBindingType, offset: bool) -> wgpu::BindGroupLayoutEntry {
@@ -286,16 +295,28 @@ impl GpuParticles {
         Ok(GpuParticles {
             device: device.clone(),
             queue: queue.clone(),
-            pipelines,
+            pipelines: Arc::new(pipelines),
             main,
             arm,
-            state: Mutex::new(State {
-                buffers: None,
-                pace: [2e-9, 2e-8, 2e-8],
-            }),
+            state: Mutex::new(State::new()),
             run: AtomicU32::new(0),
-            failed: AtomicBool::new(false),
+            failed: Arc::default(),
         })
+    }
+
+    /// The same pipelines with buffers of their own, for a second worker. A
+    /// run of one does not wait for a run of the other.
+    pub fn sibling(&self) -> GpuParticles {
+        GpuParticles {
+            device: self.device.clone(),
+            queue: self.queue.clone(),
+            pipelines: self.pipelines.clone(),
+            main: self.main.clone(),
+            arm: self.arm.clone(),
+            state: Mutex::new(State::new()),
+            run: AtomicU32::new(0),
+            failed: self.failed.clone(),
+        }
     }
 
     /// Stops all submits of the particles, or lets them go on. The CPU does

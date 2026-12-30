@@ -15,7 +15,7 @@ use vale_terrain::{
     StrokeLine, TILE_SIZE, TILES_WGSL, TILT_ANGLE, TILT_DIRECTION, TILT_EROSION, TILT_HEIGHT_M,
     TexelRect, Tilt, TiltArea, Trench, TrenchLine, TrenchMargin, TrenchPlan, TrenchSide,
     WINDOW_CELLS, Window, WindowHeights, basin_until, channel_map, face_dir, pyramid_layout,
-    tiles_layout, window_channels,
+    tiles_layout, window_channels, window_water,
 };
 
 /// The largest difference between a GPU level and a CPU level after raise,
@@ -6477,6 +6477,52 @@ fn the_cpu_runs_the_particles_while_the_gpu_has_a_pause() {
     };
     assert!(run(Some(gpu.clone()), true) == run(None, false));
     assert!(!gpu.failed());
+}
+
+/// Hills on a continent that goes down to the east.
+fn hilly_continent(d: [f64; 3]) -> u16 {
+    let wave = |k: f64, a: f64| (k * d[1] + a).sin() * (0.8 * k * d[2] - a).cos();
+    let hills = 300.0 * wave(90.0, 1.0) + 150.0 * wave(260.0, 2.0) + 40.0 * wave(900.0, 3.0);
+    Elevation::default().level(1500.0 + hills - 2500.0 * d[1])
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_water_of_the_rivers_has_equal_bits_on_the_cpu_and_the_gpu() {
+    let global = FlowMap::new(&CoarseHeights::from_fn(256, hilly_continent));
+    let window = Window::centered([1.0, 0.0, 0.0], 8192, 1, WINDOW_CELLS);
+    let heights = WindowHeights::from_fn(window, hilly_continent);
+    let brush = gpu_particles();
+    let rivers = Arc::new(brush.sibling());
+    let on_gpu = window_water(&heights, &global, Some(rivers.clone())).unwrap();
+    assert!(!rivers.failed());
+    let on_cpu = window_water(&heights, &global, None).unwrap();
+    assert!(on_gpu.cells() == on_cpu.cells());
+}
+
+/// The times of the water of the rivers, for the PR.
+#[test]
+#[ignore = "gpu"]
+fn manual_times_of_the_water_of_the_rivers() {
+    let global = FlowMap::new(&CoarseHeights::from_fn(512, hilly_continent));
+    let rivers = Arc::new(gpu_particles().sibling());
+    for cell in [1, 4] {
+        let window = Window::centered([1.0, 0.0, 0.0], 8192, cell, WINDOW_CELLS);
+        let heights = WindowHeights::from_fn(window, hilly_continent);
+        for device in [None, Some(rivers.clone())] {
+            let name = if device.is_some() { "GPU" } else { "CPU" };
+            let mut times: Vec<f64> = (0..11)
+                .map(|_| {
+                    let device = device.clone().map(|d| d as Arc<dyn RunWater>);
+                    let start = std::time::Instant::now();
+                    window_water(&heights, &global, device);
+                    start.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            eprintln!("{name}, cells of {cell}: median {:.0} ms", times[5]);
+        }
+    }
 }
 
 /// The times of a step, for the PR.
