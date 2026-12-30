@@ -463,6 +463,17 @@ pub(crate) fn fractal(p: V3, stamp: &Stamp, octaves: u32) -> f64 {
     fractal_with(p, stamp, octaves, 0.5)
 }
 
+/// The height of a value of `fractal` in levels: a part of the largest rise
+/// or of the largest drop of the stamp.
+pub(crate) fn noise_offset(value: f64, stamp: &Stamp) -> f64 {
+    let size = if value > 0.0 {
+        stamp.strength
+    } else {
+        stamp.lower
+    };
+    size * value
+}
+
 /// The fractal noise of `fractal`, where the weight of each octave is `gain`
 /// times the weight of the one before it.
 pub(crate) fn fractal_with(p: V3, stamp: &Stamp, octaves: u32, gain: f64) -> f64 {

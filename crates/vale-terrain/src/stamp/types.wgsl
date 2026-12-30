@@ -36,7 +36,8 @@ struct Stamp {
     relief: f32,
     relief_span: f32,
     octaves: u32,
-    // The largest drop of the noise mode. The strength is its largest rise.
+    // The largest drop of the noise of the noise mode and the flatten mode.
+    // The strength is its largest rise.
     lower: f32,
     // The axis of the grain of the noise mode, and the grain. Both are zero
     // for a stamp without grain.

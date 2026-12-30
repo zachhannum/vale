@@ -11,8 +11,10 @@ impl Heightmap {
         // 1/16 is exact there. No slope is more than 65535.
         let talus = ((stamp.talus * 16.0).round() / 16.0).clamp(0.0, 65536.0);
         let step = FRAC_PI_2 / self.n as f64;
-        let (strength, scale) = if matches!(stamp.mode, Mode::Warp | Mode::Noise | Mode::Coastline)
-        {
+        let (strength, scale) = if matches!(
+            stamp.mode,
+            Mode::Warp | Mode::Noise | Mode::Flatten | Mode::Coastline
+        ) {
             // The noise changes too fast for the texels below 2 texel steps.
             // The shader gets the same 32-bit feature size.
             let scale = f64::from(stamp.scale.max(2.0 * step) as f32);
@@ -295,7 +297,14 @@ impl Heightmap {
                             }
                             Mode::Raise | Mode::Uplift => old + amount * stamp.strength,
                             Mode::Lower => old - amount * stamp.strength,
-                            Mode::Flatten => old + (f64::from(stamp.level) - old) * amount.min(1.0),
+                            Mode::Flatten => {
+                                let mut target = f64::from(stamp.level);
+                                if stamp.strength > 0.0 || stamp.lower > 0.0 {
+                                    let p = face_dir(face, fu, fv);
+                                    target += noise_offset(fractal(p, stamp, octaves), stamp);
+                                }
+                                old + (target - old) * amount.min(1.0)
+                            }
                             Mode::Paint => {
                                 let start = start.0.as_ref().map_or(start.1, |tile| tile[offset]);
                                 let start = f64::from(start);
@@ -345,12 +354,7 @@ impl Heightmap {
                                 let height = ((old - relief_base) / relief_span).clamp(0.0, 1.0);
                                 let relief = stamp.relief.clamp(0.0, 1.0);
                                 let gain = 1.0 - relief + relief * height;
-                                let size = if value > 0.0 {
-                                    stamp.strength
-                                } else {
-                                    stamp.lower
-                                };
-                                old + amount * size * value * gain
+                                old + amount * noise_offset(value, stamp) * gain
                             }
                             Mode::Coastline => {
                                 let start = start.0.as_ref().map_or(start.1, |tile| tile[offset]);

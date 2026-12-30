@@ -46,8 +46,8 @@ use noise::{
 use noise::{WARP_MARGIN, coast_level, noise_octaves};
 pub(crate) use noise::{
     brush_rect, coast_gain, coast_target, falloff, floor, fractal, fractal_with, hash,
-    inlet_curves, mode_octaves, noise_relief, noise3, noise3x, shape_level, terrace_level,
-    uplift_rate,
+    inlet_curves, mode_octaves, noise_offset, noise_relief, noise3, noise3x, shape_level,
+    terrace_level, uplift_rate,
 };
 #[cfg(feature = "gpu")]
 pub(crate) use noise::{grain_axis, inlet_ring};
@@ -66,6 +66,10 @@ pub enum Mode {
     Raise,
     Lower,
     Smooth,
+    /// Moves the ground toward `Stamp::level` plus fractal noise of the
+    /// direction of each texel. The noise rises by `Stamp::strength` at most
+    /// and drops by `Stamp::lower` at most. With both at 0, the target is
+    /// flat. The noise is in the target, so more stamps do not add height.
     Flatten,
     /// Paints toward `Stamp::level`, as a paint brush does. `Stamp::strength`
     /// is the opacity, from 0 to 1. In one stroke, a texel moves toward its
@@ -255,21 +259,24 @@ pub struct Stamp {
     /// mode, the height between two step levels, in 16-bit steps.
     pub level: u16,
     /// The largest change of the raise and lower modes, in 16-bit steps. In
-    /// the noise mode, the largest rise. In the warp mode, the largest offset
-    /// as an angle, in radians. In the shape mode, the shape from -1 to 1.
+    /// the noise mode and the flatten mode, the largest rise of the noise. In
+    /// the warp mode, the largest offset as an angle, in radians. In the shape
+    /// mode, the shape from -1 to 1.
     /// `stamp_plan` changes it to the bend of the curve, `SHAPE_BEND` to the
     /// power of the shape. In the paint mode, the opacity from 0 to 1.
     pub strength: f64,
-    /// The largest drop of the noise mode, in 16-bit steps.
+    /// The largest drop of the noise of the noise mode and the flatten mode,
+    /// in 16-bit steps.
     pub lower: f64,
     /// The steepest slope that the weather mode leaves, in 16-bit steps for
     /// each texel step. `talus_levels` gives it for an angle.
     pub talus: f64,
     /// The size of the features of the noise of the warp mode, or of the
-    /// largest features of the noise mode, as an angle in radians.
+    /// largest features of the noise mode and the flatten mode, as an angle in
+    /// radians.
     pub scale: f64,
-    /// The seed of the noise of the warp mode, the noise mode, and the uplift
-    /// mode.
+    /// The seed of the noise of the warp mode, the noise mode, the flatten
+    /// mode, and the uplift mode.
     pub seed: u32,
     /// The move of the pen to this stamp from the stamp before it, in the
     /// push mode. It is square to the center, and its length is the angle in
