@@ -601,6 +601,34 @@ fn fs_coastline(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32
     return texel(value);
 }
 
+// The steps are those of `LandPlan::level`.
+@fragment
+fn fs_land(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = texel_at(position);
+    let now = level_at(at);
+    let start = start_at(at);
+    let subtract = group.stamps[0].ridged == 1u;
+    let one_side = group.sea == 0u || group.sea > 65535u;
+    if one_side || (u32(start) >= group.sea) != subtract {
+        return texel(now);
+    }
+    let p = normalize(texel_dir(group.face, at));
+    var new_side = (u32(now) >= group.sea) != subtract;
+    var has_bays = false;
+    var bays: Bays;
+    for (var i = 0u; i < group.count && !new_side; i++) {
+        let d = band_distance(group.stamps[i], p);
+        if abs(d) < group.stamps[i].strength && !has_bays {
+            bays = land_bays(group.stamps[i], p);
+            has_bays = true;
+        }
+        new_side = land_inside(group.stamps[i], d, bays);
+    }
+    let far = land_far(p, select(1u, 0u, new_side));
+    let level = limited(start, land_level(group.stamps[0], start, p, new_side, far));
+    return texel(select(max(now, level), min(now, level), subtract));
+}
+
 // Uplift stamps with a relief above 0. The steps are those of `uplift_rate`.
 @fragment
 fn fs_uplift(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {

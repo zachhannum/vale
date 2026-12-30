@@ -25,7 +25,7 @@ use std::process::Command;
 
 use image::{Rgb, RgbImage};
 use vale_terrain::math::{V3, dir_to_lonlat, lonlat_to_dir};
-use vale_terrain::{Elevation, Heightmap, LAND_SHELF_NOISE, Land, LandArea, Limits};
+use vale_terrain::{Elevation, Heightmap, LAND_SHELF_NOISE, Land, LandStroke, Limits, PenPlace};
 
 const WORLD_KM: f64 = 6371.0;
 const N: usize = 8192;
@@ -95,33 +95,18 @@ fn ground(e: &Elevation, seed: u32) -> Heightmap {
     map
 }
 
-/// The band of a brush of `radius` km along a bent stroke.
+/// The places of the pen on a bent stroke with a brush of `radius` km.
 fn stroke(from: (f64, f64), to: (f64, f64), bend: f64, radius: f64) -> Vec<V3> {
     let (dx, dy) = (to.0 - from.0, to.1 - from.1);
     let length = dx.hypot(dy);
-    let (tx, ty) = (dx / length, dy / length);
-    let at = |t: f64, side: f64| {
-        let off = bend * (PI * t).sin() + side;
-        (from.0 + dx * t - ty * off, from.1 + dy * t + tx * off)
-    };
-    let mut out = Vec::new();
-    let steps = 60;
-    for k in 0..=steps {
-        out.push(at(f64::from(k) / f64::from(steps), -radius));
-    }
-    let cap = |out: &mut Vec<(f64, f64)>, c: (f64, f64), start: f64| {
-        for k in 1..24 {
-            let a = start + PI * f64::from(k) / 24.0;
-            out.push((c.0 + radius * a.cos(), c.1 + radius * a.sin()));
-        }
-    };
-    let angle = ty.atan2(tx);
-    cap(&mut out, to, angle - PI / 2.0);
-    for k in (0..=steps).rev() {
-        out.push(at(f64::from(k) / f64::from(steps), radius));
-    }
-    cap(&mut out, from, angle + PI / 2.0);
-    out.into_iter().map(|(x, y)| dir(x, y)).collect()
+    let steps = (1.1 * length / (0.12 * radius)).ceil();
+    (0..=steps as u32)
+        .map(|k| {
+            let t = f64::from(k) / steps;
+            let off = bend * (PI * t).sin() / length;
+            dir(from.0 + dx * t - dy * off, from.1 + dy * t + dx * off)
+        })
+        .collect()
 }
 
 fn tint(m: f64) -> [f64; 3] {
@@ -263,8 +248,8 @@ fn save(out: &Path, seed: u32, [roughness, shelf_noise]: [f64; 2], real: &Real) 
         ),
     ];
     for (from, to, bend, radius, subtract) in strokes {
-        let area = LandArea {
-            rings: vec![stroke(from, to, bend, radius)],
+        after.begin_stroke();
+        let land = Land {
             subtract,
             radius: radius / WORLD_KM,
             roughness,
@@ -273,9 +258,20 @@ fn save(out: &Path, seed: u32, [roughness, shelf_noise]: [f64; 2], real: &Real) 
             world_km: WORLD_KM,
             limits: Limits::default(),
         };
-        after.begin_stroke();
-        let land = Land::new(area, &after);
-        after.land(&land, None);
+        let ground = after.snapshot();
+        let mut paint = LandStroke::new(land, N, e);
+        for (k, center) in stroke(from, to, bend, radius).into_iter().enumerate() {
+            let place = PenPlace {
+                center,
+                radius: land.radius,
+                hardness: 1.0,
+                flow: 1.0,
+                joined: k > 0,
+            };
+            for plan in paint.step(&ground, &[place]) {
+                after.land(&plan);
+            }
+        }
         after.end_stroke();
     }
     let gap = 8u32;

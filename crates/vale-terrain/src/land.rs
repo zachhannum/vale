@@ -1,16 +1,30 @@
 //! The land brush.
 //!
-//! The user paints an area. Add makes the sea in the area into land, and
-//! Subtract makes the land in it into sea. The new shore is the edge of the
-//! painted area, and with a roughness above 0, noise moves it.
+//! Add makes the sea under the brush into land, and Subtract makes the land
+//! under it into sea. The new shore is the edge of the painted band, and with
+//! a roughness above 0, noise moves it.
+//!
+//! A stroke has two parts. The bands between the places of the pen, with the
+//! noise, give the side of each texel: land or sea. A grid of cells around
+//! the pen gives the distances to the new shore, and they give the heights
+//! of the plain, the shelf, and the slopes. Each step of the stroke moves
+//! the shore only away from the paint, so a stroke with Add only raises
+//! the ground, and a stroke with Subtract only lowers it. The steps
+//! have no effect on the result.
 
-use crate::area::{AreaGrid, Plane, euclid, flood, transposed};
+use std::collections::HashMap;
+use std::f64::consts::FRAC_PI_2;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::area::{Plane, euclid, transposed};
 use crate::coast::{CoastProfile, Shelf};
 use crate::cube::{Elevation, FACES};
-use crate::heightmap::{Heightmap, Limits, TexelRect, noise3, noise3x};
+use crate::heightmap::{Heightmap, Limits, TexelRect, brush_rect, noise3, noise3x};
 use crate::line::smoothstep;
-use crate::math::{V3, add, normalize, scale};
+use crate::math::{V3, add, angle, arc_motion, cross, dot, length, normalize, scale};
 use crate::par;
+use crate::seamount::PenPlace;
 
 /// The range of the roughness, and its default.
 pub const LAND_ROUGHNESS_RANGE: (f64, f64) = (0.0, 1.0);
@@ -18,12 +32,13 @@ pub const LAND_ROUGHNESS: f64 = 0.0;
 /// The range of the noise of the shelf, and its default.
 pub const LAND_SHELF_NOISE_RANGE: (f64, f64) = (0.0, 1.0);
 pub const LAND_SHELF_NOISE: f64 = 0.4;
-/// The most cells of the grid of the area.
-const MOST_NODES: f64 = 3_000_000.0;
 /// The largest move of the shore, and the size of the largest bays, in brush
 /// radii.
 const BAY_DEPTH: f64 = 1.1;
 const BAY_SIZE: f64 = 0.9;
+/// The depth of a bay into the paint, relative to a cape out of it. The
+/// middle of the band is then always inside the shore.
+const BAY_IN: f64 = 0.6;
 /// How far a second noise moves the places of the bays, in bay sizes. The
 /// capes then lean and hook.
 const BAY_BEND: f64 = 0.35;
@@ -71,17 +86,37 @@ const SALT_STRETCH: u32 = 0x2f0e_91d3;
 const SALT_SWELL: u32 = 0x7c33_18eb;
 const SALT_WIDE: u32 = 0x1b86_d42f;
 
+/// The cells along one side of a tile of the grid, and the most tiles along
+/// one side of a field.
+const TILE: usize = 32;
+const FIELD_TILES: usize = 16;
+/// The most floats of a field.
+#[cfg(feature = "gpu")]
+pub(crate) const LAND_FIELD_FLOATS: usize = 2 * (FIELD_TILES * TILE).pow(2);
+/// The most bands of one plan.
+pub(crate) const PLAN_BANDS: usize = 32;
+/// The largest distance between the bands of one plan, in brush radii.
+const PLAN_REACH: f64 = 0.4;
+/// The distance from the center of the plane of the grid where the stroke
+/// gets a new plane, in radians.
+const PLANE_REACH: f64 = 0.6;
+/// The distance over which the lines of equal distance get round, as a part
+/// of the width of the shelf.
+const ROUND: f64 = 0.35;
+/// The distance over which the steps of the cells get smooth, in cells.
+const SMOOTH: usize = 2;
+
+static FIELD_IDS: AtomicU64 = AtomicU64::new(1);
+
 /// The settings of a land stroke.
-#[derive(Clone, Debug, PartialEq)]
-pub struct LandArea {
-    /// The rings of the painted area, by the even-odd rule.
-    pub rings: Vec<Vec<V3>>,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Land {
     /// The stroke makes land into sea. Else it makes sea into land.
     pub subtract: bool,
     /// The radius of the brush, in radians. It sets the size of the bays and
     /// the width of the shelf.
     pub radius: f64,
-    /// 0 keeps the shore on the edge of the area. 1 gives the largest bays
+    /// 0 keeps the shore on the edge of the paint. 1 gives the largest bays
     /// and capes.
     pub roughness: f64,
     /// 0 gives a smooth shelf. 1 gives the most uneven edge and floor.
@@ -92,194 +127,144 @@ pub struct LandArea {
     pub limits: Limits,
 }
 
-impl LandArea {
-    /// The largest move of the shore, in radians.
-    fn bay_depth(&self) -> f64 {
-        self.roughness * BAY_DEPTH * self.radius
-    }
+/// The paint between two places of the pen.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Band {
+    /// The last place, the direction of the band there, and the direction to
+    /// its side.
+    pub center: V3,
+    pub along: V3,
+    pub side: V3,
+    /// The tangent of the length.
+    pub length: f64,
+    /// The half-widths at the last place and at the first, in radians.
+    pub wide: [f64; 2],
 }
 
-/// The new shore of a painted area, ready to lay.
-#[derive(Clone, Debug)]
-pub struct Land {
-    area: LandArea,
-    /// The distance to the edge of the paint.
-    grid: AreaGrid,
-    edge: Edge,
-    /// The cells of the sea that reach the ground around the paint, or for
-    /// Subtract, the cells of the new sea that reach the paint. The noise
-    /// cut off each other cell, and it is on the other side of the shore.
-    /// Empty with a roughness of 0.
-    open: Vec<bool>,
-    /// The distance of each cell to the shore, in radians.
-    shore: Vec<f64>,
-    profile: CoastProfile,
-    octaves: u32,
-    /// The octaves of the noise of the shelf.
-    shelf_octaves: u32,
-    elevation: Elevation,
-}
-
-impl Land {
-    /// Builds the shore of an area. `map` holds the ground from before the
-    /// stroke.
-    pub fn new(area: LandArea, map: &Heightmap) -> Land {
-        Land::new_until(area, map, &|| false).expect("the build does not stop")
-    }
-
-    /// Builds the shore, as `new` does. When `stop` returns true, the build
-    /// stops and gives `None`.
-    pub fn new_until(
-        area: LandArea,
-        map: &Heightmap,
-        stop: &(dyn Fn() -> bool + Sync),
-    ) -> Option<Land> {
-        let (low, high) = LAND_ROUGHNESS_RANGE;
-        let area = LandArea {
-            roughness: area.roughness.clamp(low, high),
-            shelf_noise: (area.shelf_noise)
-                .clamp(LAND_SHELF_NOISE_RANGE.0, LAND_SHELF_NOISE_RANGE.1),
-            world_km: area.world_km.max(1.0),
-            radius: area.radius.max(1e-6),
-            ..area
+impl Band {
+    fn new(from: (V3, f64), to: (V3, f64)) -> Band {
+        let c = to.0;
+        let motion = arc_motion(from.0, c);
+        let len = length(motion);
+        let along = if len > 0.0 {
+            scale(motion, 1.0 / len)
+        } else {
+            // A band with no length has each direction.
+            let other = if c[2].abs() < 0.9 {
+                [0.0, 0.0, 1.0]
+            } else {
+                [1.0, 0.0, 0.0]
+            };
+            normalize(cross(c, other))
         };
-        let texel = std::f64::consts::FRAC_PI_2 / map.face_size() as f64;
-        let elevation = map.elevation();
-        let profile = CoastProfile::new(area.radius * area.world_km);
-        let deepest = elevation.min.abs().max(elevation.max.abs());
-        let reach =
-            profile.reach_km(deepest, 1.0 + WIDE + SHELF_EDGE * area.shelf_noise) / area.world_km;
-        let pad = area.bay_depth() + reach.min(1.0) + 4.0 * texel;
-        let grid = AreaGrid::new(
-            Plane::whole(middle(&area.rings)),
-            &area.rings,
-            pad,
-            |[x0, y0, x1, y1]| {
-                let cells = |cell: f64| {
-                    ((x1 - x0 + 2.0 * pad) / cell).ceil() * ((y1 - y0 + 2.0 * pad) / cell).ceil()
-                };
-                let mut cell = texel;
-                while cells(cell) > MOST_NODES {
-                    cell *= 2.0;
-                }
-                cell
-            },
-        );
-        if stop() {
-            return None;
+        Band {
+            center: c,
+            along,
+            side: cross(c, along),
+            length: len.min(1.0).tan(),
+            wide: [to.1, from.1],
         }
-        let edge = Edge::new(&area.rings, &grid);
+    }
+
+    /// The distance of `p` to the edge of the band, in radians. It is
+    /// positive inside, and -4 far from the band.
+    fn distance(&self, p: V3) -> f64 {
+        // On the plane that touches the sphere at the center, the middle of
+        // the band is a straight line.
+        let c = dot(p, self.center);
+        if c < 0.3 {
+            return -4.0;
+        }
+        let (u, v) = (dot(p, self.along) / c, dot(p, self.side) / c);
+        let foot = u.clamp(-self.length, 0.0);
+        let across = ((u - foot).powi(2) + v * v * (1.0 + foot * foot)).sqrt();
+        let part = if self.length > 0.0 {
+            -foot / self.length
+        } else {
+            0.0
+        };
+        self.wide[0] + (self.wide[1] - self.wide[0]) * part - across.atan2(1.0 + u * foot)
+    }
+
+    /// The radius of a circle around the center that holds the band.
+    fn circle(&self) -> f64 {
+        self.length.atan() + self.wide[0].max(self.wide[1])
+    }
+}
+
+/// The settings of a stroke on a heightmap, with the numbers that follow
+/// from them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Shore {
+    pub land: Land,
+    /// The largest move of the shore, in radians.
+    pub most: f64,
+    /// The distance to the shore past which no height changes, in radians.
+    pub reach: f64,
+    /// The angle of one texel step, in radians.
+    pub texel: f64,
+    pub profile: CoastProfile,
+    pub octaves: u32,
+    /// The octaves of the noise of the shelf.
+    pub shelf_octaves: u32,
+    pub elevation: Elevation,
+}
+
+/// The noise of the shore at a place.
+#[derive(Clone, Copy, Debug)]
+struct Bays {
+    /// The move of the shore, as a part of the largest move.
+    all: f32,
+    /// The distance to the line of an inlet, and the width of the inlet at
+    /// the edge of the paint, in parts of `INLET_SIZE`.
+    line: f32,
+    wide: f32,
+}
+
+impl Shore {
+    fn new(land: Land, face_size: usize, elevation: Elevation) -> Shore {
+        let texel = FRAC_PI_2 / face_size as f64;
+        // The shader gets the same 32-bit numbers.
+        let round = |v: f64| f64::from(v as f32);
+        let part = |v: f64, (low, high): (f64, f64)| round(v.clamp(low, high));
+        let land = Land {
+            radius: round(land.radius.clamp(1e-6, crate::MAX_BRUSH_RADIUS)),
+            roughness: part(land.roughness, LAND_ROUGHNESS_RANGE),
+            shelf_noise: part(land.shelf_noise, LAND_SHELF_NOISE_RANGE),
+            world_km: round(land.world_km.max(1.0)),
+            ..land
+        };
+        let profile = CoastProfile::new(land.radius * land.world_km, texel * land.world_km);
+        let deepest = elevation.min.abs().max(elevation.max.abs());
+        let reach = profile.reach_km(deepest, 1.0 + WIDE + SHELF_EDGE * land.shelf_noise);
         // The noise has features down to two texels.
         let octaves =
             |size: f64| ((size / (2.0 * texel)).max(1.0).log2().floor() as u32 + 1).min(10);
-        let mut land = Land {
-            octaves: octaves(BAY_SIZE * area.radius),
-            shelf_octaves: octaves(SHELF_SIZE * profile.shelf_km / area.world_km),
-            area,
-            grid,
-            edge,
-            open: Vec::new(),
-            shore: Vec::new(),
+        Shore {
+            land,
+            most: land.roughness * BAY_DEPTH * land.radius,
+            reach: (reach / land.world_km).min(0.3),
+            texel,
             profile,
+            octaves: octaves(BAY_SIZE * land.radius),
+            shelf_octaves: octaves(SHELF_SIZE * profile.shelf_km / land.world_km),
             elevation,
-        };
-        let (nx, ny) = land.grid.size;
-        let inside: Vec<bool> = land.grid.signed.iter().map(|&d| d > 0.0).collect();
-        let mut taken = inside.clone();
-        if land.area.roughness > 0.0 {
-            let far = euclid(&inside, nx, ny);
-            let cell = land.grid.cell;
-            land.grid.signed = par::cells(nx * ny, |k| {
-                if inside[k] {
-                    far[k] * cell
-                } else {
-                    -far[k] * cell
-                }
-            });
-            if stop() {
-                return None;
-            }
-            let signed = &land.grid.signed;
-            taken = par::cells(nx * ny, |k| land.rough(signed[k], land.dir(k)) > 0.0);
-            land.open = land.open(&inside, &taken);
-            let side = land.area.subtract;
-            taken = land.open.iter().map(|&open| open == side).collect();
         }
-        if stop() {
-            return None;
-        }
-        // The ground that the stroke takes is only the sea for Add, and only
-        // the land for Subtract.
-        let sea = elevation.sea_level();
-        let new = par::cells(nx * ny, |k| {
-            taken[k] && (u32::from(map.sample(land.dir(k))) >= sea) == land.area.subtract
-        });
-        let cell = land.grid.cell;
-        land.shore = euclid(&new, nx, ny);
-        for d in &mut land.shore {
-            *d *= cell;
-        }
-        land.round(&new);
-        (!stop()).then_some(land)
     }
 
-    /// The settings, inside their limits.
-    pub fn area(&self) -> &LandArea {
-        &self.area
+    /// True if the stroke can change ground at `level`: Add changes only
+    /// the sea, and Subtract changes only the land.
+    fn takes(&self, level: u16) -> bool {
+        let sea = self.elevation.sea_level();
+        (1..=65535).contains(&sea) && (u32::from(level) >= sea) == self.land.subtract
     }
 
-    /// Rounds the lines of equal distance far from the shore. The edge of the
-    /// shelf then does not repeat each cape. `new` has the cells of the new
-    /// ground.
-    fn round(&mut self, new: &[bool]) {
-        let (nx, ny) = self.grid.size;
-        let shelf = self.profile.shelf_km / self.area.world_km;
-        let reach = (0.35 * shelf / self.grid.cell) as usize;
-        if reach == 0 {
-            return;
-        }
-        // Past the reach of the shelf, the distance has no effect on the mean.
-        let most = 1e3 * shelf;
-        let shore = &self.shore;
-        let mut mean = par::cells(nx * ny, |k| {
-            let d = shore[k].min(most);
-            if new[k] { -d } else { d }
-        });
-        for _ in 0..2 {
-            mean = transposed(&box_mean(&mean, nx, reach), nx);
-            mean = transposed(&box_mean(&mean, ny, reach), ny);
-        }
-        self.shore = par::cells(nx * ny, |k| {
-            let d = shore[k];
-            let mean = if new[k] { -mean[k] } else { mean[k] };
-            let part = smoothstep(0.15 * shelf, 0.9 * shelf, d);
-            d + part * (mean.max(0.0) - d)
-        });
-    }
-
-    /// The direction of cell `k` of the grid.
-    fn dir(&self, k: usize) -> V3 {
-        let g = &self.grid;
-        let (i, j) = (k % g.size.0, k / g.size.0);
-        g.plane.dir_at(
-            g.origin.0 + i as f64 * g.cell,
-            g.origin.1 + j as f64 * g.cell,
-        )
-    }
-
-    /// The distance `d` to the edge of the paint with the bays and the capes
-    /// of the noise at `p`.
-    fn rough(&self, d: f64, p: V3) -> f64 {
-        let r = self.area.radius;
-        let most = self.area.bay_depth();
-        if most <= 0.0 || d.abs() >= most {
-            return d;
-        }
-        let seed = self.area.seed;
+    fn bays(&self, p: V3) -> Bays {
+        let (r, seed) = (self.land.radius, self.land.seed);
         let at = |size: f64| scale(p, 1.0 / (size * r));
         let stretch = noise3x(at(STRETCH_SIZE), seed ^ SALT_STRETCH);
         let bend = noise3(at(BAY_SIZE), seed ^ SALT_BEND);
-        let mut q = add(at(BAY_SIZE), scale(bend, BAY_BEND));
+        let mut q = turned(add(at(BAY_SIZE), scale(bend, BAY_BEND)));
         let (mut sum, mut total) = (0.0, 0.0);
         let mut weight = 1.0;
         for octave in 0..self.octaves {
@@ -289,40 +274,57 @@ impl Land {
             q = scale(turned(q), 2.0);
             weight *= GAIN + GAIN_CHANGE * stretch;
         }
-        let bays = (0.75 + 0.35 * stretch) * 1.6 * sum / total;
         // An inlet follows a bent line where a noise is zero, on some
-        // stretches. It gets narrower inland.
+        // stretches.
         let small = noise3(scale(turned(at(BAY_SIZE)), 5.0), seed ^ SALT_BEND);
         let line = add(at(1.0), add(scale(bend, 0.12), scale(small, 0.05)));
         let line = noise3x(scale(turned(line), 1.0 / INLET_SIZE), seed ^ SALT_INLET);
         let some = noise3x(at(1.3), seed ^ SALT_INLET ^ 1);
-        let inland = if self.area.subtract { -d } else { d } / most;
-        let wide = INLET_WIDTH * smoothstep(0.0, 0.6, some) * (0.7 - inland).clamp(0.0, 1.0);
+        Bays {
+            all: ((0.75 + 0.35 * stretch) * 1.6 * sum / total) as f32,
+            line: line.abs() as f32,
+            wide: (INLET_WIDTH * smoothstep(0.0, 0.6, some)) as f32,
+        }
+    }
+
+    /// True if a place at the distance `d` to a band is inside the new
+    /// shore. `bays` gives the noise of the place.
+    fn inside(&self, d: f64, bays: impl FnOnce() -> Bays) -> bool {
+        if self.most <= 0.0 || d.abs() >= self.most {
+            return d > 0.0;
+        }
+        let bays = bays();
+        let x = d / self.most;
+        // An inlet gets narrower inland, and it ends where it is too narrow
+        // for the texels.
+        let sea = if self.land.subtract { 1.0 } else { -1.0 };
+        let wide = f64::from(bays.wide) * (0.7 + sea * x).clamp(0.0, 1.0);
         let inlet = if wide > 0.0 {
-            (1.0 - line.abs() / wide).max(0.0).sqrt()
+            smoothstep(0.5, 2.5, wide * INLET_SIZE * self.land.radius / self.texel)
+                * (1.0 - f64::from(bays.line) / wide).max(0.0).sqrt()
         } else {
             0.0
         };
-        let sea = if self.area.subtract { 1.0 } else { -1.0 };
+        let by = (f64::from(bays.all) + sea * INLET_DEPTH * inlet).clamp(-1.0, 1.0);
+        let by = if by < 0.0 { by * BAY_IN } else { by };
         // The noise fades out where it can move the shore no more.
-        let fade = 1.0 - (d / most).powi(4);
-        d + most * fade * (bays + sea * INLET_DEPTH * inlet).clamp(-1.0, 1.0)
+        d + self.most * (1.0 - x.powi(4)) * by > 0.0
     }
 
     /// The change of the width and of the depth of the shelf at `p` by its
     /// noise.
     fn uneven(&self, p: V3) -> [f64; 2] {
-        let part = self.area.shelf_noise;
+        let part = self.land.shelf_noise;
         if part <= 0.0 {
             return [0.0; 2];
         }
-        let size = SHELF_SIZE * self.profile.shelf_km / self.area.world_km;
+        let size = SHELF_SIZE * self.profile.shelf_km / self.land.world_km;
         let sum = |salt: u32, gain: f64| {
             let mut q = turned(scale(p, 1.0 / size));
             let (mut sum, mut total, mut weight) = (0.0, 0.0, 1.0);
             for octave in 0..self.shelf_octaves {
                 let salt = salt ^ octave.wrapping_add(1).wrapping_mul(0x6d2b_79f5);
-                sum += weight * noise3x(q, self.area.seed ^ salt);
+                sum += weight * noise3x(q, self.land.seed ^ salt);
                 total += weight;
                 q = scale(turned(q), 2.0);
                 weight *= gain;
@@ -335,68 +337,15 @@ impl Land {
         ]
     }
 
-    /// The cells of `open`. Add fills each pool of sea that does not reach
-    /// the ground around the paint. For Subtract, land outside the paint that
-    /// does not touch the new sea in the paint stays land.
-    fn open(&self, inside: &[bool], taken: &[bool]) -> Vec<bool> {
-        let side = self.area.subtract;
-        // The noise does not reach the sea past the largest bay.
-        let most = self.area.bay_depth();
-        let mut open: Vec<bool> = if side {
-            (inside.iter().zip(taken))
-                .map(|(&inside, &taken)| inside && taken)
-                .collect()
-        } else {
-            self.grid.signed.iter().map(|&d| d <= -most).collect()
-        };
-        let start = (0..open.len()).filter(|&k| open[k]).collect();
-        flood(start, self.grid.size, |k| {
-            taken[k] == side && !std::mem::replace(&mut open[k], true)
-        });
-        open
-    }
-
-    /// True if the area with its new shore holds the place `(x, y)` of the
-    /// plane, at direction `p`.
-    fn takes(&self, x: f64, y: f64, p: V3) -> bool {
-        let g = &self.grid;
-        let inside = self.edge.inside(g, x, y);
-        if self.area.roughness <= 0.0 {
-            return inside;
-        }
-        let d = crate::area::bilinear(&g.signed, g.origin, g.cell, g.size, x, y);
-        let d = if inside { d.max(0.0) } else { d.min(0.0) };
-        let (nx, ny) = g.size;
-        let i = (((x - g.origin.0) / g.cell) as usize).min(nx - 2);
-        let j = (((y - g.origin.1) / g.cell) as usize).min(ny - 2);
-        let k = j * nx + i;
-        let open = [k, k + 1, k + nx, k + nx + 1].iter().any(|&k| self.open[k]);
-        let taken = self.rough(d, p) > 0.0;
-        // A place that touches no open cell is cut off.
-        if taken == self.area.subtract && !open {
-            !taken
-        } else {
-            taken
-        }
-    }
-
-    fn level_of(&self, start: u16, p: V3) -> u16 {
-        let g = &self.grid;
-        let (x, y) = g.plane.to_plane(p);
-        if x < g.origin.0 || y < g.origin.1 || x > g.end.0 || y > g.end.1 {
-            return start;
-        }
+    /// The level of a texel at `p` that was at `start` before the stroke.
+    /// `new` is true inside the new shore, and `far` is the distance to the
+    /// shore in kilometers.
+    fn level(&self, start: u16, p: V3, new: bool, far: f64) -> u16 {
+        let land = &self.land;
         let sea = self.elevation.sea_level();
-        let (subtract, land) = (self.area.subtract, u32::from(start) >= sea);
-        // Add changes only the sea, and Subtract changes only the land.
-        if land != subtract || !(1..=65535).contains(&sea) {
-            return start;
-        }
         let old_m = self.elevation.meters(start);
-        let km = self.area.world_km;
-        let far = crate::area::bilinear(&self.shore, g.origin, g.cell, g.size, x, y) * km;
         let noise =
-            |size_km: f64, salt: u32| noise3x(scale(p, km / size_km), self.area.seed ^ salt);
+            |size_km: f64, salt: u32| noise3x(scale(p, land.world_km / size_km), land.seed ^ salt);
         let shelf = || {
             let noise = noise(WIDE_KM, SALT_WIDE) + 0.4 * noise(0.3 * WIDE_KM, SALT_WIDE);
             let [edge, bank] = self.uneven(p);
@@ -405,8 +354,7 @@ impl Land {
                 deep: 1.0 + bank,
             }
         };
-        let new = self.takes(x, y, p);
-        let new_m = match (new, subtract) {
+        let new_m = match (new, land.subtract) {
             (true, false) => {
                 let swell = noise(SWELL_KM, SALT_SWELL) + 0.4 * noise(0.4 * SWELL_KM, SALT_SWELL);
                 self.profile.plain_m(far, PLAIN_M + SWELL_M * swell)
@@ -417,19 +365,316 @@ impl Land {
         };
         // A small step of the range can put a low height on the wrong side.
         let level = u32::from(self.elevation.level(new_m));
-        let level = if new != subtract {
+        let level = if new != land.subtract {
             level.max(sea)
         } else {
             level.min(sea - 1)
         };
-        let new = (self.area.limits).apply(f64::from(start), f64::from(level));
-        new as u16
+        land.limits.apply(f64::from(start), f64::from(level)) as u16
+    }
+}
+
+/// The distances to the new shore on a grid of cells around the pen.
+#[derive(Clone, Debug)]
+pub struct LandField {
+    /// A number that no other field of this process has.
+    pub id: u64,
+    pub(crate) plane: Plane,
+    /// The place of the first cell on the plane, in cells.
+    pub(crate) origin: [f64; 2],
+    /// The number of cells along one side, and the width of a cell in
+    /// radians.
+    pub(crate) size: usize,
+    pub(crate) cell: f64,
+    /// Two distances in kilometers for each cell, row by row: inside the new
+    /// shore, the distance out of it, and outside, the distance to the
+    /// new ground. Each one is 0 on its other side.
+    pub(crate) cells: Vec<f32>,
+}
+
+impl LandField {
+    fn sample(&self, p: V3, side: usize) -> f64 {
+        let (x, y) = self.plane.to_plane(p);
+        let last = (self.size - 1) as f64 - 1e-3;
+        let x = (x / self.cell - self.origin[0]).clamp(0.0, last);
+        let y = (y / self.cell - self.origin[1]).clamp(0.0, last);
+        let (i, j) = (x as usize, y as usize);
+        let (tx, ty) = (x - i as f64, y - j as f64);
+        let at = |i: usize, j: usize| f64::from(self.cells[2 * (j * self.size + i) + side]);
+        let low = at(i, j) * (1.0 - tx) + at(i + 1, j) * tx;
+        let high = at(i, j + 1) * (1.0 - tx) + at(i + 1, j + 1) * tx;
+        low * (1.0 - ty) + high * ty
+    }
+}
+
+/// Some bands of a land stroke, with the distances to the shore after them.
+#[derive(Clone, Debug)]
+pub struct LandPlan {
+    pub(crate) shore: Shore,
+    pub(crate) bands: Vec<Band>,
+    pub(crate) field: Arc<LandField>,
+    pub(crate) face_size: usize,
+    pub rects: [Option<TexelRect>; FACES],
+}
+
+impl LandPlan {
+    /// The new level of a texel at `p`, from its level before the stroke and
+    /// its level now.
+    fn level(&self, start: u16, now: u16, p: V3) -> u16 {
+        let shore = &self.shore;
+        if !shore.takes(start) {
+            return now;
+        }
+        let mut bays = None;
+        let new = !shore.takes(now)
+            || self.bands.iter().any(|band| {
+                shore.inside(band.distance(p), || {
+                    *bays.get_or_insert_with(|| shore.bays(p))
+                })
+            });
+        let far = self.field.sample(p, usize::from(!new));
+        let level = shore.level(start, p, new, far);
+        if shore.land.subtract {
+            level.min(now)
+        } else {
+            level.max(now)
+        }
+    }
+}
+
+/// The cells of a tile of the grid.
+#[derive(Clone, Debug)]
+struct Tile {
+    /// The number of bands of the stroke that the cells hold.
+    bands: usize,
+    /// The stroke can change the ground of the cell.
+    old: Vec<bool>,
+    /// The cell is inside the new shore.
+    new: Vec<bool>,
+    /// The noise of each cell that needed it.
+    bays: Vec<Option<Bays>>,
+}
+
+/// One land stroke.
+#[derive(Debug)]
+pub struct LandStroke {
+    shore: Shore,
+    face_size: usize,
+    bands: Vec<Band>,
+    last: Option<(V3, f64)>,
+    plane: Option<Plane>,
+    tiles: HashMap<(i32, i32), Tile>,
+}
+
+impl LandStroke {
+    /// Starts a stroke on a heightmap with `face_size` texels along one side
+    /// of a face.
+    pub fn new(land: Land, face_size: usize, elevation: Elevation) -> LandStroke {
+        LandStroke {
+            shore: Shore::new(land, face_size, elevation),
+            face_size,
+            bands: Vec::new(),
+            last: None,
+            plane: None,
+            tiles: HashMap::new(),
+        }
     }
 
-    /// The rectangle of each face that holds the texels of the area and of
-    /// the blend around it.
-    pub fn rects(&self, map: &Heightmap) -> [Option<TexelRect>; FACES] {
-        self.grid.rects(map)
+    /// Adds places of the pen to the stroke, and returns the plans that
+    /// change the ground. The flow of a place is the half-width of the paint
+    /// there, as a part of the brush radius. A place that is not
+    /// joined starts a new line. `map` holds the ground from before the stroke.
+    pub fn step(&mut self, map: &Heightmap, places: &[PenPlace]) -> Vec<LandPlan> {
+        let mut plans = Vec::new();
+        let mut group: Vec<Band> = Vec::new();
+        for place in places {
+            let to = (
+                normalize(place.center),
+                place.flow.clamp(0.0, 1.0) * place.radius.min(crate::MAX_BRUSH_RADIUS),
+            );
+            let from = self.last.filter(|_| place.joined).unwrap_or(to);
+            self.last = Some(to);
+            let band = Band::new(from, to);
+            let full = group.first().is_some_and(|first| {
+                group.len() == PLAN_BANDS
+                    || angle(first.center, band.center) > PLAN_REACH * self.shore.land.radius
+            });
+            let away =
+                (self.plane).is_none_or(|plane| angle(plane.center, band.center) > PLANE_REACH);
+            if !group.is_empty() && (full || away) {
+                plans.push(self.plan(map, std::mem::take(&mut group)));
+            }
+            if away {
+                self.plane = Some(Plane::whole(band.center));
+                self.tiles.clear();
+            }
+            group.push(band);
+        }
+        if !group.is_empty() {
+            plans.push(self.plan(map, group));
+        }
+        plans
+    }
+
+    fn plan(&mut self, map: &Heightmap, bands: Vec<Band>) -> LandPlan {
+        let shore = self.shore;
+        let center = bands[0].center;
+        let plane = self.plane.expect("the stroke has a plane");
+        self.bands.extend_from_slice(&bands);
+        let round = ROUND * shore.profile.shelf_km / shore.land.world_km;
+        // The circle that holds the change, and the half-width of the grid.
+        // The grid has the shore of each place of the circle.
+        let paint = (bands.iter())
+            .map(|band| angle(center, band.center) + band.circle())
+            .fold(0.0, f64::max);
+        let more = shore.reach + (2.0 * round).max(2.0 * SMOOTH as f64 * shore.texel);
+        let circle = paint + shore.most + more;
+        // The width of a cell is the same in the whole stroke.
+        let widest = (1.0 + 2.0 * PLAN_REACH) * shore.land.radius + shore.most + 2.0 * more;
+        let cells = ((FIELD_TILES - 2) * TILE) as f64;
+        let cell = (2.0 * widest / cells).max(shore.texel);
+        let half = (circle + more).min(widest);
+        let (x, y) = plane.to_plane(center);
+        let side = cell * TILE as f64;
+        let count = ((2.0 * half / side).ceil() as usize + 1).min(FIELD_TILES);
+        let first = [x, y].map(|v| ((v - half) / side).floor() as i32);
+        let keys: Vec<(i32, i32)> = (0..count * count)
+            .map(|k| (first[0] + (k % count) as i32, first[1] + (k / count) as i32))
+            .collect();
+        let (tiles, all) = (&self.tiles, &self.bands);
+        let work =
+            |k: usize| Tile::grown(tiles.get(&keys[k]), keys[k], cell, plane, all, &shore, map);
+        let grown = par::tasks(keys.len(), work);
+        for (key, tile) in keys.iter().zip(grown) {
+            if let Some(tile) = tile {
+                self.tiles.insert(*key, tile);
+            }
+        }
+        let size = count * TILE;
+        let field = LandField {
+            id: FIELD_IDS.fetch_add(1, Ordering::Relaxed),
+            plane,
+            origin: first.map(|t| f64::from(t) * TILE as f64),
+            size,
+            cell,
+            cells: self.distances(&keys, count, cell),
+        };
+        LandPlan {
+            shore,
+            bands,
+            field: Arc::new(field),
+            face_size: self.face_size,
+            rects: std::array::from_fn(|face| brush_rect(self.face_size, face, center, circle)),
+        }
+    }
+
+    /// The cells of a field on the tiles of `keys`, `count` along one side.
+    fn distances(&self, keys: &[(i32, i32)], count: usize, cell: f64) -> Vec<f32> {
+        let size = count * TILE;
+        let shore = &self.shore;
+        let tiles: Vec<&Tile> = keys.iter().map(|key| &self.tiles[key]).collect();
+        let at = |k: usize| {
+            let (i, j) = (k % size, k / size);
+            (
+                tiles[j / TILE * count + i / TILE],
+                j % TILE * TILE + i % TILE,
+            )
+        };
+        let new = par::cells(size * size, |k| {
+            let (tile, c) = at(k);
+            tile.old[c] && tile.new[c]
+        });
+        // The ground on the new side of the shore, with the ground that was
+        // there before.
+        let whole = par::cells(size * size, |k| {
+            let (tile, c) = at(k);
+            !tile.old[c] || tile.new[c]
+        });
+        let most = shore.reach / cell;
+        let reach = (ROUND * shore.profile.shelf_km / shore.land.world_km / cell) as usize;
+        let side = |cells: &[bool], inside: bool| {
+            let far = euclid(cells, size, size);
+            // The shore is halfway between two cells.
+            let far = par::cells(size * size, |k| {
+                if cells[k] == inside {
+                    (far[k] - 0.5).clamp(0.0, most)
+                } else {
+                    0.0
+                }
+            });
+            let mean = |v: &[f64], reach: usize| {
+                let once = |v: &[f64]| transposed(&box_mean(v, size, reach), size);
+                once(&once(v))
+            };
+            // The small mean removes the steps of the cells, and the large
+            // one rounds the creases.
+            let (fine, round) = par::both(
+                || mean(&mean(&far, SMOOTH), SMOOTH),
+                || mean(&far, reach.max(SMOOTH)),
+            );
+            par::cells(size * size, |k| fine[k].min(round[k]))
+        };
+        let (within, out) = par::both(|| side(&whole, true), || side(&new, false));
+        let km = cell * shore.land.world_km;
+        let mut cells = vec![0.0; 2 * size * size];
+        par::fill(&mut cells, |k| {
+            let side = if k % 2 == 0 { &within } else { &out };
+            (side[k / 2] * km) as f32
+        });
+        cells
+    }
+}
+
+impl Tile {
+    /// The tile with all bands of the stroke, or `None` if `tile` has them.
+    fn grown(
+        tile: Option<&Tile>,
+        key: (i32, i32),
+        cell: f64,
+        plane: Plane,
+        bands: &[Band],
+        shore: &Shore,
+        map: &Heightmap,
+    ) -> Option<Tile> {
+        if tile.is_some_and(|tile| tile.bands == bands.len()) {
+            return None;
+        }
+        let dir = |c: usize| {
+            let x = f64::from(key.0) * TILE as f64 + (c % TILE) as f64;
+            let y = f64::from(key.1) * TILE as f64 + (c / TILE) as f64;
+            plane.dir_at(x * cell, y * cell)
+        };
+        let mut tile = tile.cloned().unwrap_or_else(|| Tile {
+            bands: 0,
+            old: (0..TILE * TILE)
+                .map(|c| shore.takes(map.sample(dir(c))))
+                .collect(),
+            new: vec![false; TILE * TILE],
+            bays: vec![None; TILE * TILE],
+        });
+        let middle = dir(TILE * TILE / 2 + TILE / 2);
+        let corner = cell * TILE as f64;
+        let near = bands[tile.bands..]
+            .iter()
+            .filter(|band| angle(band.center, middle) < band.circle() + shore.most + corner);
+        let near: Vec<&Band> = near.collect();
+        tile.bands = bands.len();
+        if near.is_empty() {
+            return Some(tile);
+        }
+        for c in 0..TILE * TILE {
+            if tile.new[c] || !tile.old[c] {
+                continue;
+            }
+            let p = dir(c);
+            let bays = &mut tile.bays[c];
+            tile.new[c] = near.iter().any(|band| {
+                shore.inside(band.distance(p), || {
+                    *bays.get_or_insert_with(|| shore.bays(p))
+                })
+            });
+        }
+        Some(tile)
     }
 }
 
@@ -460,163 +705,81 @@ fn box_mean(v: &[f64], width: usize, reach: usize) -> Vec<f64> {
     out
 }
 
-/// The middle of the points of the rings, as a unit direction.
-fn middle(rings: &[Vec<V3>]) -> V3 {
-    let sum = rings.iter().flatten().fold([0.0; 3], |a, &p| add(a, p));
-    if sum.iter().any(|c| c.abs() > 1e-9) {
-        normalize(sum)
-    } else {
-        rings
-            .iter()
-            .flatten()
-            .next()
-            .copied()
-            .unwrap_or([0.0, 0.0, 1.0])
-    }
-}
-
-/// A segment of a ring, from its first end to its last.
-type Segment = [(f64, f64); 2];
-
-/// The segments of the rings by the cells of the grid that they touch, for
-/// the exact side of a place.
-#[derive(Clone, Debug)]
-struct Edge {
-    /// The first segment of each cell in `segments`, and the end.
-    first: Vec<u32>,
-    segments: Vec<Segment>,
-}
-
-impl Edge {
-    fn new(rings: &[Vec<V3>], grid: &AreaGrid) -> Edge {
-        let (nx, ny) = grid.size;
-        let place = |p: (f64, f64)| {
-            (
-                (p.0 - grid.origin.0) / grid.cell,
-                (p.1 - grid.origin.1) / grid.cell,
-            )
-        };
-        let index = |v: f64, n: usize| (v.max(0.0) as usize).min(n - 1);
-        let mut found: Vec<(u32, Segment)> = Vec::new();
-        for ring in rings {
-            let ring: Vec<(f64, f64)> = ring.iter().map(|&p| grid.plane.to_plane(p)).collect();
-            for (k, &a) in ring.iter().enumerate() {
-                let b = ring[(k + 1) % ring.len()];
-                let (u, v) = (place(a), place(b));
-                for j in index(u.1.min(v.1), ny)..=index(u.1.max(v.1), ny) {
-                    // The part of the segment over the row of cells.
-                    let along = |y: f64| {
-                        let t = (y - u.1) / (v.1 - u.1);
-                        if t.is_finite() {
-                            t.clamp(0.0, 1.0)
-                        } else {
-                            0.0
-                        }
-                    };
-                    let (mut t0, mut t1) = (along(j as f64), along(j as f64 + 1.0));
-                    if (u.1 - v.1).abs() < 1e-9 {
-                        (t0, t1) = (0.0, 1.0);
-                    }
-                    let (x0, x1) = (u.0 + t0 * (v.0 - u.0), u.0 + t1 * (v.0 - u.0));
-                    let from = index(x0.min(x1) - 1e-6, nx);
-                    for i in from..=index(x0.max(x1) + 1e-6, nx) {
-                        found.push(((j * nx + i) as u32, [a, b]));
-                    }
+impl Heightmap {
+    /// Applies a plan of a land stroke. Call this in a stroke. Returns the
+    /// number of texels that changed.
+    pub fn land(&mut self, plan: &LandPlan) -> usize {
+        let n = self.face_size();
+        assert_eq!(plan.face_size, n, "the face size of the plan");
+        let mut changed = 0;
+        for (face, rect) in plan.rects.into_iter().enumerate() {
+            let Some(rect) = rect else { continue };
+            let width = rect.x1 - rect.x0;
+            let map = &*self;
+            let texels = par::cells(width * (rect.y1 - rect.y0), |k| {
+                let (x, y) = (rect.x0 + k % width, rect.y0 + k / width);
+                let now = map.texel(face, x, y);
+                let start = map.level_before(face, x, y);
+                (now, plan.level(start, now, map.texel_dir(face, x, y)))
+            });
+            for (k, (now, new)) in texels.into_iter().enumerate() {
+                if new != now {
+                    self.set(face, rect.x0 + k % width, rect.y0 + k / width, new);
+                    changed += 1;
                 }
             }
         }
-        found.sort_by_key(|f| f.0);
-        let mut first = vec![0; nx * ny + 1];
-        for (cell, _) in &found {
-            first[*cell as usize + 1] += 1;
-        }
-        for k in 0..nx * ny {
-            first[k + 1] += first[k];
-        }
-        Edge {
-            first,
-            segments: found.into_iter().map(|f| f.1).collect(),
-        }
-    }
-
-    /// True if the place `(x, y)` is inside the rings: the side of the near
-    /// corner of its cell, and the number of segments between them.
-    fn inside(&self, grid: &AreaGrid, x: f64, y: f64) -> bool {
-        let (nx, ny) = grid.size;
-        let index = |v: f64, n: usize| (v.max(0.0) as usize).min(n - 1);
-        let i = index((x - grid.origin.0) / grid.cell, nx);
-        let j = index((y - grid.origin.1) / grid.cell, ny);
-        let cell = j * nx + i;
-        let mut inside = grid.signed[cell] > 0.0;
-        let corner = (
-            grid.origin.0 + i as f64 * grid.cell,
-            grid.origin.1 + j as f64 * grid.cell,
-        );
-        let part = self.first[cell] as usize..self.first[cell + 1] as usize;
-        for &segment in &self.segments[part] {
-            inside ^= crosses(corner, (x, y), segment);
-        }
-        inside
-    }
-}
-
-/// True if the way from `p` to `q` crosses the segment. A point on a line
-/// counts for one side of it, so a way through the end of two segments
-/// crosses one of them.
-fn crosses(p: (f64, f64), q: (f64, f64), [a, b]: Segment) -> bool {
-    let left = |a: (f64, f64), b: (f64, f64), c: (f64, f64)| {
-        (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0) > 0.0
-    };
-    left(p, q, a) != left(p, q, b) && left(a, b, p) != left(a, b, q)
-}
-
-impl Heightmap {
-    /// Lays a new shore on `ground`, or on the ground from before the stroke
-    /// if `ground` is `None`. Returns the rectangle of each face that holds
-    /// the texels that changed.
-    pub fn land(&mut self, land: &Land, ground: Option<&Heightmap>) -> [Option<TexelRect>; FACES] {
-        self.land_until(land, ground, &|| false)
-            .expect("the change does not stop")
-    }
-
-    /// Lays a new shore, as `land` does, and stops when `stop` returns true.
-    /// A change that stops gives `None`, and it can leave a part of its
-    /// texels laid.
-    pub fn land_until(
-        &mut self,
-        land: &Land,
-        ground: Option<&Heightmap>,
-        stop: &(dyn Fn() -> bool + Sync),
-    ) -> Option<[Option<TexelRect>; FACES]> {
-        let rects = [land.rects(self)];
-        let level_of = |start, p| land.level_of(start, p);
-        self.lay_over_until(&rects, ground, level_of, stop)
-            .map(|(_, touched)| touched)
+        changed
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cube::FACES;
     use crate::math::lonlat_to_dir;
 
     const KM: f64 = 6371.0;
     const N: usize = 256;
 
-    /// A star of about `size` degrees around a point of an edge of a face.
-    fn ring(size: f64) -> Vec<V3> {
-        (0..90)
+    /// The points of a bent stroke over an edge of a face, about `size`
+    /// degrees long.
+    fn path(size: f64) -> Vec<V3> {
+        (0..=20)
             .map(|k| {
-                let a = std::f64::consts::TAU * f64::from(k) / 90.0;
-                let r = size * (1.0 + 0.3 * (3.0 * a).sin());
-                lonlat_to_dir(45.0 + r * a.cos(), 5.0 + r * a.sin())
+                let t = f64::from(k) / 20.0 - 0.5;
+                lonlat_to_dir(45.0 + size * t, 5.0 + 0.3 * size * (5.0 * t).sin())
             })
             .collect()
     }
 
-    fn area(size: f64, subtract: bool, roughness: f64) -> LandArea {
-        LandArea {
-            rings: vec![ring(size)],
+    /// A stroke along `points`, in steps of `step` places. The pressure
+    /// changes the width from `from` to 1.
+    fn stroke(points: &[V3], from: f64, step: usize, land: Land, before: &Heightmap) -> Heightmap {
+        let share = |k: usize| from + (1.0 - from) * k as f64 / (points.len() - 1) as f64;
+        let places: Vec<PenPlace> = (0..points.len())
+            .map(|k| PenPlace {
+                center: points[k],
+                radius: land.radius,
+                hardness: 1.0,
+                flow: share(k),
+                joined: k > 0,
+            })
+            .collect();
+        let mut stroke = LandStroke::new(land, before.face_size(), before.elevation());
+        let mut map = before.snapshot();
+        map.begin_stroke();
+        for places in places.chunks(step) {
+            for plan in stroke.step(before, places) {
+                map.land(&plan);
+            }
+        }
+        map.end_stroke();
+        map
+    }
+
+    fn settings(subtract: bool, roughness: f64) -> Land {
+        Land {
             subtract,
             radius: 300.0 / KM,
             roughness,
@@ -627,7 +790,7 @@ mod tests {
         }
     }
 
-    /// Sea and land in the painted area, with heights from -4,000 to 2,000 m.
+    /// Sea and land under the stroke, with heights from -4,000 to 2,000 m.
     fn mixed() -> Heightmap {
         let mut map = Heightmap::new(N, 0);
         let e = map.elevation();
@@ -647,13 +810,8 @@ mod tests {
         Heightmap::new(N, Elevation::default().level(m))
     }
 
-    fn lay(area: LandArea, before: &Heightmap) -> Heightmap {
-        let mut map = before.snapshot();
-        let land = Land::new(area, &map);
-        map.begin_stroke();
-        map.land(&land, None);
-        map.end_stroke();
-        map
+    fn lay(size: f64, land: Land, before: &Heightmap) -> Heightmap {
+        stroke(&path(size), 1.0, 4, land, before)
     }
 
     /// Each texel: its direction, and its levels in the two heightmaps.
@@ -669,72 +827,48 @@ mod tests {
             .collect()
     }
 
-    /// The distance of `p` to the ring in radians, positive inside, from
-    /// its segments on the plane around the ring.
-    fn signed(ring: &[V3], p: V3) -> f64 {
-        let plane = Plane::whole(middle(&[ring.to_vec()]));
-        let (x, y) = plane.to_plane(p);
-        let (mut nearest, mut inside) = (f64::MAX, false);
-        for (k, &a) in ring.iter().enumerate() {
-            let (a, b) = (
-                plane.to_plane(a),
-                plane.to_plane(ring[(k + 1) % ring.len()]),
-            );
-            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-            let t = ((x - a.0) * dx + (y - a.1) * dy) / (dx * dx + dy * dy);
-            let t = t.clamp(0.0, 1.0);
-            nearest = nearest.min((x - a.0 - t * dx).hypot(y - a.1 - t * dy));
-            if (a.1 > y) != (b.1 > y) && x < a.0 + (y - a.1) / dy * dx {
-                inside = !inside;
-            }
-        }
-        if inside { nearest } else { -nearest }
+    /// The distance of `p` to the edge of the band of a stroke, positive
+    /// inside, from many circles along the path.
+    fn signed(points: &[V3], from: f64, radius: f64, p: V3) -> f64 {
+        let parts = 12;
+        let last = points.len() - 1;
+        let circles = (0..=last * parts).map(|i| {
+            let (k, t) = (i / parts, (i % parts) as f64 / parts as f64);
+            let next = points[(k + 1).min(last)];
+            let q = normalize(add(scale(points[k], 1.0 - t), scale(next, t)));
+            let share = from + (1.0 - from) * i as f64 / (last * parts) as f64;
+            radius * share - angle(q, p)
+        });
+        circles.fold(f64::MIN, f64::max)
     }
 
     #[test]
-    fn a_smooth_shore_follows_the_edge_of_the_paint_across_a_face_edge() {
-        let texel = std::f64::consts::FRAC_PI_2 / N as f64;
+    fn a_smooth_shore_follows_the_edge_of_the_band_across_a_face_edge() {
+        let texel = FRAC_PI_2 / N as f64;
         let sea = Elevation::default().sea_level();
         for (subtract, m) in [(false, -4000.0), (true, 900.0)] {
-            // The large area reaches far past a quarter of the world.
-            for size in [6.0, 60.0] {
+            for (size, from, radius) in [(12.0, 1.0, 0.05), (30.0, 0.4, 0.1), (40.0, 1.0, 0.3)] {
                 let before = flat(m);
-                let after = lay(area(size, subtract, 0.0), &before);
-                let ring = ring(size);
+                let points = path(size);
+                let land = Land {
+                    radius,
+                    ..settings(subtract, 0.0)
+                };
+                let after = stroke(&points, from, 4, land, &before);
                 let mut new = 0;
                 for (p, _, level) in texels(&before, &after) {
-                    let d = signed(&ring, p);
-                    if d.abs() < texel {
+                    if angle(p, points[10]) > 1.0 {
+                        assert!((level >= sea) == subtract);
                         continue;
                     }
-                    assert_eq!((level >= sea) != subtract, d > 0.0, "{size} {d}");
+                    let d = signed(&points, from, radius, p);
+                    if d.abs() < 0.1 * texel {
+                        continue;
+                    }
+                    assert_eq!((level >= sea) != subtract, d > 0.0, "{size} {}", d / texel);
                     new += usize::from(d > 0.0);
                 }
                 assert!(new > 100);
-            }
-        }
-    }
-
-    #[test]
-    fn a_grid_with_cells_larger_than_a_texel_keeps_the_exact_shore() {
-        let n = 2048;
-        let texel = std::f64::consts::FRAC_PI_2 / n as f64;
-        let before = Heightmap::new(n, Elevation::default().level(-4000.0));
-        let land = Land::new(area(35.0, false, 0.0), &before);
-        assert!(land.grid.cell > 1.5 * texel, "{}", land.grid.cell / texel);
-        let ring = ring(35.0);
-        for k in 0..60_000 {
-            // Places close to the edge.
-            let at = ring[k % ring.len()];
-            let next = ring[(k + 1) % ring.len()];
-            let t = (k as f64 * 0.618).fract();
-            let off = ((k as f64 * 0.414).fract() - 0.5) * 6.0 * texel;
-            let p = add(scale(at, 1.0 - t), scale(next, t));
-            let p = normalize(add(p, [0.0, off, off]));
-            let d = signed(&ring, p);
-            if d.abs() > 0.01 * texel {
-                let (x, y) = land.grid.plane.to_plane(p);
-                assert_eq!(land.takes(x, y, p), d > 0.0, "{}", d / texel);
             }
         }
     }
@@ -745,7 +879,7 @@ mod tests {
         let sea = before.elevation().sea_level();
         for roughness in [0.0, 0.8] {
             for subtract in [false, true] {
-                let after = lay(area(12.0, subtract, roughness), &before);
+                let after = lay(20.0, settings(subtract, roughness), &before);
                 let mut turned = 0;
                 for (_, old, new) in texels(&before, &after) {
                     if (old >= sea) != subtract {
@@ -765,11 +899,11 @@ mod tests {
     #[test]
     fn ground_far_from_the_paint_does_not_change() {
         let before = mixed();
+        let points = path(12.0);
         for subtract in [false, true] {
-            let after = lay(area(6.0, subtract, 1.0), &before);
-            let ring = ring(6.0);
+            let after = lay(12.0, settings(subtract, 1.0), &before);
             for (p, old, new) in texels(&before, &after) {
-                if signed(&ring, p) < -1000.0 / KM {
+                if signed(&points, 1.0, 300.0 / KM, p) < -1100.0 / KM {
                     assert_eq!(old, new);
                 }
             }
@@ -782,60 +916,54 @@ mod tests {
         for subtract in [false, true] {
             let before = flat(if subtract { 900.0 } else { -4000.0 });
             let shelf = |seed: u32, shelf_noise: f64| {
-                let area = LandArea {
-                    seed,
+                let land = Land {
                     shelf_noise,
-                    ..area(8.0, subtract, 0.0)
+                    seed,
+                    ..settings(subtract, 0.0)
                 };
-                let after = lay(area, &before);
-                let texels = texels(&before, &after);
+                let texels = texels(&before, &lay(12.0, land, &before));
                 texels.iter().map(|t| t.2).collect::<Vec<u32>>()
             };
             let (smooth, one, two) = (shelf(3, 0.0), shelf(3, 1.0), shelf(4, 1.0));
             assert!(smooth != one && one != two);
-            assert!(one == shelf(3, 1.0));
             for (a, b) in smooth.iter().zip(&one) {
-                assert!(if *a >= sea { a == b } else { *b < sea });
+                assert!((*a >= sea) == (*b >= sea));
             }
         }
     }
 
     #[test]
-    fn roughness_moves_the_shore_by_the_seed_and_leaves_no_pools() {
+    fn roughness_moves_the_shore_by_the_seed_and_keeps_the_middle_of_the_band() {
         let sea = Elevation::default().sea_level();
         for subtract in [false, true] {
             let before = flat(if subtract { 900.0 } else { -4000.0 });
             let rough = |seed: u32, roughness: f64| {
-                let area = LandArea {
+                let land = Land {
                     seed,
-                    ..area(8.0, subtract, roughness)
+                    ..settings(subtract, roughness)
                 };
-                let after = lay(area, &before);
+                let after = lay(12.0, land, &before);
+                for p in path(12.0) {
+                    assert!((u32::from(after.sample(p)) >= sea) != subtract);
+                }
                 let texels = texels(&before, &after);
                 texels.iter().map(|t| t.2 >= sea).collect::<Vec<bool>>()
             };
-            let (smooth, one, two) = (rough(3, 0.0), rough(3, 0.8), rough(4, 0.8));
+            let (smooth, one, two) = (rough(3, 0.0), rough(3, 1.0), rough(4, 1.0));
             assert!(smooth != one && one != two);
-            assert!(one == rough(3, 0.8));
         }
-        // The sea around new land is one piece.
-        let land = Land::new(area(8.0, false, 1.0), &flat(-4000.0));
-        let mut dry: Vec<bool> = land.open.iter().map(|&open| !open).collect();
-        let raw = |k: usize| land.rough(land.grid.signed[k], land.dir(k)) > 0.0;
-        assert!((0..dry.len()).any(|k| dry[k] && !raw(k)), "no pool to fill");
-        dry[0] = true;
-        flood(vec![0], land.grid.size, |k| {
-            !std::mem::replace(&mut dry[k], true)
-        });
-        assert!(dry.iter().all(|&reached| reached));
     }
 
     #[test]
-    fn equal_strokes_give_equal_results_and_one_undo_step() {
+    fn the_steps_have_no_effect_and_a_stroke_is_one_undo_step() {
         let before = mixed();
         for subtract in [false, true] {
-            let mut one = lay(area(12.0, subtract, 0.5), &before);
-            let two = lay(area(12.0, subtract, 0.5), &before);
+            let land = settings(subtract, 0.7);
+            // The path crosses itself, and it is longer than one plane.
+            let mut points = path(50.0);
+            points.extend((0..=10).map(|k| lonlat_to_dir(60.0 - 3.0 * f64::from(k), 3.0)));
+            let mut one = stroke(&points, 0.5, 1, land, &before);
+            let two = stroke(&points, 0.5, points.len(), land, &before);
             assert!(texels(&one, &two).iter().all(|t| t.1 == t.2));
             assert!(texels(&one, &before).iter().any(|t| t.1 != t.2));
             assert!(one.undo());
@@ -853,11 +981,11 @@ mod tests {
             ceiling: e.level(400.0),
         };
         for subtract in [false, true] {
-            let area = LandArea {
+            let land = Land {
                 limits,
-                ..area(12.0, subtract, 0.0)
+                ..settings(subtract, 0.0)
             };
-            for (_, old, new) in texels(&before, &lay(area, &before)) {
+            for (_, old, new) in texels(&before, &lay(20.0, land, &before)) {
                 if limits.holds(f64::from(old)) {
                     assert!(limits.holds(f64::from(new)));
                 } else {
@@ -869,18 +997,9 @@ mod tests {
             let mut before = flat(0.0);
             before.set_range(Elevation { min, max }, crate::RangeMode::Keep);
             for subtract in [false, true] {
-                let after = lay(area(8.0, subtract, 0.0), &before);
+                let after = lay(12.0, settings(subtract, 0.0), &before);
                 assert!(texels(&before, &after).iter().all(|t| t.1 == t.2));
             }
         }
-    }
-
-    #[test]
-    fn a_build_that_stops_gives_nothing() {
-        let before = flat(-4000.0);
-        assert!(Land::new_until(area(8.0, false, 0.5), &before, &|| true).is_none());
-        let land = Land::new(area(8.0, false, 0.5), &before);
-        let mut map = before.snapshot();
-        assert!(map.land_until(&land, None, &|| true).is_none());
     }
 }

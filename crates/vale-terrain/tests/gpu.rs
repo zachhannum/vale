@@ -8,20 +8,26 @@ use vale_terrain::{
     ChannelShape, ChannelWindow, CoarseHeights, Elevation, ErodeBrush, ErodeStep, Erosion, FACES,
     FIELD_WGSL, FLOODPLAINS_KM, FlowMap, GROUP_STAMPS, GpuHeightmap, GpuParticles, GpuPyramid,
     GpuTiles, Heightmap, Hotspot, HotspotLine, HotspotPlan, Inlet, InletKind, LINE_SEGMENTS,
-    LINE_SPACING, Limits, LinePlan, Margin, MarginStroke, Mode, Momentum, OuterFlow,
-    ParticleSettings, Particles, PenPlace, Plateau, PlateauStroke, Pyramid, RIDGE_SLOTS, Rain,
-    RangeLine, RangeMode, RangePlan, RangeSpec, Readback, Ridge, RidgeLine, RidgePlan, RunWater,
-    SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp, ScarpStroke, SeamountStroke, Seamounts, Stamp, StampPlan,
-    StrokeLine, TILE_SIZE, TILES_WGSL, TILT_ANGLE, TILT_DIRECTION, TILT_EROSION, TILT_HEIGHT_M,
-    TexelRect, Tilt, TiltArea, Trench, TrenchLine, TrenchMargin, TrenchPlan, TrenchSide,
-    WINDOW_CELLS, Window, WindowHeights, basin_until, channel_map, face_dir, pyramid_layout,
-    tiles_layout, window_channels,
+    LINE_SPACING, Land, LandStroke, Limits, LinePlan, Margin, MarginStroke, Mode, Momentum,
+    OuterFlow, ParticleSettings, Particles, PenPlace, Plateau, PlateauStroke, Pyramid, RIDGE_SLOTS,
+    Rain, RangeLine, RangeMode, RangePlan, RangeSpec, Readback, Ridge, RidgeLine, RidgePlan,
+    RunWater, SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp, ScarpStroke, SeamountStroke, Seamounts, Stamp,
+    StampPlan, StrokeLine, TILE_SIZE, TILES_WGSL, TILT_ANGLE, TILT_DIRECTION, TILT_EROSION,
+    TILT_HEIGHT_M, TexelRect, Tilt, TiltArea, Trench, TrenchLine, TrenchMargin, TrenchPlan,
+    TrenchSide, WINDOW_CELLS, Window, WindowHeights, basin_until, channel_map, face_dir,
+    pyramid_layout, tiles_layout, window_channels,
 };
 
 /// The largest difference between a GPU level and a CPU level after raise,
 /// lower, and flatten stamps, in 16-bit steps. The shader works with 32-bit
 /// numbers, so a result near a half step can round to the other side.
 const TOLERANCE: u16 = 1;
+
+/// The same for land plans with a smooth shore, and with bays. The noise of
+/// the bays can move the shore by a small part of a texel, and the slopes
+/// next to it have up to 4,000 steps for each texel.
+const LAND_TOLERANCE: u16 = 1;
+const LAND_BAY_TOLERANCE: u16 = 32;
 
 /// The same for smooth stamps. Each smooth stamp reads the results of the
 /// stamps before it, so a difference of one step can grow to two.
@@ -2808,6 +2814,88 @@ fn gpu_coastline_matches_cpu_for_a_stroke() {
             difference <= NOISE_STROKE_TOLERANCE,
             "coastline stroke at latitude {lat}: the difference is {difference}"
         );
+    }
+}
+
+/// The largest difference between the GPU and the CPU after a land stroke of
+/// `count` places toward the northeast with a rising pressure, and the number
+/// of changed texels.
+fn land_run(start: &Heightmap, land: Land, (lon, lat): (f64, f64), count: u32) -> (u16, usize) {
+    let gpu = gpu();
+    let mut cpu = start.snapshot();
+    let map = gpu.copy_of(start);
+    let mut stroke = LandStroke::new(land, start.face_size(), start.elevation());
+    map.begin_stroke(&gpu.queue);
+    cpu.begin_stroke();
+    let step = 0.2 * land.radius.to_degrees();
+    let places: Vec<PenPlace> = (0..count)
+        .map(f64::from)
+        .map(|k| PenPlace {
+            center: lonlat_to_dir(lon + step * k, lat + 0.4 * step * k),
+            radius: land.radius,
+            hardness: 1.0,
+            flow: 0.6 + 0.4 * k / f64::from(count),
+            joined: k > 0.0,
+        })
+        .collect();
+    let mut enc = gpu.encoder();
+    for places in places.chunks(3) {
+        for plan in stroke.step(start, places) {
+            cpu.land(&plan);
+            if !map.land(&gpu.queue, &mut enc, &plan) {
+                gpu.submit(std::mem::replace(&mut enc, gpu.encoder()));
+                map.begin_batch();
+                assert!(map.land(&gpu.queue, &mut enc, &plan));
+            }
+        }
+    }
+    gpu.submit(enc);
+    map.begin_batch();
+    cpu.end_stroke();
+    (
+        max_difference(&cpu, &gpu.read_all(&map)),
+        changes(&levels(start), &levels(&cpu)),
+    )
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_land_matches_cpu_for_a_stroke() {
+    for (place, lon, lat) in WARP_PLACES {
+        for (n, radius, count) in [(1024, 0.01f64, 9), (256, 0.06, 40), (256, 0.3, 4)] {
+            // Land and sea that change place in each brush circle.
+            let e = Elevation::default();
+            let start = ground(n, |d| {
+                let at = |k: usize| (1.7 * d[k] / radius.min(0.06) + 1.0).sin();
+                e.level(100.0 + 1600.0 * (at(0) + at(1) + at(2)))
+            });
+            for (roughness, shelf_noise) in [(0.0, 0.0), (0.0, 1.0), (1.0, 0.4)] {
+                for subtract in [false, true] {
+                    let land = Land {
+                        subtract,
+                        radius,
+                        roughness,
+                        shelf_noise,
+                        seed: 11,
+                        world_km: 6371.0,
+                        limits: Limits::default(),
+                    };
+                    let (difference, changed) = land_run(&start, land, (lon, lat), count);
+                    let name = format!(
+                        "land at the {place}, radius {radius}, roughness {roughness}, \
+                         subtract {subtract}"
+                    );
+                    eprintln!("{name}: {difference}, {changed}");
+                    assert!(changed > 10, "{name}");
+                    let most = if roughness > 0.0 {
+                        LAND_BAY_TOLERANCE
+                    } else {
+                        LAND_TOLERANCE
+                    };
+                    assert!(difference <= most, "{name}: the difference is {difference}");
+                }
+            }
+        }
     }
 }
 
@@ -5652,6 +5740,7 @@ fn seamount_run(
                 radius,
                 hardness: 0.5,
                 flow: 0.6,
+                joined: false,
             })
             .collect();
         for plan in stroke.step(&cpu, &places, 0.3 * places.len() as f64) {
@@ -5828,6 +5917,7 @@ fn plateau_run(start: &Heightmap, spec: Plateau, centers: &[V3], radius: f64) ->
             radius,
             hardness: 0.5,
             flow: 0.7,
+            joined: false,
         };
         for plan in stroke.step(start, &[place], 0.4) {
             cpu.plateau(&plan);
@@ -6014,6 +6104,7 @@ fn abyssal_run_with(
             radius,
             hardness: 0.4,
             flow: 0.7,
+            joined: false,
         });
         for plan in stroke.plans() {
             cpu.abyssal(&plan);

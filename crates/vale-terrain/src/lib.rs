@@ -127,7 +127,8 @@ pub use islands::{
 };
 pub use lake::LAKE_MIN_AREA;
 pub use land::{
-    LAND_ROUGHNESS, LAND_ROUGHNESS_RANGE, LAND_SHELF_NOISE, LAND_SHELF_NOISE_RANGE, Land, LandArea,
+    LAND_ROUGHNESS, LAND_ROUGHNESS_RANGE, LAND_SHELF_NOISE, LAND_SHELF_NOISE_RANGE, Land,
+    LandField, LandPlan, LandStroke,
 };
 pub use line::{LINE_SEGMENTS, LINE_SPACING, LinePlan, LineSegment, PART_TEXELS, StrokeLine};
 pub use margin::{

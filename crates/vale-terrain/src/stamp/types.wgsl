@@ -53,6 +53,7 @@ struct Stamp {
     // The level of 0 m for the relief of the noise mode. It can be out of
     // the range.
     relief_base: f32,
+    // `land.wgsl` gives the numbers of the land mode.
 }
 
 // The same number as `GROUP_STAMPS` in `gpu.rs`.
@@ -98,8 +99,8 @@ struct Group {
     // of a floodplain, as in `ChannelShape`.
     channel: vec4<f32>,
     // The lowest and the highest elevation of the heightmap in meters, for
-    // the margin, plateau, hotspot, and trench passes. A trench pass gets
-    // the lowest level of land and the highest level of the sea after the
+    // the land, margin, plateau, hotspot, and trench passes. A trench pass
+    // gets the lowest level of land and the highest level of the sea after the
     // stroke in the other two, and the other passes get 0.
     elevation: vec4<f32>,
     // The first curve and the first index number of the straightened lines

@@ -401,6 +401,7 @@ impl PlateauStroke {
                 radius: p.radius.max(2.0 * texel),
                 hardness: p.hardness.clamp(0.0, 0.999),
                 flow: rate * p.flow.clamp(0.0, 1.0),
+                joined: false,
             })
             .filter(|p| p.flow > 0.0)
             .collect();
@@ -1187,6 +1188,7 @@ mod tests {
             radius: RADIUS,
             hardness: 0.5,
             flow: 0.7,
+            joined: false,
         }
     }
 
