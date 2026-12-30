@@ -2195,7 +2195,10 @@ fn a_frame_and_an_export_do_not_show_the_rock_overlay() {
         h.state_mut().touch();
         h.run_steps(4);
         let screen = h.render().unwrap();
-        (screen, export_png(&mut h, &dir.path().join("page.png")))
+        let page = export_png(&mut h, &dir.path().join("page.png"));
+        let options = color_options(ProjectionKind::Equirectangular, 512);
+        let path = dir.path().join("colors.png");
+        (screen, page, export_colors(&mut h, height, options, &path))
     });
     assert!(pictures[0] == pictures[1]);
     // The overlay shows in the globe workspace.
