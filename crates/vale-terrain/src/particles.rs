@@ -147,7 +147,7 @@ const AROUND_KM: f32 = 12.0;
 
 /// The lowest steepness of the valleys of land that rises is its rise divided
 /// by this length, in kilometers.
-const RISE_KM: f32 = 40.0;
+const RISE_KM: f32 = 75.0;
 
 /// The largest part of the slope to a neighbor that a small valley ignores.
 const UNEVEN: f32 = 0.7;

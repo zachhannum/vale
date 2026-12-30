@@ -9,7 +9,7 @@
 use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
 
-use crate::erode::{ErodeBrush, ErodeStep, Erosion, ParticleBrush};
+use crate::erode::{ErodeBrush, ErodeStep, Erosion, ParticleBrush, Uneven};
 use crate::flow::{Window, WindowHeights};
 use crate::heightmap::{Heightmap, Limits, Mode, Stamp};
 use crate::math::{V3, dot};
@@ -42,12 +42,35 @@ const WEATHER_EVERY: usize = 4;
 
 /// The length of a part of a range, in brush radii, and the number of steps of
 /// the particles after each part.
-const PART: f64 = 0.5;
-const PART_RUNS: usize = 4;
+const PART: f64 = 0.25;
+const PART_RUNS: usize = 3;
 
 /// The distance from the middle of the window to its sides, in brush radii.
 const UPLIFT_ROOM: f64 = 1.9;
-const RANGE_ROOM: f64 = 2.15;
+const RANGE_ROOM: f64 = 2.3;
+
+/// The distance of the middle of the window behind the open end of a range,
+/// in brush radii.
+const RANGE_MIDDLE: f64 = 1.75;
+
+/// Rivers cut rising land faster than old land by this factor.
+const CUT: f32 = 2.5;
+
+/// The largest part of the rise that a place loses for an erosion setting of
+/// 1, and the size of the blocks that rise by different amounts, in
+/// kilometers. Without them, the rivers of an uplift are parallel, and the
+/// ridges of a range close off the ground between them.
+const UPLIFT_UNEVEN: (f64, f64) = (1.0, 45.0);
+const RANGE_UNEVEN: (f64, f64) = (0.7, 55.0);
+
+/// No place loses more than this part of its rise.
+const MOST_UNEVEN: f64 = 0.8;
+
+/// Keeps this noise apart from the noise that turns the water.
+const SALT_UNEVEN: u32 = 0x5bd1;
+
+/// The largest size of these blocks, in brush radii.
+const UNEVEN_REACH: f64 = 0.7;
 
 /// The largest cell of a stroke with particles, in kilometers. The rivers are
 /// some cells wide.
@@ -144,6 +167,16 @@ pub struct RisingStroke {
     lifted: f64,
 }
 
+/// Adds `step` to the sum of steps on the same cells.
+fn merge(sum: &mut Option<ErodeStep>, step: &ErodeStep) {
+    match sum {
+        Some(sum) => {
+            sum.merge(step);
+        }
+        None => *sum = Some(step.clone()),
+    }
+}
+
 fn angle(a: V3, b: V3) -> f64 {
     dot(a, b).clamp(-1.0, 1.0).acos()
 }
@@ -227,6 +260,7 @@ impl RisingStroke {
             &*strata
         }));
         let mut sum: Option<ErodeStep> = None;
+        let uneven = self.uneven(UPLIFT_UNEVEN, middle.radius);
         for stamp in stamps {
             let brush = ErodeBrush {
                 center: stamp.center,
@@ -238,14 +272,11 @@ impl RisingStroke {
             let near = |b: &ErodeBrush| angle(b.center, brush.center) <= TRAIL * brush.radius;
             self.trail.retain(near);
             let erosion = self.erosion.as_mut().expect("the stroke has a window");
-            erosion.rise(|erosion| erosion.uplift(&[brush], stamp));
+            let [_, mut drops] = erosion.rise(&uneven, |erosion| erosion.uplift(&[brush], stamp));
+            drops.set_rects(erosion.rects(&[brush], &[true]));
+            merge(&mut sum, &drops);
             let step = self.erode(STAMP_RUNS, &self.trail.clone());
-            match &mut sum {
-                Some(sum) => {
-                    sum.merge(&step);
-                }
-                None => sum = Some(step),
-            }
+            merge(&mut sum, &step);
             if self.count.is_multiple_of(WEATHER_EVERY) {
                 self.weather.push(Stamp {
                     mode: Mode::Weather,
@@ -323,16 +354,18 @@ impl RisingStroke {
         let r = line.spec().radius;
         let last = u.end >= line.length();
         // The middle of the ground that the part raises and erodes.
-        let middle = line.at(u.end - if last { r } else { 1.6 * r });
+        let middle = line.at(u.end - if last { r } else { RANGE_MIDDLE * r });
         self.follow(middle, r, RANGE_ROOM, [(line.at(u.end), r)].into_iter());
         self.read_rock(strata.map(|strata| {
             strata.range(line, u.clone());
             &*strata
         }));
+        let uneven = self.uneven(RANGE_UNEVEN, r);
         let erosion = self.erosion.as_mut().expect("the stroke has a window");
-        let rises = raise_range(erosion, line, u.clone());
+        let [rises, drops] = raise_range(erosion, line, u.clone(), &uneven);
         self.raised.erode(&rises);
         self.ground.erode(&rises);
+        self.ground.erode(&drops);
         let step = self.erode(PART_RUNS, &line.particle_brushes(u));
         self.ground.erode(&step);
         step
@@ -377,10 +410,20 @@ impl RisingStroke {
         self.erosion = Some(erosion);
     }
 
+    /// The unevenness of the rise under a brush of `radius` radians.
+    fn uneven(&self, (most, size_km): (f64, f64), radius: f64) -> Uneven {
+        Uneven {
+            most: (most * self.spec.erosion.clamp(0.0, 1.0).sqrt()).min(MOST_UNEVEN),
+            size: (size_km / self.spec.world_km).min(UNEVEN_REACH * radius),
+            seed: self.spec.branching.0 ^ SALT_UNEVEN,
+        }
+    }
+
     fn erode(&mut self, runs: usize, brushes: &[ErodeBrush]) -> ErodeStep {
         let erosion = self.erosion.as_mut().expect("the stroke has a window");
         erosion.set_water_device(self.device.clone());
         let mut settings = self.spec.settings;
+        settings.cut *= CUT;
         settings.time = (STEP_MYR * self.spec.erosion.clamp(0.0, 1.0)) as f32;
         let world_km = self.spec.world_km;
         erosion.particle_step(

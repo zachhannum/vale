@@ -10,7 +10,7 @@
 use std::f64::consts::FRAC_PI_2;
 use std::ops::{Deref, Range};
 
-use crate::erode::{ErodeBrush, ErodeGrid, ErodeStep, Erosion};
+use crate::erode::{ErodeBrush, ErodeGrid, ErodeStep, Erosion, Uneven};
 use crate::heightmap::{Limits, MAX_BRUSH_RADIUS, hash, noise3};
 use crate::line::{
     LinePlace, LinePlan, LinePoint, REACH, StrokeLine, TAPER, bump, smoothstep, unit,
@@ -29,7 +29,11 @@ pub const RANGE_ERODE_RATE: f64 = 1.0;
 
 /// The particles stay this number of brush radii behind the open end of the
 /// range.
-const PARTICLES_BEHIND: f64 = 1.25;
+const PARTICLES_BEHIND: f64 = 1.5;
+
+/// The length of the line whose brushes the particles erode at one time, in
+/// brush radii.
+const PARTICLES_BAND: f64 = 1.4;
 
 // A pair `[varied, even]` has the number of a range at a uniformity of 0 and
 // the number at 1.
@@ -308,7 +312,7 @@ impl RangeLine {
         if end < 0.0 {
             return Vec::new();
         }
-        self.brushes_at(u.start - 2.0 * r, end)
+        self.brushes_at(end - PARTICLES_BAND * r, end)
     }
 
     /// As `StrokeLine::at`.
@@ -541,16 +545,23 @@ pub fn erode_range(
 
 /// Raises the cells under the line of the distances `u` to the levels of the
 /// range, as `erode_range` does, for the steps with particles after it. The
-/// result has the rises.
-pub(crate) fn raise_range(erosion: &mut Erosion, line: &RangeLine, u: Range<f64>) -> ErodeStep {
+/// results are those of `Erosion::rise`.
+pub(crate) fn raise_range(
+    erosion: &mut Erosion,
+    line: &RangeLine,
+    u: Range<f64>,
+    uneven: &Uneven,
+) -> [ErodeStep; 2] {
     let plan = line.plan_between(u.clone());
-    let mut step = erosion.rise(|erosion| {
+    let mut steps = erosion.rise(uneven, |erosion| {
         erosion.lift(&line.brushes(u.clone()), |dir, start| {
             plan.settled_level(dir, start, u.clone())
         });
     });
-    step.set_rects(plan.rects);
-    step
+    for step in &mut steps {
+        step.set_rects(plan.rects);
+    }
+    steps
 }
 
 #[cfg(test)]

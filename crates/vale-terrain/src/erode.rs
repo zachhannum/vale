@@ -12,6 +12,7 @@ use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
 
 pub use particle_step::ParticleBrush;
+pub(crate) use particle_step::Uneven;
 
 use crate::basin_evolve::{Sediment, Valley, spread};
 use crate::channel::{ChannelCut, ChannelLines, ChannelShape};
@@ -2023,7 +2024,11 @@ impl Erosion {
     /// The texels of each face that the cells under the brushes can change.
     /// A texel takes the drops of the cells around it, so the circle of each
     /// brush grows by the width of a cell and a half.
-    fn rects(&self, brushes: &[ErodeBrush], hits: &[bool]) -> [Option<TexelRect>; FACES] {
+    pub(crate) fn rects(
+        &self,
+        brushes: &[ErodeBrush],
+        hits: &[bool],
+    ) -> [Option<TexelRect>; FACES] {
         let n = self.face_size;
         let cell = self.cell_angle();
         let mut rects = [None; FACES];

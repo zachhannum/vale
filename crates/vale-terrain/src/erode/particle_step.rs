@@ -6,6 +6,8 @@ use super::{Cells, ErodeBrush, ErodeStep, Erosion, Weights, add_changes};
 use crate::basin::fractal;
 use crate::cube::face_dir;
 use crate::flow::{WindowHeights, mix};
+use crate::islands::gradient;
+use crate::math::V3;
 use crate::par;
 use crate::particles::{ParticleSettings, Particles, RunWater};
 
@@ -30,6 +32,46 @@ pub struct ParticleBrush {
     pub runs: usize,
 }
 
+/// The rise of the land is not even. Some blocks fall behind, and the rivers
+/// find their way through them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Uneven {
+    /// The largest part of the rise that a place loses, from 0 to 1.
+    pub most: f64,
+    /// The size of the blocks, in radians.
+    pub size: f64,
+    pub seed: u32,
+}
+
+/// How fast the lost part changes with the noise.
+const STEEP: f64 = 0.8;
+
+/// `p`, turned by a fixed angle around a slanted axis.
+fn turned([x, y, z]: V3) -> V3 {
+    [
+        0.36 * x + 0.48 * y - 0.8 * z,
+        -0.8 * x + 0.6 * y,
+        0.48 * x + 0.64 * y + 0.6 * z,
+    ]
+}
+
+impl Uneven {
+    /// The part of the rise that the place `dir` loses.
+    fn lost(&self, dir: V3) -> f64 {
+        // The turn of each octave keeps the axes of the noise away from the
+        // axes of the cells.
+        let mut p = dir.map(|x| x / self.size);
+        let mut sum = 0.0;
+        for k in 0..3u32 {
+            p = turned(p);
+            let scale = f64::from(1u32 << k);
+            sum += gradient(p.map(|x| x * scale), self.seed.wrapping_add(k)) / scale;
+        }
+        let t = (0.5 + STEEP * sum).clamp(0.0, 1.0);
+        self.most * t * t * (3.0 - 2.0 * t)
+    }
+}
+
 /// The particles of a stroke.
 pub(super) struct Water {
     particles: Particles,
@@ -50,19 +92,47 @@ impl Water {
 impl Erosion {
     /// Raises the land with `lift`, for the steps with particles after it.
     /// The valleys stay steeper where the stroke raised the land more. The
-    /// result has the rises.
-    pub(crate) fn rise(&mut self, lift: impl FnOnce(&mut Erosion)) -> ErodeStep {
+    /// first result has the rises. `uneven` then takes back a part of the
+    /// rise, and the second result has these drops.
+    pub(crate) fn rise(
+        &mut self,
+        uneven: &Uneven,
+        lift: impl FnOnce(&mut Erosion),
+    ) -> [ErodeStep; 2] {
         let (before, old) = (self.heights.clone(), self.levels.clone());
         lift(self);
         let per_level = self.elevation.meters_per_level() as f32;
-        self.risen.resize(before.len(), 0.0);
-        for ((risen, new), old) in self.risen.iter_mut().zip(&self.heights).zip(before) {
-            *risen += (new - old).max(0.0) * per_level;
+        let up: Vec<f32> = (self.heights.iter().zip(before))
+            .map(|(new, old)| (new - old).max(0.0))
+            .collect();
+        self.risen.resize(up.len(), 0.0);
+        for (risen, up) in self.risen.iter_mut().zip(&up) {
+            *risen += up * per_level;
         }
         let rises = (self.levels.iter().zip(old))
             .map(|(new, old)| new.saturating_sub(old))
             .collect();
-        self.empty_step().with_rises(rises)
+        let rises = self.empty_step().with_rises(rises);
+        let kept = par::cells(up.len(), |i| {
+            if up[i] > 0.0 {
+                up[i] * uneven.lost(self.cell_dir(i)) as f32
+            } else {
+                0.0
+            }
+        });
+        for (height, lost) in self.heights.iter_mut().zip(kept) {
+            *height -= lost;
+        }
+        let mut drops = self.empty_step();
+        let spans = vec![Some((0, self.side - 1)); self.levels.len() / self.side];
+        self.stale |= add_changes(
+            &self.heights,
+            &mut self.levels,
+            &spans,
+            self.side,
+            &mut drops,
+        );
+        [rises, drops]
     }
 
     #[cfg(test)]
