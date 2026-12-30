@@ -1817,7 +1817,7 @@ fn coastline_rows(ui: &mut egui::Ui, brush: &mut BrushSettings) {
 /// The setting of what an uplift or a range stroke does to the rock layers. The
 /// second choice lays layers.
 pub const ROCK: &str = "Rock";
-pub const ROCK_CHOICES: [&str; 2] = ["Keep rock", "Lay layers"];
+pub const ROCK_CHOICES: [&str; 2] = ["Keep rock", "Add rock"];
 
 /// The name of the strength slider. In the uplift mode, the strength is the
 /// rate of the uplift, and in the range mode and the basin mode the height
