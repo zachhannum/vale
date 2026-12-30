@@ -77,6 +77,13 @@ pub struct ParticleSettings {
     /// The side slope that halves the push of the bends, in meters for each
     /// kilometer. 0: the slopes do not hold the river.
     pub confine: f32,
+    /// The lowest steepness of the valleys of land that rises is its rise
+    /// divided by this length, in kilometers.
+    pub rise_km: f32,
+    /// How much deeper the large valleys of land that rises are than the small
+    /// ones. The lowest slope of a valley of more than 25 square kilometers
+    /// falls with this power of its drained area, in addition to `grade`.
+    pub deep: f32,
     /// The creep of the slopes, in square kilometers for each million years.
     pub creep: f32,
     /// The time of a step, in million years.
@@ -102,6 +109,8 @@ impl Default for ParticleSettings {
             grade: 10.0,
             ease: 1.0,
             confine: 30.0,
+            rise_km: 75.0,
+            deep: 0.0,
             creep: 0.03,
             time: 0.1,
         }
@@ -144,10 +153,6 @@ const HEAD_KM2: f32 = 2.0;
 /// The deviation of the bell that gives the steepness of the valleys around a
 /// cell, in kilometers.
 const AROUND_KM: f32 = 12.0;
-
-/// The lowest steepness of the valleys of land that rises is its rise divided
-/// by this length, in kilometers.
-const RISE_KM: f32 = 75.0;
 
 /// The largest part of the slope to a neighbor that a small valley ignores.
 const UNEVEN: f32 = 0.7;
@@ -486,8 +491,7 @@ impl Particles {
         self.risen = if risen.is_empty() {
             Vec::new()
         } else {
-            let steep: Vec<f32> = risen.iter().map(|rise| rise / RISE_KM).collect();
-            blur(&steep, self.side, AROUND_KM / self.cell_km)
+            blur(risen, self.side, AROUND_KM / self.cell_km)
         };
     }
 
@@ -1198,7 +1202,9 @@ impl Particles {
             }
             let mut steepness = set.grade.min(set.ease * self.around[i]);
             if let Some(&risen) = self.risen.get(i) {
-                steepness = steepness.max(risen);
+                let large = (flow[i] / GRADED_KM2).max(1.0);
+                let deep = exp2(-set.deep * log2(large));
+                steepness = steepness.max(risen / set.rise_km * deep);
             }
             let least_slope = steepness / Self::steeper(flow[i]);
             bed.rest = least_slope * self.far(i, to);

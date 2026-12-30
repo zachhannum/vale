@@ -31,11 +31,11 @@ const GROUP_REACH: f64 = 0.5;
 /// The number of steps of the particles after each stamp of an uplift, and
 /// after the last one.
 const STAMP_RUNS: usize = 2;
-const LAST_RUNS: usize = 8;
+const LAST_RUNS: usize = 24;
 
 /// The particles of an uplift erode the stamps up to this distance behind the
 /// newest one, in brush radii.
-const TRAIL: f64 = 1.0;
+const TRAIL: f64 = 1.5;
 
 /// An uplift makes one weather stamp for this number of its stamps.
 const WEATHER_EVERY: usize = 4;
@@ -46,21 +46,40 @@ const PART: f64 = 0.25;
 const PART_RUNS: usize = 3;
 
 /// The distance from the middle of the window to its sides, in brush radii.
-const UPLIFT_ROOM: f64 = 1.9;
+const UPLIFT_ROOM: f64 = 2.4;
 const RANGE_ROOM: f64 = 2.3;
 
 /// The distance of the middle of the window behind the open end of a range,
 /// in brush radii.
 const RANGE_MIDDLE: f64 = 1.75;
 
-/// Rivers cut rising land faster than old land by this factor.
-const CUT: f32 = 2.5;
+/// The valleys of the land of a stroke.
+struct Valleys {
+    /// Rivers cut rising land faster than old land by this factor.
+    cut: f32,
+    /// The settings of the particles with these names.
+    rise_km: f32,
+    deep: f32,
+}
+
+/// The small valleys of an uplift stay steep up to tall peaks, and the large
+/// ones cut deep into the land.
+const UPLIFT_VALLEYS: Valleys = Valleys {
+    cut: 10.0,
+    rise_km: 26.0,
+    deep: 0.8,
+};
+const RANGE_VALLEYS: Valleys = Valleys {
+    cut: 2.5,
+    rise_km: 75.0,
+    deep: 0.0,
+};
 
 /// The largest part of the rise that a place loses for an erosion setting of
 /// 1, and the size of the blocks that rise by different amounts, in
 /// kilometers. Without them, the rivers of an uplift are parallel, and the
 /// ridges of a range close off the ground between them.
-const UPLIFT_UNEVEN: (f64, f64) = (1.0, 45.0);
+const UPLIFT_UNEVEN: (f64, f64) = (0.75, 45.0);
 const RANGE_UNEVEN: (f64, f64) = (0.7, 55.0);
 
 /// No place loses more than this part of its rise.
@@ -275,7 +294,7 @@ impl RisingStroke {
             let [_, mut drops] = erosion.rise(&uneven, |erosion| erosion.uplift(&[brush], stamp));
             drops.set_rects(erosion.rects(&[brush], &[true]));
             merge(&mut sum, &drops);
-            let step = self.erode(STAMP_RUNS, &self.trail.clone());
+            let step = self.erode(&UPLIFT_VALLEYS, STAMP_RUNS, &self.trail.clone());
             merge(&mut sum, &step);
             if self.count.is_multiple_of(WEATHER_EVERY) {
                 self.weather.push(Stamp {
@@ -296,7 +315,7 @@ impl RisingStroke {
         if self.erosion.is_none() {
             return;
         }
-        let step = self.erode(LAST_RUNS, &self.trail.clone());
+        let step = self.erode(&UPLIFT_VALLEYS, LAST_RUNS, &self.trail.clone());
         self.ground.erode(&step);
         each(step);
         for stamp in std::mem::take(&mut self.weather) {
@@ -366,7 +385,7 @@ impl RisingStroke {
         self.raised.erode(&rises);
         self.ground.erode(&rises);
         self.ground.erode(&drops);
-        let step = self.erode(PART_RUNS, &line.particle_brushes(u));
+        let step = self.erode(&RANGE_VALLEYS, PART_RUNS, &line.particle_brushes(u));
         self.ground.erode(&step);
         step
     }
@@ -419,11 +438,12 @@ impl RisingStroke {
         }
     }
 
-    fn erode(&mut self, runs: usize, brushes: &[ErodeBrush]) -> ErodeStep {
+    fn erode(&mut self, valleys: &Valleys, runs: usize, brushes: &[ErodeBrush]) -> ErodeStep {
         let erosion = self.erosion.as_mut().expect("the stroke has a window");
         erosion.set_water_device(self.device.clone());
         let mut settings = self.spec.settings;
-        settings.cut *= CUT;
+        settings.cut *= valleys.cut;
+        (settings.rise_km, settings.deep) = (valleys.rise_km, valleys.deep);
         settings.time = (STEP_MYR * self.spec.erosion.clamp(0.0, 1.0)) as f32;
         let world_km = self.spec.world_km;
         erosion.particle_step(
