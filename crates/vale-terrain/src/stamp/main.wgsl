@@ -739,7 +739,7 @@ fn coast_islands(
         abs(island_noise(p, stamp, STRAIT_SCALE, STRAIT_SALTS.x, STRAIT_OCTAVES)),
         abs(island_noise(p, stamp, STRAIT_SCALE, STRAIT_SALTS.y, STRAIT_OCTAVES)),
     );
-    let fade = select(1.0, 1.0 - x, distance > 0.0);
+    let fade = select(max(1.0 - 4.0 * x, STRAIT_SEA), (1.0 - x) * (1.0 - x), distance > 0.0);
     let wall = STRAIT_WIDTH * islands * (1.0 - x) * fade;
     let cut = (1.0 - smooth_between(0.4 * wall, wall, line)) * min(wall / STRAIT_FULL, 1.0);
     let bottom = sea - INLET_GAP * stamp.inlet_depth;

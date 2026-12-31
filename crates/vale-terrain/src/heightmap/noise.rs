@@ -490,19 +490,19 @@ pub(super) const ISLAND_BELT: f64 = 4.0;
 /// The sizes of the largest features of the noise of the skerries, of the
 /// straits, and of the stretches of coast with islands, as multiples of the
 /// width of the fjords.
-const SKERRY_SCALE: f64 = 1.6;
-const STRAIT_SCALE: f64 = 2.8;
+const SKERRY_SCALE: f64 = 1.2;
+const STRAIT_SCALE: f64 = 2.2;
 const ISLAND_PATCH_SCALE: f64 = 8.0;
 
 /// The noise values where a stretch of coast starts to have islands and
 /// where it has all of them.
-const ISLAND_PATCH: [f64; 2] = [-0.45, 0.05];
+const ISLAND_PATCH: [f64; 2] = [-0.55, -0.1];
 
 /// The noise that a skerry needs to rise from the sea beside the shore, and
 /// how much more it needs at the edge of the belt and on a stretch of coast
 /// with no islands.
-const SKERRY_LEAST: f64 = -0.1;
-const SKERRY_FADE: f64 = 0.22;
+const SKERRY_LEAST: f64 = -0.19;
+const SKERRY_FADE: f64 = 0.28;
 const SKERRY_PATCH: f64 = 0.3;
 
 /// The height of a skerry for a noise value of 1, as a part of the depth of
@@ -510,7 +510,10 @@ const SKERRY_PATCH: f64 = 0.3;
 const SKERRY_HEIGHT: f64 = 0.8;
 
 /// The noise value at the wall of a strait beside the shore.
-const STRAIT_WIDTH: f64 = 0.18;
+const STRAIT_WIDTH: f64 = 0.22;
+/// The least width of a strait between skerries, as a part of its width beside
+/// the shore.
+const STRAIT_SEA: f64 = 0.55;
 /// A strait with its wall below this noise value is shallower.
 const STRAIT_FULL: f64 = 0.04;
 
@@ -563,8 +566,13 @@ pub(super) fn coast_islands(
     let line = noise(STRAIT_SCALE, STRAIT_SALTS[0], STRAIT_OCTAVES)
         .abs()
         .min(noise(STRAIT_SCALE, STRAIT_SALTS[1], STRAIT_OCTAVES).abs());
-    // The straits end sooner on land, so they do not make closed ponds.
-    let fade = if distance > 0.0 { 1.0 - x } else { 1.0 };
+    // The straits end sooner on land, so they do not make closed ponds. In
+    // the sea they get narrow, so they leave more of the skerries.
+    let fade = if distance > 0.0 {
+        (1.0 - x) * (1.0 - x)
+    } else {
+        (1.0 - 4.0 * x).max(STRAIT_SEA)
+    };
     let wall = STRAIT_WIDTH * patch * (1.0 - x) * fade;
     let cut = (1.0 - smoothstep(line, 0.4 * wall, wall)) * (wall / STRAIT_FULL).min(1.0);
     let bottom = sea - INLET_GAP * inlet.depth;
