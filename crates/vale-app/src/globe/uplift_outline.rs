@@ -142,7 +142,11 @@ mod tests {
                     assert!(inside(p), "{rise} is outside the outline");
                 } else if rise == 0.0 {
                     off += 1;
-                    assert!(!inside(p), "the outline has flat ground");
+                    // A step of the grid is about 2 texels.
+                    let near = (-2..=2).any(|dy| {
+                        (-2..=2).any(|dx| map.get(0, x as i64 + dx, y as i64 + dy) > 10_000)
+                    });
+                    assert!(near || !inside(p), "the outline has flat ground");
                 }
             }
             assert!(on > 100 && off > 100, "{on} {off}");

@@ -8,8 +8,7 @@
 //! METHOD is `raise` (no erosion), `stream` (the default erosion of Uplift),
 //! or `particles`. The picture of each seed (1, 2, and 3 if none is given) is
 //! `target/uplift-look/METHOD-SEED.png`. The columns have the circle, an
-//! irregularity of 50 percent, an irregularity of 100 percent, and real land
-//! at the same scale. The top row has one tap that holds the brush in place.
+//! irregularity of 50, 75, and 100 percent, and real land at the same scale. The top row has one tap that holds the brush in place.
 //! The bottom row has one bent stroke. The radius is 90 km in both rows. The
 //! strokes run on the CPU, with no fine pass and no rock layers. The real
 //! heights are the Terrain Tiles of the AWS Open Data program, and `curl`
@@ -35,7 +34,7 @@ const RADIUS_KM: f64 = 90.0;
 const HALF_KM: [f64; 2] = [150.0, 290.0];
 const PX: usize = 520;
 const ZOOM: u32 = 8;
-const IRREGULARITY: [f64; 3] = [0.0, 0.5, 1.0];
+const IRREGULARITY: [f64; 4] = [0.0, 0.5, 0.75, 1.0];
 
 /// The settings of the app for a new Uplift brush.
 const STRENGTH_M: f64 = 1500.0;
@@ -280,7 +279,7 @@ fn main() {
     std::fs::create_dir_all(&out).unwrap();
     for seed in seeds {
         let step = PX as u32 + 8;
-        let mut img = RgbImage::from_pixel(8 + 4 * step, 8 + 2 * step, Rgb([60, 60, 60]));
+        let mut img = RgbImage::from_pixel(8 + 5 * step, 8 + 2 * step, Rgb([60, 60, 60]));
         for (row, places) in [tap(), stroke(seed)].iter().enumerate() {
             let (half, y) = (HALF_KM[row], 8 + row as u32 * step);
             for (column, irregularity) in IRREGULARITY.into_iter().enumerate() {
@@ -291,7 +290,7 @@ fn main() {
                 });
             }
             let place = REAL[(seed as usize + 2) % 3][row];
-            draw(&mut img, (8 + 3 * step, y), half, &|x, y| {
+            draw(&mut img, (8 + 4 * step, y), half, &|x, y| {
                 real.height(place, x, y)
             });
         }

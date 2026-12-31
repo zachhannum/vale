@@ -54,7 +54,7 @@ pub(crate) use noise::{
 #[cfg(test)]
 use noise::{WARP_MARGIN, noise_octaves};
 #[cfg(feature = "gpu")]
-pub(crate) use noise::{grain_axis, inlet_ring, outline_bend};
+pub(crate) use noise::{grain_axis, inlet_ring, irregularity_of};
 #[cfg(feature = "gpu")]
 pub(crate) use shore::ShoreTile;
 pub(crate) use shore::{Shore, ShoreField};

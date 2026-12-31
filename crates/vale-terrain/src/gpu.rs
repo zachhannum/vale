@@ -20,7 +20,7 @@ use crate::erode::{ErodeGrid, ErodeStep};
 use crate::flow::{ChannelMap, ChannelWindow, CoarseHeights, WINDOW_CELLS, Window};
 use crate::heightmap::{
     Blur, Inlet, InletKind, Limits, Mode, ShoreField, ShoreTile, Stamp, StampPlan, TILE_SIZE,
-    TexelRect, grain_axis, inlet_curves, inlet_ring, mode_octaves, noise_relief, outline_bend,
+    TexelRect, grain_axis, inlet_curves, inlet_ring, irregularity_of, mode_octaves, noise_relief,
 };
 use crate::hotspot::HotspotPlan;
 use crate::land::{LAND_FIELD_FLOATS, LandPlan};
@@ -166,7 +166,7 @@ struct FaceStamp {
     /// The level of 0 m for the relief of the noise mode. It can be out of
     /// the range.
     relief_base: f32,
-    /// The `outline_bend` of the uplift mode.
+    /// The irregularity of the uplift mode, from 0 to 1.
     irregularity: f32,
 }
 
@@ -226,7 +226,7 @@ impl FaceStamp {
             inlet_reach: stamp.inlet.reach as f32,
             inlet_rings: rings,
             relief_base: noise_relief(plan.elevation).0 as f32,
-            irregularity: outline_bend(stamp.irregularity) as f32,
+            irregularity: irregularity_of(stamp.irregularity) as f32,
         }
     }
 }
