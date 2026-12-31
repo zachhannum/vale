@@ -19,8 +19,8 @@ use crate::cube::{Elevation, FACES, face_dir, unwarp};
 use crate::erode::{ErodeGrid, ErodeStep};
 use crate::flow::{ChannelMap, ChannelWindow, CoarseHeights, WINDOW_CELLS, Window};
 use crate::heightmap::{
-    Blur, Inlet, InletKind, Limits, Mode, Stamp, StampPlan, TILE_SIZE, TexelRect, grain_axis,
-    inlet_curves, inlet_ring, mode_octaves, noise_relief,
+    Blur, Inlet, InletKind, Limits, Mode, ShoreField, ShoreTile, Stamp, StampPlan, TILE_SIZE,
+    TexelRect, grain_axis, inlet_curves, inlet_ring, mode_octaves, noise_relief,
 };
 use crate::hotspot::HotspotPlan;
 use crate::land::{LAND_FIELD_FLOATS, LandPlan};
@@ -283,7 +283,7 @@ struct Uniforms {
     straight: [u32; 4],
     /// The place of the table of the inlet curves of the bins of the pass in
     /// the buffer of the window index, for the channel lines and for the
-    /// window lines. `NO_TABLE` is no table.
+    /// window lines, and then of the `shore_table`. `NO_TABLE` is no table.
     inlet_tables: [u32; 4],
     /// The first node of the filter that a smooth stamp reads, then the taps
     /// of the filter on the nodes.
@@ -291,6 +291,9 @@ struct Uniforms {
     smooth_taps: i32,
     /// The variance of the filter on the nodes, in squared steps.
     smooth_variance: f32,
+    /// The largest distance of the shore field of a coastline pass, in
+    /// radians. The other three are 0.
+    shore: [f32; 4],
     stamps: [FaceStamp; GROUP_STAMPS],
 }
 
@@ -322,6 +325,9 @@ fn lines_buffers(device: &wgpu::Device, data: &ChannelBuffers) -> [wgpu::Buffer;
 /// lines in it.
 struct Bind {
     group: wgpu::BindGroup,
+    /// The same group with the shore field in place of the margin field, once
+    /// a coastline pass needs it.
+    shore_group: Option<wgpu::BindGroup>,
     /// The curves and the index of the channel lines, of the window lines,
     /// and of the lines of the last erode step. A step on a window has its
     /// drops in place of that last index.
@@ -350,7 +356,13 @@ struct BindParts {
 const VIEWS: [u32; 5] = [1, 2, 3, 5, 6];
 
 impl BindParts {
-    fn group(&self, device: &wgpu::Device, lines: &[[wgpu::Buffer; 2]; 3]) -> wgpu::BindGroup {
+    /// The bind group of a pass. `shore` takes the place of the margin field.
+    fn group(
+        &self,
+        device: &wgpu::Device,
+        lines: &[[wgpu::Buffer; 2]; 3],
+        shore: Option<&wgpu::Buffer>,
+    ) -> wgpu::BindGroup {
         fn buffer(binding: u32, buffer: &wgpu::Buffer, size: usize) -> wgpu::BindGroupEntry<'_> {
             wgpu::BindGroupEntry {
                 binding,
@@ -365,7 +377,10 @@ impl BindParts {
             buffer(0, &self.uniforms, size_of::<Uniforms>()),
             buffer(7, &self.ridge_uniforms, size_of::<RidgeUniforms>()),
             buffer(14, &self.volcanoes, VOLCANO_SLOT_BYTES as usize),
-            buffer(15, &self.margin_field, MARGIN_FIELD_BYTES as usize),
+            match shore {
+                Some(shore) => buffer(15, shore, shore.size() as usize),
+                None => buffer(15, &self.margin_field, MARGIN_FIELD_BYTES as usize),
+            },
         ];
         for (binding, view) in VIEWS.into_iter().zip(&self.views) {
             entries.push(wgpu::BindGroupEntry {
@@ -622,6 +637,9 @@ struct State {
 /// batch.
 const INLET_TABLE_WORDS: usize = 1 << 21;
 
+/// The part of those numbers that only the shore tables use.
+const SHORE_TABLE_WORDS: usize = 1 << 16;
+
 /// The most stamps in a group of coastline stamps with inlets.
 const INLET_GROUP_STAMPS: usize = 8;
 
@@ -648,6 +666,23 @@ struct Inlets {
     words: usize,
     /// The numbers of the tables of the batch.
     used: usize,
+}
+
+/// The least and the largest number of tiles in the buffer of the shore field.
+const SHORE_TILES: [usize; 2] = [16, 256];
+
+/// The place of a tile with no shore in a `shore_table`.
+const NO_SHORE: u32 = u32::MAX;
+
+/// The tiles of the shore field of the coastline mode on the GPU. They are in
+/// a buffer and not in a texture, for the reason in `write_window_drops`.
+#[derive(Default)]
+struct Shores {
+    buffer: Option<wgpu::Buffer>,
+    /// The tile in each slot of the buffer, and whether a pass of the batch
+    /// reads it. The next free slot is the oldest one after `next`.
+    slots: Vec<(Option<Arc<ShoreTile>>, bool)>,
+    next: usize,
 }
 
 /// The tiles of a heightmap in a pool of textures, and the brush pipelines.
@@ -699,6 +734,7 @@ pub struct GpuHeightmap {
     margin_field_id: AtomicU64,
     used_margin_passes: AtomicU32,
     inlets: Mutex<Inlets>,
+    shores: Mutex<Shores>,
     /// The place after the window lines in the buffer of the window index.
     table_base: AtomicU32,
 }
@@ -721,6 +757,24 @@ fn texels(texture: &wgpu::Texture, x: usize, y: usize, z: u32) -> wgpu::TexelCop
             z,
         },
         aspect: wgpu::TextureAspect::All,
+    }
+}
+
+/// Whether two coastline stamps read one shore. `tiles` holds the tiles of
+/// the group of `b`.
+fn same_shore(
+    a: Option<&ShoreField>,
+    b: Option<&ShoreField>,
+    tiles: &HashMap<usize, Arc<ShoreTile>>,
+) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            a.limit == b.limit
+                && a.profile == b.profile
+                && (a.tiles.iter())
+                    .all(|(k, tile)| tiles.get(k).is_none_or(|t| Arc::ptr_eq(t, tile)))
+        }
+        _ => a.is_none() && b.is_none(),
     }
 }
 
@@ -910,7 +964,8 @@ impl GpuHeightmap {
             }
         });
         let bind = Bind {
-            group: bind_parts.group(device, &lines),
+            group: bind_parts.group(device, &lines, None),
+            shore_group: None,
             lines,
             sides: [0; 3],
             scales: [(0.0, 0.0); 3],
@@ -954,6 +1009,7 @@ impl GpuHeightmap {
             volcano_slot_size,
             used_seamount_slots: AtomicU32::new(0),
             inlets: Mutex::new(Inlets::default()),
+            shores: Mutex::new(Shores::default()),
             table_base: AtomicU32::new(empty.index.len() as u32),
         }
     }
@@ -1015,7 +1071,8 @@ impl GpuHeightmap {
         } else {
             data.index.resize(data.index.len() + tables, 0);
             bind.lines[slot] = lines_buffers(&self.device, &data);
-            bind.group = self.bind_parts.group(&self.device, &bind.lines);
+            bind.group = self.bind_parts.group(&self.device, &bind.lines, None);
+            bind.shore_group = None;
         }
     }
 
@@ -1038,7 +1095,8 @@ impl GpuHeightmap {
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            bind.group = self.bind_parts.group(&self.device, &bind.lines);
+            bind.group = self.bind_parts.group(&self.device, &bind.lines, None);
+            bind.shore_group = None;
         }
         queue.write_buffer(&bind.lines[2][1], 0, bytemuck::cast_slice(changes));
     }
@@ -1285,17 +1343,119 @@ impl GpuHeightmap {
         tables
     }
 
+    fn shores(&self) -> std::sync::MutexGuard<'_, Shores> {
+        self.shores.lock().expect("no thread stops with the lock")
+    }
+
+    /// Puts tiles of a shore field into the buffer, each at the next submit.
+    /// Returns the slot of each tile, or `None` if the passes of the batch
+    /// use too many slots.
+    fn keep_shores(
+        &self,
+        queue: &wgpu::Queue,
+        tiles: &HashMap<usize, Arc<ShoreTile>>,
+    ) -> Option<HashMap<usize, u32>> {
+        let shores = &mut *self.shores();
+        let has = |slots: &[(Option<Arc<ShoreTile>>, bool)], tile: &Arc<ShoreTile>| {
+            (slots.iter()).position(|(t, _)| t.as_ref().is_some_and(|t| Arc::ptr_eq(t, tile)))
+        };
+        let new = (tiles.values())
+            .filter(|tile| has(&shores.slots, tile).is_none())
+            .count();
+        let kept = |slots: &[(Option<Arc<ShoreTile>>, bool)]| {
+            let of_group = |t: &Arc<ShoreTile>| tiles.values().any(|tile| Arc::ptr_eq(t, tile));
+            (slots.iter())
+                .filter(|(t, used)| *used || t.as_ref().is_some_and(of_group))
+                .count()
+        };
+        let bytes = (self.tile * self.tile * size_of::<[u16; 4]>()) as u64;
+        if shores.buffer.is_none() || kept(&shores.slots) + new > shores.slots.len() {
+            let limits = self.device.limits();
+            let binding = limits.max_storage_buffer_binding_size;
+            let most = (binding.min(limits.max_buffer_size) / bytes) as usize;
+            let most = most.min(SHORE_TILES[1]);
+            // The passes before keep the old buffer, so all slots are free.
+            let want = (2 * shores.slots.len())
+                .max(tiles.len())
+                .max(SHORE_TILES[0])
+                .min(most);
+            if tiles.len() > want || want <= shores.slots.len() {
+                return None;
+            }
+            // The layout of the group has the size of the margin field.
+            let size = (want as u64 * bytes).max(u64::from(MARGIN_FIELD_BYTES));
+            shores.buffer = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("shore field"),
+                size,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+            shores.slots = vec![(None, false); want];
+            shores.next = 0;
+            self.bind().shore_group = None;
+        }
+        let buffer = shores.buffer.clone()?;
+        // The tiles that are there keep their slots.
+        let mut places = HashMap::new();
+        for (&index, tile) in tiles {
+            if let Some(slot) = has(&shores.slots, tile) {
+                shores.slots[slot].1 = true;
+                places.insert(index, slot as u32);
+            }
+        }
+        for (&index, tile) in tiles {
+            if places.contains_key(&index) {
+                continue;
+            }
+            while shores.slots[shores.next].1 {
+                shores.next = (shores.next + 1) % shores.slots.len();
+            }
+            let slot = shores.next;
+            shores.slots[slot] = (Some(tile.clone()), true);
+            let bytes_at = slot as u64 * bytes;
+            queue.write_buffer(&buffer, bytes_at, bytemuck::cast_slice(&tile.texels));
+            places.insert(index, slot as u32);
+        }
+        Some(places)
+    }
+
+    /// The table of the slots of the shore tiles of a pass: the first tile
+    /// and the number of tiles along each axis, the side of a tile, the
+    /// `ProfileTable`, and then the slot of each tile, row by row.
+    fn shore_table(
+        field: &ShoreField,
+        slots: &HashMap<usize, u32>,
+        face: usize,
+        rect: TexelRect,
+    ) -> Vec<u32> {
+        let t = field.tile;
+        let (x0, y0) = (rect.x0 / t, rect.y0 / t);
+        let (x1, y1) = (rect.x1.div_ceil(t), rect.y1.div_ceil(t));
+        let mut table = [x0, y0, x1 - x0, y1 - y0, t].map(|v| v as u32).to_vec();
+        table.extend(field.profile.widths.map(f32::to_bits));
+        table.extend(field.profile.heights.iter().flatten().map(|h| h.to_bits()));
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let index = (face * field.per_side + y) * field.per_side + x;
+                table.push(slots.get(&index).copied().unwrap_or(NO_SHORE));
+            }
+        }
+        table
+    }
+
     /// Writes inlet tables to the room of the batch in the buffer of the
     /// window index. Returns the place of each table. A table with no room
-    /// has no place, and its pass reads the ring of bins.
-    fn write_inlet_tables(&self, queue: &wgpu::Queue, tables: &[Option<Vec<u32>>; 2]) -> [u32; 4] {
+    /// has no place, and its pass reads the ring of bins. The shore table is
+    /// the last one, and `stamp_group` keeps its room.
+    fn write_inlet_tables(&self, queue: &wgpu::Queue, tables: &[Option<Vec<u32>>; 3]) -> [u32; 4] {
         let mut places = [NO_TABLE; 4];
         let index = self.bind().lines[1][1].clone();
         let base = self.table_base.load(Ordering::Relaxed) as usize;
         let used = &mut self.inlets().used;
-        for (place, table) in places.iter_mut().zip(tables) {
+        for (i, (place, table)) in places.iter_mut().zip(tables).enumerate() {
             let Some(table) = table else { continue };
-            if *used + table.len() > INLET_TABLE_WORDS {
+            let room = if i < 2 { SHORE_TABLE_WORDS } else { 0 };
+            if *used + table.len() > INLET_TABLE_WORDS - room {
                 continue;
             }
             let at = base + *used;
@@ -1351,6 +1511,9 @@ impl GpuHeightmap {
         self.used_seamount_slots.store(0, Ordering::Relaxed);
         self.used_margin_passes.store(0, Ordering::Relaxed);
         self.inlets().used = 0;
+        for slot in &mut self.shores().slots {
+            slot.1 = false;
+        }
     }
 
     /// Adds one stamp to `enc`. The plan comes from a `Heightmap` with the
@@ -1409,15 +1572,22 @@ impl GpuHeightmap {
         let free = STAMP_SLOTS - first_slot;
         let mut cover = Cover::default();
         let mut count = 0;
+        // The shore tiles of the group. The stamps of a group read one shore.
+        let mut shores: HashMap<usize, Arc<ShoreTile>> = HashMap::new();
         for plan in plans.iter().take(most) {
             let next = cover.with(plan);
             let other = plan.stamp.mode != mode
                 || plan.stamp.limits != first.stamp.limits
                 || plan.stamp.channel != first.stamp.channel
-                || plan.stamp.inlet != first.stamp.inlet;
+                || plan.stamp.inlet != first.stamp.inlet
+                || !same_shore(plan.shore.as_deref(), first.shore.as_deref(), &shores);
             let apart = count > 0 && (other || next.is_wide());
             if apart || next.passes() > free {
                 break;
+            }
+            if let Some(field) = &plan.shore {
+                assert_eq!(field.tile, self.tile, "the tile size");
+                shores.extend(field.tiles.iter().map(|(&k, tile)| (k, tile.clone())));
             }
             cover = next;
             count += 1;
@@ -1429,16 +1599,31 @@ impl GpuHeightmap {
         // The inlet tables of the passes. A batch with no room for them
         // ends, and a pass that is too large for an empty batch reads the
         // ring of bins.
-        let tables: Vec<[Option<Vec<u32>>; 2]> = (0..FACES)
+        let mut tables: Vec<[Option<Vec<u32>>; 3]> = (0..FACES)
             .map(|face| match cover.rects[face] {
-                Some(rect) => self.inlet_tables(&first.stamp, face, rect),
-                None => [None, None],
+                Some(rect) => {
+                    let [face_lines, window_lines] = self.inlet_tables(&first.stamp, face, rect);
+                    [face_lines, window_lines, None]
+                }
+                None => [None, None, None],
             })
             .collect();
         let words: usize = tables.iter().flatten().flatten().map(Vec::len).sum();
         let used = self.inlets().used;
-        if used > 0 && used + words > INLET_TABLE_WORDS {
+        if used > 0 && used + words > INLET_TABLE_WORDS - SHORE_TABLE_WORDS {
             return 0;
+        }
+        if let Some(field) = &first.shore {
+            let slots = match self.keep_shores(queue, &shores) {
+                Some(slots) => slots,
+                None if first_slot > 0 => return 0,
+                // The shore of the stamp does not fit into the buffer.
+                None => HashMap::new(),
+            };
+            for (face, tables) in tables.iter_mut().enumerate() {
+                tables[2] = cover.rects[face]
+                    .map(|rect| GpuHeightmap::shore_table(field, &slots, face, rect));
+            }
         }
         self.used_slots
             .store(first_slot + cover.passes(), Ordering::Relaxed);
@@ -1481,6 +1666,12 @@ impl GpuHeightmap {
                 size: self.face_size as i32,
                 count: 0,
                 sea: first.elevation.sea_level(),
+                shore: [
+                    first.shore.as_ref().map_or(0.0, |s| s.limit as f32),
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
                 channel_size: self.channels.width(),
                 window_on: u32::from(window.is_some()),
                 window_face: window.map_or(0, |w| w.face as u32),
@@ -1697,7 +1888,15 @@ impl GpuHeightmap {
             multiview_mask: None,
         });
         pass.set_pipeline(pipeline);
-        let group = self.bind().group.clone();
+        let group = if kind == StampKind::Coastline {
+            let shore = self.shores().buffer.clone();
+            let bind = &mut *self.bind();
+            let parts = &self.bind_parts;
+            let make = || parts.group(&self.device, &bind.lines, shore.as_ref());
+            bind.shore_group.get_or_insert_with(make).clone()
+        } else {
+            self.bind().group.clone()
+        };
         pass.set_bind_group(0, &group, &offsets);
         pass.set_bind_group(1, state.pool.bind_group(), &[]);
         if kind == StampKind::Smooth {

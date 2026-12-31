@@ -557,31 +557,230 @@ fn fs_paint(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
     return texel(value);
 }
 
-// The change of a coastline stamp. The target is that of `coast_level`, from
+// The tiles of the shore field, as in `ShoreTile`. A texel has two numbers of
+// 16 bits in each part. Only a coastline pass has this buffer.
+@group(0) @binding(15) var<storage, read> shore_texels: array<vec2<u32>>;
+
+// The shore at a texel, as in `Shore`: the distance, the slope of the land,
+// the slope of the sea floor, and the gap at a mouth. The distance is in
+// radians and the slopes are in levels for each radian. A distance of 0 is no
+// shore near the texel. The steps are those of `ShoreField::shore`.
+fn shore_at(at: vec2<i32>) -> vec4<f32> {
+    let table = group.inlet_tables.z;
+    if table == NO_TABLE {
+        return vec4<f32>(0.0);
+    }
+    let side = window_index[table + 4u];
+    let texel = vec2<u32>(at);
+    let place = texel / side - vec2<u32>(window_index[table], window_index[table + 1u]);
+    let slot = window_index[table + SHORE_SLOTS + place.y * window_index[table + 2u] + place.x];
+    if slot == NO_SHORE {
+        return vec4<f32>(0.0);
+    }
+    let rest = texel % side;
+    let parts = shore_texels[slot * side * side + rest.y * side + rest.x];
+    let slope = 1.0 / (SLOPE_PARTS * group.texel);
+    return vec4<f32>(
+        (f32(parts.x & 0xffffu) - 32768.0) / SHORE_STEPS * group.shore.x,
+        f32(parts.x >> 16u) * slope,
+        f32(parts.y & 0xffffu) * slope,
+        f32(parts.y >> 16u) / 65535.0,
+    );
+}
+
+// The noise of the coastline mode, as in `coast_noise`. One loop gives the
+// sum of all octaves and the sum of the first two.
+fn coast_noise(at: vec3<f32>, stamp: Stamp) -> f32 {
+    let size = stamp.scale;
+    let warp = noise3(at / (COAST_WARP_SCALE * size), stamp.seed ^ COAST_WARP_SALT);
+    let calm = noise3(at / (COAST_CALM_SCALE * size), stamp.seed ^ COAST_CALM_SALT).x;
+    let rough = COAST_CALM + (1.0 - COAST_CALM) * smooth_between(-0.35, 0.25, calm);
+    let p = at + warp * (COAST_WARP * size);
+    // The relief of a coastline stamp is the weight of each octave.
+    let gain = stamp.relief;
+    var low = stamp;
+    low.octaves = min(stamp.octaves, 2u);
+    let broad = fractal_with(p, low, gain);
+    let all = fractal_with(p, stamp, gain);
+    var part = 1.0;
+    if stamp.octaves > 2u {
+        var last = 1.0;
+        for (var i = 0u; i < stamp.octaves; i++) {
+            last *= gain;
+        }
+        part = (1.0 - gain * gain) / (1.0 - last);
+    }
+    return broad * part + (all - broad * part) * rough;
+}
+
+// The level of a texel after the shore moves by `shift` radians, as in
+// `coast_level`. `start` is the level at the start of the stroke.
+fn coast_level(start: f32, shore: vec4<f32>, shift: f32) -> f32 {
+    let old = shore.x;
+    if old == 0.0 || shift == 0.0 {
+        return start;
+    }
+    let sea = f32(group.sea);
+    let new_distance = old + shift;
+    let height = start - sea;
+    let plain = new_distance * select(shore.z, shore.y, new_distance > 0.0);
+    let near = height * (new_distance / old);
+    var past = 0.0;
+    var goal = plain;
+    if shift > 0.0 {
+        if old > 0.0 {
+            past = old;
+            goal = max(height, plain);
+        } else if new_distance <= 0.0 {
+            past = -new_distance;
+            goal = near;
+        }
+    } else if old < 0.0 {
+        past = -old;
+        goal = min(height, plain);
+    } else if new_distance > 0.0 {
+        past = new_distance;
+        goal = near;
+    }
+    let t = min(past / abs(shift), 1.0);
+    let level = height + (goal - height) * (1.0 - t * t) * (1.0 - t * t);
+    return sea + select(min(level, -1.0), max(level, 0.0), new_distance > 0.0);
+}
+
+// The level after the profile of the coast, as in `coast_profile`.
+fn coast_profile(level: f32, shore: vec4<f32>, shift: f32, value: f32) -> f32 {
+    let table = group.inlet_tables.z;
+    if table == NO_TABLE || shore.x == 0.0 {
+        return level;
+    }
+    let distance = shore.x + shift;
+    let side = select(1u, 0u, distance > 0.0);
+    let width = bitcast<f32>(window_index[table + SHORE_PROFILE + side]);
+    if width <= 0.0 {
+        return level;
+    }
+    let x = abs(distance) * (1.0 + PROFILE_NOISE * value) / width;
+    if x >= 1.0 {
+        return level;
+    }
+    let sea = f32(group.sea);
+    let at = x * f32(PROFILE_PARTS);
+    let i = min(u32(at), PROFILE_PARTS - 1u);
+    let first = table + SHORE_PROFILE + 2u + side * (PROFILE_PARTS + 1u) + i;
+    let a = bitcast<f32>(window_index[first]);
+    let b = bitcast<f32>(window_index[first + 1u]);
+    let old = abs(level - sea);
+    var goal = a + (b - a) * (at - f32(i));
+    goal += (min(goal, old) - goal) * smooth_between(PROFILE_FREE, PROFILE_FADE, x);
+    let weight = 1.0 - smooth_between(PROFILE_FADE, 1.0, x);
+    let height = old + (goal - old) * weight;
+    return sea + select(-max(height, 1.0), height, side == 0u);
+}
+
+// The largest ratio between the slopes of the land and of the sea floor in
+// `coast_step`.
+const COAST_RATIO = 100.0;
+
+// The level of a texel at `old` after a stamp takes `part` of the way to
+// `goal`, as in `coast_step`.
+fn coast_step(old: f32, goal: f32, shore: vec4<f32>, part: f32) -> f32 {
+    let sea = f32(group.sea);
+    var ratio = 1.0;
+    if shore.y > 0.0 && shore.z > 0.0 {
+        ratio = clamp(shore.y / shore.z, 1.0 / COAST_RATIO, COAST_RATIO);
+    }
+    let first = (old - sea) * select(1.0, ratio, old < sea);
+    let last = (goal - sea) * select(1.0, ratio, goal < sea);
+    let at = first + (last - first) * part;
+    return sea + select(at, at / ratio, at < 0.0);
+}
+
+// The noise of the islands of a coast with fjords.
+fn island_noise(p: vec3<f32>, stamp: Stamp, size: f32, salt: u32, octaves: u32) -> f32 {
+    var noise = stamp;
+    noise.scale = size * stamp.inlet_width;
+    noise.seed = stamp.seed ^ salt;
+    noise.octaves = octaves;
+    noise.ridged = 0u;
+    noise.grain = 0.0;
+    return fractal_with(p, noise, COAST_GAIN);
+}
+
+// The level after the islands of a coast with fjords, as in `coast_islands`.
+fn coast_islands(
+    first: f32,
+    shore: vec4<f32>,
+    shift: f32,
+    closed: f32,
+    stamp: Stamp,
+    p: vec3<f32>,
+) -> f32 {
+    if stamp.inlet != FJORD || shore.x == 0.0 {
+        return first;
+    }
+    let distance = shore.x + shift;
+    let x = abs(distance) / (ISLAND_BELT * stamp.inlet_width);
+    if x >= 1.0 {
+        return first;
+    }
+    let stretch = island_noise(p, stamp, ISLAND_PATCH_SCALE, ISLAND_PATCH_SALT, 1u);
+    let islands = smooth_between(ISLAND_PATCH.x, ISLAND_PATCH.y, stretch);
+    if islands <= 0.0 {
+        return first;
+    }
+    let sea = f32(group.sea);
+    var level = first;
+    if distance <= 0.0 {
+        let least = SKERRY_LEAST + SKERRY_FADE * x + SKERRY_PATCH * (1.0 - islands) + closed;
+        let rise = island_noise(p, stamp, SKERRY_SCALE, SKERRY_SALT, SKERRY_OCTAVES) - least;
+        level = max(level, sea + SKERRY_HEIGHT * stamp.inlet_depth * rise);
+    }
+    let line = min(
+        abs(island_noise(p, stamp, STRAIT_SCALE, STRAIT_SALTS.x, STRAIT_OCTAVES)),
+        abs(island_noise(p, stamp, STRAIT_SCALE, STRAIT_SALTS.y, STRAIT_OCTAVES)),
+    );
+    let fade = select(max(1.0 - 4.0 * x, STRAIT_SEA), (1.0 - x) * (1.0 - x), distance > 0.0);
+    let wall = STRAIT_WIDTH * islands * (1.0 - x) * fade;
+    let cut = (1.0 - smooth_between(0.4 * wall, wall, line)) * min(wall / STRAIT_FULL, 1.0);
+    let bottom = sea - INLET_GAP * stamp.inlet_depth;
+    return level - max(level - bottom, 0.0) * cut;
+}
+
+// The change of a coastline stamp. The target is that of `coast_target`, from
 // the level at the start of the stroke. `lines` is the result of `lines_at`,
-// and `p` is the direction of the texel.
+// `shore` is that of `shore_at`, and `p` is the direction of the texel.
 fn coastline_change(
     stamp: Stamp,
     at: vec2<i32>,
     lines: vec3<u32>,
+    shore: vec4<f32>,
     p: vec3<f32>,
     old: f32,
     amount: f32,
 ) -> f32 {
     let start = start_at(at);
-    // The relief of a coastline stamp is the weight of each octave.
-    let value = fractal_with(p, stamp, stamp.relief);
-    // The floor and the fade of the inlets, as in `coast_target`.
-    var cut = vec3<f32>(start, 0.0, 0.0);
+    let noise = COAST_SPAN * coast_noise(p, stamp);
+    let v = clamp(noise, -1.0, 1.0);
+    var part = noise * pow(1.0 + abs(noise * noise * noise), -1.0 / 3.0);
+    let size = select(stamp.lower, stamp.strength, part > 0.0);
+    var goal: f32;
     if stamp.inlet != 0u && lines.z > 0u {
-        cut = inlet_cut(lines.x, lines.y, p, start, stamp);
+        var cut = inlet_cut(lines.x, lines.y, p, start, shore.x, stamp);
+        if shore.x > 0.0 {
+            let bottom = f32(group.sea) - INLET_GAP * stamp.inlet_depth;
+            cut.x = min(cut.x, start - max(start - bottom, 0.0) * shore.w);
+        }
+        if part > 0.0 {
+            part *= (1.0 - cut.y) * (1.0 - shore.w);
+        }
+        let level = coast_profile(coast_level(start, shore, size * part), shore, size * part, v);
+        goal = min(level, max(level - (start - cut.x), cut.x));
+        goal = coast_islands(goal, shore, size * part, max(cut.y, shore.w), stamp, p);
+    } else {
+        goal = coast_profile(coast_level(start, shore, size * part), shore, size * part, v);
+        goal = coast_islands(goal, shore, size * part, 0.0, stamp, p);
     }
-    let floor = cut.x;
-    let size = select(stamp.lower, stamp.strength, value > 0.0);
-    let islands = 1.0 + (FJORD_ISLANDS - 1.0) * cut.z;
-    let shift = size * value * islands * (1.0 - cut.y);
-    let goal = floor + coast_change(floor, f32(group.sea), shift);
-    return (goal - old) * min(amount, 1.0);
+    return coast_step(old, goal, shore, min(amount, 1.0)) - old;
 }
 
 @fragment
@@ -589,6 +788,7 @@ fn fs_coastline(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32
     let at = texel_at(position);
     var value = level_at(at);
     let lines = lines_at(at);
+    let shore = shore_at(at);
     let p = normalize(texel_dir(group.face, at));
     for (var i = 0u; i < group.count; i++) {
         let stamp = group.stamps[i];
@@ -596,7 +796,7 @@ fn fs_coastline(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32
         if amount == 0.0 {
             continue;
         }
-        value = changed(value, coastline_change(stamp, at, lines, p, value, amount));
+        value = changed(value, coastline_change(stamp, at, lines, shore, p, value, amount));
     }
     return texel(value);
 }

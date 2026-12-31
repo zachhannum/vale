@@ -124,6 +124,10 @@ pub struct ChannelCurve {
     pub areas: [f64; 3],
     /// The part of a full floodplain, from 0 to 1.
     pub plains: [f64; 3],
+    /// The chance of a long inlet of the river, about from -1 to 1. It is
+    /// the same along a river, and a tributary has no more than the river
+    /// that it joins.
+    pub chance: f64,
 }
 
 impl ChannelCurve {
@@ -289,7 +293,7 @@ pub struct ChannelLines {
 pub struct ChannelBuffers {
     /// `CURVE_FLOATS` numbers for each curve: the 3 points, then the 3
     /// levels, the 3 areas, and the 3 plain parts. Each group of 3 numbers
-    /// has a 0 after it. With no curves, the list has one curve of zeros.
+    /// has a 0 after it, but the first point has the chance of an inlet. With no curves, the list has one curve of zeros.
     pub curves: Vec<f32>,
     /// The number of bin starts, then the first item of each bin and the end
     /// of the items, and then the curve of each item.
@@ -612,6 +616,8 @@ impl ChannelLines {
                 curves.extend(values.map(|v| v as f32));
                 curves.push(0.0);
             }
+            let first = curves.len() - CURVE_FLOATS;
+            curves[first + 3] = curve.chance as f32;
         }
         if curves.is_empty() {
             curves.resize(CURVE_FLOATS, 0.0);
@@ -743,6 +749,7 @@ mod tests {
             levels: [40000.0; 3],
             areas: [large; 3],
             plains: [plain; 3],
+            chance: 0.0,
         };
         let plain_km = 0.5 * FLOODPLAIN_KM;
         let beside = lonlat_to_dir(0.0, (0.8 * plain_km / EARTH_KM).to_degrees());
@@ -764,6 +771,7 @@ mod tests {
             levels: [0.0; 3],
             areas: [area; 3],
             plains: [0.0; 3],
+            chance: 0.0,
         };
         let curves = vec![curve(1.0), curve(5.0), curve(3.0), curve(4.0)];
         // Curve 1 is in 3 bins, the others in 1 bin each.
@@ -796,6 +804,7 @@ mod tests {
             levels: [33000.0, 32900.0, 32768.0],
             areas: [6.0e-4, 2.0e-3, 4.0e-2],
             plains: [0.0; 3],
+            chance: 0.0,
         };
         let mut last = f64::INFINITY;
         for i in 0..=50 {
@@ -818,6 +827,7 @@ mod tests {
             levels: [40000.0; 3],
             areas: [km2(1.0e6); 3],
             plains: [1.0; 3],
+            chance: 0.0,
         };
         let lines = ChannelLines::faces(vec![curve], side, EARTH_KM);
         let cut = ChannelCut {

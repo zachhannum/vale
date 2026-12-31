@@ -8,7 +8,9 @@ use std::path::Path;
 use vale_terrain::{FarSide, InletKind, Mode, TaperCurve, TrenchMargin, TrenchSide};
 
 use crate::globe::Tool;
-use crate::globe::brush::{AreaPaint, BrushSettings, FLOW, SAVED_STRENGTH_M, SIZE_POINTS};
+use crate::globe::brush::{
+    AreaPaint, BrushSettings, CoastSides, FLOW, SAVED_STRENGTH_M, SIZE_POINTS,
+};
 use crate::globe::combine::PolygonMode;
 use crate::globe::line::LineSettings;
 use crate::globe::snap::SnapSettings;
@@ -65,6 +67,14 @@ const INLET_KINDS: [(InletKind, &str); 3] = [
     (InletKind::Fjord, "fjord"),
 ];
 
+/// The sides of the profile of the coastline mode, with their names in the
+/// file.
+const COAST_SIDES: [(CoastSides, &str); 3] = [
+    (CoastSides::Both, "both"),
+    (CoastSides::Land, "land"),
+    (CoastSides::Sea, "sea"),
+];
+
 /// The sides of the trench mode, with their names in the file.
 const TRENCH_SIDES: [(TrenchSide, &str); 2] =
     [(TrenchSide::Left, "left"), (TrenchSide::Right, "right")];
@@ -114,7 +124,7 @@ const POLYGON_MODES: [(PolygonMode, &str); 3] = [
 type Field<T> = (&'static str, fn(&mut BrushSettings) -> &mut T);
 
 /// The brush settings that one mode uses and all modes share.
-const FLOATS: [Field<f64>; 94] = [
+const FLOATS: [Field<f64>; 98] = [
     ("noise_raise_m", |b| &mut b.noise_raise_m),
     ("noise_lower_m", |b| &mut b.noise_lower_m),
     ("talus_deg", |b| &mut b.talus_deg),
@@ -127,11 +137,15 @@ const FLOATS: [Field<f64>; 94] = [
     ("scale_km", |b| &mut b.scale_km),
     ("noise_relief", |b| &mut b.noise_relief),
     ("noise_grain", |b| &mut b.noise_grain),
-    ("coast_land_m", |b| &mut b.coast_land_m),
-    ("coast_sea_m", |b| &mut b.coast_sea_m),
+    ("coast_land_km", |b| &mut b.coast_land_km),
+    ("coast_sea_km", |b| &mut b.coast_sea_km),
     ("coast_scale_km", |b| &mut b.coast_scale_km),
     ("coast_grain", |b| &mut b.coast_grain),
     ("coast_detail", |b| &mut b.coast_detail),
+    ("coast_land_width_km", |b| &mut b.coast_land.width_km),
+    ("coast_land_height_m", |b| &mut b.coast_land.height_m),
+    ("coast_sea_width_km", |b| &mut b.coast_sea.width_km),
+    ("coast_sea_depth_m", |b| &mut b.coast_sea.height_m),
     ("inlet_width_km", |b| &mut b.inlet_width_km),
     ("inlet_depth_m", |b| &mut b.inlet_depth_m),
     ("inlet_reach_m", |b| &mut b.inlet_reach_m),
@@ -211,12 +225,16 @@ const FLOATS: [Field<f64>; 94] = [
     ("paint_opacity", |b| &mut b.opacity),
 ];
 
-const CURVES: [Field<TaperCurve>; 2] = [
+const CURVES: [Field<TaperCurve>; 4] = [
+    ("coast_land_curve", |b| &mut b.coast_land.curve),
+    ("coast_sea_curve", |b| &mut b.coast_sea.curve),
     ("folds_taper_width", |b| &mut b.folds_taper_width),
     ("folds_taper_height", |b| &mut b.folds_taper_height),
 ];
 
-const BOOLS: [Field<bool>; 19] = [
+const BOOLS: [Field<bool>; 21] = [
+    ("coast_profile", |b| &mut b.coast_profile),
+    ("coast_scale_lock", |b| &mut b.coast_scale_lock),
     ("folds_taper", |b| &mut b.folds_taper),
     ("erode_particles", |b| &mut b.erode_particles),
     ("tilt_particles", |b| &mut b.tilt_particles),
@@ -426,8 +444,8 @@ impl Tools {
     /// Switches the tool, for a double tap or a squeeze of the pen. The
     /// switch goes to the last tool. With `PenSwitch::Eraser`, it goes to
     /// the opposite mode where one exists: Raise and Lower switch with each
-    /// other, and the Noise mode and the Coastline mode swap their rise and
-    /// their drop. A tool that
+    /// other, and the Noise mode swaps its rise and its drop, and the Coastline
+    /// mode its land and its sea. A tool that
     /// `available` refuses does not change. Returns true if a setting
     /// changed.
     pub fn switch(
@@ -447,7 +465,7 @@ impl Tools {
                 return true;
             }
             (PenSwitch::Eraser, Choice::Brush(Mode::Coastline)) => {
-                std::mem::swap(&mut brush.coast_land_m, &mut brush.coast_sea_m);
+                std::mem::swap(&mut brush.coast_land_km, &mut brush.coast_sea_km);
                 return true;
             }
             (
@@ -548,6 +566,9 @@ impl Tools {
         lines.push(format!("scarp_steps {}", brush.scarp_steps));
         if let Some(kind) = name(&INLET_KINDS, brush.inlet_kind) {
             lines.push(format!("inlet_kind {kind}"));
+        }
+        if let Some(sides) = name(&COAST_SIDES, brush.coast_sides) {
+            lines.push(format!("coast_sides {sides}"));
         }
         let smoothing = tools.smoothing.map(|s| s.unwrap_or(line.smoothing));
         lines.push(format!(
@@ -659,6 +680,10 @@ impl Tools {
         let kind = value("inlet_kind").and_then(|n| INLET_KINDS.iter().find(|k| k.1 == n));
         if let Some(&(kind, _)) = kind {
             brush.inlet_kind = kind;
+        }
+        let sides = value("coast_sides").and_then(|n| COAST_SIDES.iter().find(|s| s.1 == n));
+        if let Some(&(sides, _)) = sides {
+            brush.coast_sides = sides;
         }
         if let Some(settings) = self.mode(brush.mode) {
             settings.apply(brush);
@@ -793,6 +818,8 @@ pub fn write(dir: &Path, text: &str) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use vale_terrain::CoastPreset;
+
     use super::*;
     use crate::ui::pad::{SCULPT_MODES, TERRAIN_MODES};
 
@@ -907,12 +934,12 @@ mod tests {
         assert_eq!(globe.brush.noise_lower_m, 1000.0);
 
         globe.choose(Choice::Brush(Mode::Coastline));
-        globe.brush.coast_land_m = 400.0;
-        globe.brush.coast_sea_m = 100.0;
+        globe.brush.coast_land_km = 40.0;
+        globe.brush.coast_sea_km = 10.0;
         globe.switch(PenSwitch::Eraser);
         assert_eq!(globe.choice(), Choice::Brush(Mode::Coastline));
-        assert_eq!(globe.brush.coast_land_m, 100.0);
-        assert_eq!(globe.brush.coast_sea_m, 400.0);
+        assert_eq!(globe.brush.coast_land_km, 10.0);
+        assert_eq!(globe.brush.coast_sea_km, 40.0);
 
         // The modes that paint an area go between Add and Subtract, and
         // River goes to Subtract.
@@ -1185,11 +1212,18 @@ mod tests {
         let mut globe = Globe::new();
         globe.choose(Choice::Brush(Mode::Coastline));
         globe.brush.size_points = 60.0;
-        globe.brush.coast_land_m = 450.0;
-        globe.brush.coast_sea_m = 120.0;
+        globe.brush.coast_land_km = 45.0;
+        globe.brush.coast_sea_km = 12.0;
         globe.brush.coast_scale_km = 140.0;
+        globe.brush.coast_scale_lock = true;
         globe.brush.coast_grain = 2.5;
         globe.brush.coast_detail = 0.8;
+        globe.brush.set_coast_preset(CoastPreset::Cliffs);
+        globe.brush.coast_profile = true;
+        globe.brush.coast_sides = CoastSides::Sea;
+        globe.brush.coast_land.width_km = 22.0;
+        globe.brush.coast_land.height_m = 420.0;
+        globe.brush.coast_sea.curve.move_to(1, [0.5, 0.25]);
         globe.brush.set_inlet_kind(InletKind::Fjord);
         globe.brush.inlet_width_km = 7.0;
         globe.brush.inlet_depth_m = 650.0;

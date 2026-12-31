@@ -63,6 +63,7 @@ fn stamps(map: &Heightmap) -> Vec<Stamp> {
         grain: 0.0,
         channel: Default::default(),
         inlet: Default::default(),
+        profile: None,
         limits: Default::default(),
     };
     (-5..=5).map(stamp).collect()

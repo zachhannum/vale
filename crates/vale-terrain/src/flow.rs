@@ -16,7 +16,7 @@ use std::sync::LazyLock;
 use crate::basin::fractal;
 use crate::channel::{ChannelCurve, ChannelLines, FJORD_STRAIGHT, plain_factor};
 use crate::cube::{Elevation, FACES, face_dir, face_of, unwarp, warp};
-use crate::heightmap::{Heightmap, TexelRect};
+use crate::heightmap::{Heightmap, TexelRect, noise3x};
 use crate::lake::{LAKE_MIN_AREA, bordered, lake_at, lake_levels};
 use crate::math::{V3, add, angle, length, normalize, scale};
 use crate::queue::FloodQueue;
@@ -1049,6 +1049,36 @@ impl Rivers {
         self.curves_of(dir, values, after)
     }
 
+    /// `ChannelCurve::chance` of each river node.
+    fn chances(&self, dir: impl Fn(V3) -> V3) -> Vec<f64> {
+        let count = self.cells.len();
+        let noise = |place: V3| noise3x(dir(place).map(|c| c / CHANCE_SCALE), CHANCE_SEED);
+        let mut chances = vec![f64::NAN; count];
+        let mut way = Vec::new();
+        for k in 0..count {
+            // Down to a node with a chance or to the end of the river.
+            let mut at = k;
+            while chances[at].is_nan() {
+                way.push(at);
+                match self.down[at] as usize {
+                    down if down < count => at = down,
+                    _ => break,
+                }
+            }
+            while let Some(at) = way.pop() {
+                let down = self.down[at] as usize;
+                chances[at] = if down >= count {
+                    noise(self.pos[down])
+                } else if self.donor[down] as usize == at {
+                    chances[down]
+                } else {
+                    chances[down] - CHANCE_DROP * noise(self.pos[down]).abs()
+                };
+            }
+        }
+        chances
+    }
+
     /// The curve of each river node. `values` gives the level, the area,
     /// and the plain part of a node. `after` gives the level at the end of a
     /// node that is not the donor of the node after it.
@@ -1060,6 +1090,7 @@ impl Rivers {
     ) -> Vec<ChannelCurve> {
         let count = self.cells.len();
         let mean = |a: [f64; 3], b: [f64; 3]| std::array::from_fn(|i| 0.5 * (a[i] + b[i]));
+        let chances = self.chances(&dir);
         (0..count)
             .map(|k| {
                 let [a, b, c] = self.curve(k);
@@ -1079,6 +1110,7 @@ impl Rivers {
                     levels: [start[0], here[0], end[0]],
                     areas: [start[1], here[1], end[1]],
                     plains: [start[2], here[2], end[2]],
+                    chance: chances[k],
                 }
             })
             .collect()
@@ -1096,6 +1128,13 @@ fn size_byte(ratio: f64) -> u8 {
         .round()
         .clamp(1.0, 255.0) as u8
 }
+
+/// The size of the features of the noise that gives a river its chance of an
+/// inlet, in radians. Two rivers side by side have different chances.
+const CHANCE_SCALE: f64 = 0.007;
+const CHANCE_SEED: u32 = 0x21c6_90b5;
+/// The most that the chance of a tributary is below that of its river.
+const CHANCE_DROP: f64 = 0.6;
 
 /// The number of bytes in a channel texel.
 const TEXEL: usize = 4;

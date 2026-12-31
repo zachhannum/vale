@@ -443,16 +443,25 @@ The mode has no Hardness and no Flow.
 
 #### Coastline
 
-Coastline makes a smooth painted coast rough. The fractal noise of Noise moves the shore, so the coast gets bays, capes, and small islands. Where the noise is positive, sea becomes land, and where it is negative, land becomes sea. The land behind the coast does not rise, and the deep sea floor does not drop. A second pass in the same stroke adds no more noise. At the end of the stroke, sea that the stroke cut off from the old sea goes back to sea level, so the stroke makes no holes of sea in the land.
+Coastline makes a smooth painted coast rough. Fractal noise moves the shore by a distance on the ground, so the coast gets bays, capes, and small islands. Some parts of the coast stay calm, and other parts are broken. The mode measures the distance of each place to the shore from the start of the stroke, so the slope of the ground has no effect on the move, and a second pass adds no more change. The land behind the coast does not rise, and the deep sea floor does not drop. New land does not grow in front of a river mouth. At the end of the stroke, a hole of sea in the land becomes low land. A lake from before the stroke stays, and so does a large bay that new land cuts off.
 
-- Land and Sea set how far the land and the sea can grow, as heights.
-- Scale sets the size of the largest features.
+- Land and Sea set the largest distance that the shore moves toward the sea and toward the land, in the display units of the world. At 0, the shore does not move, so the brush only gives the coast its profile.
+- Scale sets the size of the largest features. It follows the brush size, and it is not smaller than Land and Sea. A new value locks it, and Lock scale off lets it follow the brush size again.
 - Detail sets the weight of each octave.
 - Grain works as for Noise.
-- Inlets is None, Rias, or Fjords. The inlets follow the rivers of the terrain from the start of the stroke, and they cut below sea level at the river mouth. Width, Depth, and Reach show while the inlets are on, and a choice of Rias or Fjords sets them to its defaults.
+- Inlets is None, Rias, or Fjords. The inlets follow the rivers of the terrain from the start of the stroke, and they cut below sea level at the river mouth. A larger river gets a wider and longer inlet. Noise at the mouth of a river also sets the length, and a tributary gets no longer inlet than its river. Thus each inlet is open from its head to the sea. If a river ends in a small pit beside the shore, the inlet goes on to the open sea. Noise and the relief shape the walls: the water goes farther into low ground and side valleys, and high ground stands out into the inlet. Thus ground that Erode shaped with Particles gives wider inlets with more branches. A ria is a funnel that is wide at the sea and shallow at its head, and a fjord keeps its width and its depth. A coast with fjords also has islands: narrow straits cut the outer land into pieces, and low, rocky islands rise in the sea near the shore. Most stretches of the coast have islands, in groups of different sizes, and a few have none. An island does not close an inlet. Width, Depth, and Reach show while the inlets are on, and a choice of Rias or Fjords sets them to its defaults.
+- The Profile row shows On or Off, and it opens a page with the settings of the profile. Profile is off by default.
 - Seed.
 
 The mode needs a height layer, and it has no Strength.
+
+The profile is the height of the ground against the distance to the new shore. A stamp moves the ground toward the profile by the weight of the brush. The profile does not change land into sea or sea into land. Noise changes the distances a little, so the contours are not parallel to the shore. Toward the end of the width, the profile fades into the ground from before the stroke, and it cuts no trench there.
+
+- Sides selects the land, the sea, or both. The other side keeps its ground.
+- Beach, Cliffs, and Shelf are presets. Each one sets the curves and the sizes of the two sides.
+- The profile graph is a section of the coast, with the sea at the left and the land at the right. Its points work as in the taper graph. The end of each side does not move. If only one side is on, it fills the graph.
+- Land width and Sea width set the distance from the shore to the end of each side, from 1 km to 200 km.
+- Land height and Sea depth set the elevation at each end. With the Shelf preset, Sea depth is the depth of the deep floor, and the points of the graph set the edge of the shelf.
 
 #### Compress
 

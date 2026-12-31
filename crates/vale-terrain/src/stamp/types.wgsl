@@ -107,7 +107,8 @@ struct Group {
     // in the buffers of the channel lines, then in those of the window lines.
     straight: vec4<u32>,
     // The place of the table of the inlet curves of the bins of the pass in
-    // `window_index`, for the channel lines and the window lines.
+    // `window_index`, for the channel lines and the window lines, and then of
+    // the table of the shore tiles.
     inlet_tables: vec4<u32>,
     // The first node of the filter that a smooth stamp reads, then the taps
     // of the filter on the nodes.
@@ -115,31 +116,79 @@ struct Group {
     smooth_taps: i32,
     // The variance of the filter on the nodes, in squared steps.
     smooth_variance: f32,
+    // The largest distance of the shore field of a coastline pass, in radians.
+    // The other three are 0.
+    shore: vec4<f32>,
     stamps: array<Stamp, GROUP_STAMPS>,
 }
 
 const PI_4 = 0.7853981633974483;
 
-// The same numbers as `COAST_SPREAD` and `COAST_EDGE` in `heightmap/noise.rs`.
-const COAST_SPREAD = 2.0;
-const COAST_EDGE = 1.0;
-// The same number as `COAST_GAIN` in `heightmap/noise.rs`.
+// The numbers of the coast and of the inlets in `heightmap/noise.rs`, with the
+// same names.
 const COAST_GAIN = 0.65;
+const COAST_SPAN = 2.2;
+const COAST_WARP_SCALE = 0.7;
+const COAST_WARP = 0.35;
+const COAST_CALM_SCALE = 2.5;
+const COAST_CALM = 0.25;
+const COAST_WARP_SALT = 0x1b873593u;
+const COAST_CALM_SALT = 0x3c6ef372u;
+const INLET_EDGE = 2.8;
+const INLET_CORE = vec2<f32>(0.15, 0.5);
+const INLET_PAST = 2.0;
+const INLET_GAP = 0.5;
+const INLET_WALL_OCTAVES = 7u;
+const INLET_WALL_SPAN = 2.0;
+const INLET_WALL_SCALE = 2.0;
+const INLET_SIZE = 1.6;
+const INLET_VARY = 0.9;
+const INLET_BASE = -0.1;
+const INLET_LONGEST = 1.6;
+const INLET_FULL = 0.15;
+const INLET_WALL_SALT = 0x5f3ac71du;
 // `INLET_REFERENCE_KM2` over `REFERENCE_AREA_KM2`, and `INLET_LEAST_WIDTH`.
 const INLET_REFERENCE = 0.1;
 const INLET_LEAST_WIDTH = 0.3;
 const FJORD = 2u;
-// The same number as `NO_TABLE` in `gpu.rs`.
+// The head, the wall, and the floor of an `InletShape`.
+const RIA_SHAPE = vec3<f32>(0.3, 0.8, 0.35);
+const FJORD_SHAPE = vec3<f32>(0.15, 0.7, 0.6);
+// The relief and the rise of an `InletShape`.
+const RIA_RELIEF = vec2<f32>(0.5, 2.0);
+const FJORD_RELIEF = vec2<f32>(0.45, 1.5);
+// The same numbers as those of `coast_islands` in `heightmap/noise.rs`.
+const ISLAND_BELT = 4.0;
+const SKERRY_SCALE = 1.2;
+const STRAIT_SCALE = 2.2;
+const ISLAND_PATCH_SCALE = 8.0;
+const ISLAND_PATCH = vec2<f32>(-0.55, -0.1);
+const SKERRY_LEAST = -0.19;
+const SKERRY_FADE = 0.28;
+const SKERRY_PATCH = 0.3;
+const SKERRY_HEIGHT = 0.8;
+const STRAIT_WIDTH = 0.22;
+const STRAIT_SEA = 0.55;
+const STRAIT_FULL = 0.04;
+const SKERRY_OCTAVES = 6u;
+const STRAIT_OCTAVES = 4u;
+const SKERRY_SALT = 0x2c91b6e3u;
+const STRAIT_SALTS = vec2<u32>(0x71d40f59u, 0x18abe327u);
+const ISLAND_PATCH_SALT = 0x4be6529du;
+// The same numbers as `NO_TABLE` and `NO_SHORE` in `gpu.rs`.
 const NO_TABLE = 0xffffffffu;
-// The same numbers as `FJORD_HEAD`, `FJORD_WALL`, `FJORD_WALL_OCTAVES`,
-// `FJORD_WALL_SCALE`, `FJORD_WALL_SALT`, `FJORD_HALO`, and `FJORD_ISLANDS`.
-const FJORD_HEAD = 0.15;
-const FJORD_WALL = 0.45;
-const FJORD_WALL_OCTAVES = 4u;
-const FJORD_WALL_SCALE = 2.0;
-const FJORD_WALL_SALT = 0x5f3ac71du;
-const FJORD_HALO = 3.0;
-const FJORD_ISLANDS = 3.0;
+const NO_SHORE = 0xffffffffu;
+// The same numbers as `STEPS` and `SLOPE_PARTS` in `heightmap/shore.rs`.
+const SHORE_STEPS = 32767.0;
+const SLOPE_PARTS = 16.0;
+// The same number as `PROFILE_PARTS` in `heightmap/shore.rs`.
+const PROFILE_PARTS = 64u;
+// The first number of the profile and that of the slots in a `shore_table`.
+const SHORE_PROFILE = 5u;
+const SHORE_SLOTS = 7u + 2u * (PROFILE_PARTS + 1u);
+const PROFILE_NOISE = 0.3;
+const PROFILE_FADE = 0.6;
+const PROFILE_FREE = 0.3;
 
 // The same number as `WARP_MARGIN` in `heightmap/noise.rs`.
 const WARP_MARGIN = 3.0;

@@ -11,12 +11,13 @@ use crate::abyssal::AbyssalPlan;
 use crate::bands::Bands;
 use crate::basin::BasinCut;
 use crate::channel::{
-    ChannelCut, ChannelLines, ChannelShape, REFERENCE_AREA_KM2, SMALLEST_STEP, channel_size,
+    ChannelCurve, ChannelCut, ChannelLines, ChannelShape, REFERENCE_AREA_KM2, SMALLEST_STEP,
     smoothstep,
 };
 use crate::cube::{Elevation, FACES, face_dir, face_of, unwarp, warp};
 use crate::erode::ErodeStep;
 use crate::flow::{ChannelMap, ChannelWindow};
+use crate::folds::TaperCurve;
 use crate::line::{LinePlace, LinePlan, LinePoint};
 use crate::margin::MarginPlan;
 use crate::math::{V3, add, angle, cross, dot, length, normalize, scale};
@@ -31,29 +32,32 @@ mod blur;
 mod features;
 mod history;
 mod noise;
+mod shore;
 mod stamp;
 mod storage;
 
 #[cfg(feature = "gpu")]
 pub(crate) use blur::Blur;
 pub use noise::{
-    COAST_DETAIL, COAST_EDGE, COAST_GAIN, COAST_OCTAVES, COAST_SPREAD, FJORD_HALO, FJORD_HEAD,
-    FJORD_ISLANDS, FJORD_WALL, FJORD_WALL_OCTAVES, FJORD_WALL_SCALE, NOISE_OCTAVES, NOISE_RELIEF_M,
-    SHAPE_BEND, talus_levels,
+    COAST_DETAIL, COAST_GAIN, COAST_OCTAVES, NOISE_OCTAVES, NOISE_RELIEF_M, SHAPE_BEND,
+    talus_levels,
 };
 use noise::{
     COVERAGE_BAND, COVERAGE_REACH, COVERAGE_SAMPLES, SMALL_BRUSH, SMALL_BRUSH_SAMPLES, lines_at,
     push_offset, texel_index, warp_offset,
 };
 #[cfg(test)]
-use noise::{WARP_MARGIN, coast_level, noise_octaves};
+use noise::{WARP_MARGIN, noise_octaves};
 pub(crate) use noise::{
-    brush_rect, coast_gain, coast_target, falloff, floor, fractal, fractal_with, hash,
+    brush_rect, coast_gain, coast_noise, coast_step, coast_target, falloff, floor, fractal, hash,
     inlet_curves, mode_octaves, noise_relief, noise3, noise3x, shape_level, terrace_level,
     uplift_rate,
 };
 #[cfg(feature = "gpu")]
 pub(crate) use noise::{grain_axis, inlet_ring};
+#[cfg(feature = "gpu")]
+pub(crate) use shore::ShoreTile;
+pub(crate) use shore::{Shore, ShoreField};
 
 /// The side of a tile, in texels.
 pub const TILE_SIZE: usize = 256;
@@ -261,12 +265,14 @@ pub struct Stamp {
     /// mode, the height between two step levels, in 16-bit steps.
     pub level: u16,
     /// The largest change of the raise and lower modes, in 16-bit steps. In
-    /// the noise mode, the largest rise. In the warp mode, the largest offset
+    /// the noise mode, the largest rise. In the coastline mode, the largest
+    /// move of the shore toward the sea, in radians. In the warp mode, the largest offset
     /// as an angle, in radians. In the shape mode, the shape from -1 to 1.
     /// `stamp_plan` changes it to the bend of the curve, `SHAPE_BEND` to the
     /// power of the shape. In the paint mode, the opacity from 0 to 1.
     pub strength: f64,
-    /// The largest drop of the noise mode, in 16-bit steps.
+    /// The largest drop of the noise mode, in 16-bit steps. In the coastline
+    /// mode, the largest move of the shore toward the land, in radians.
     pub lower: f64,
     /// The steepest slope that the weather mode leaves, in 16-bit steps for
     /// each texel step. `talus_levels` gives it for an angle.
@@ -302,6 +308,8 @@ pub struct Stamp {
     pub channel: ChannelShape,
     /// The inlets of the coastline mode.
     pub inlet: Inlet,
+    /// The profile of the ground of the coastline mode, if it has one.
+    pub profile: Option<CoastProfile>,
     pub limits: Limits,
 }
 
@@ -335,6 +343,85 @@ pub struct Inlet {
     pub reach: f64,
 }
 
+/// The profile of one side of a coast: the height of the ground, or the depth
+/// of the sea floor, against the distance to the shore.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CoastSide {
+    /// The distance from the shore to the end of the profile, in radians.
+    pub width: f64,
+    /// The height above sea level or the depth below it where the curve is 1,
+    /// in 16-bit steps.
+    pub height: f64,
+    /// From the shore to the end of the profile.
+    pub curve: TaperCurve,
+}
+
+/// The profile that the coastline mode gives the ground. A side with none
+/// keeps its ground.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CoastProfile {
+    pub land: Option<CoastSide>,
+    pub sea: Option<CoastSide>,
+}
+
+/// A kind of coast that a profile can have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoastPreset {
+    /// Low land that rises gently, and a shallow sea floor.
+    Beach,
+    /// A cliff at the shore, and a sea floor that drops fast.
+    Cliffs,
+    /// A coastal plain, and a wide shelf with a slope to the deep floor.
+    Shelf,
+}
+
+/// The width in kilometers, the height in meters, and the curve of one side
+/// of a preset.
+pub type PresetSide = (f64, f64, TaperCurve);
+
+impl CoastPreset {
+    /// The land and the sea of the preset.
+    pub fn sides(self) -> [PresetSide; 2] {
+        let side =
+            |width: f64, height: f64, points: &[[f64; 2]]| (width, height, TaperCurve::new(points));
+        match self {
+            CoastPreset::Beach => [
+                side(40.0, 80.0, &[[0.0, 0.0], [0.4, 0.15], [0.75, 0.5]]),
+                side(60.0, 120.0, &[[0.0, 0.0], [0.3, 0.2], [0.7, 0.6]]),
+            ],
+            CoastPreset::Cliffs => [
+                side(15.0, 250.0, &[[0.0, 0.6], [0.3, 0.85]]),
+                side(20.0, 150.0, &[[0.0, 0.25], [0.4, 0.7]]),
+            ],
+            CoastPreset::Shelf => [
+                side(60.0, 100.0, &[[0.0, 0.0], [0.5, 0.3]]),
+                side(
+                    160.0,
+                    2500.0,
+                    &[[0.0, 0.0], [0.5, 0.04], [0.65, 0.08], [0.8, 0.45]],
+                ),
+            ],
+        }
+    }
+}
+
+impl CoastSide {
+    /// A side on a world with a radius of `world_km`.
+    pub fn new(
+        width_km: f64,
+        height_m: f64,
+        curve: TaperCurve,
+        world_km: f64,
+        elevation: Elevation,
+    ) -> CoastSide {
+        CoastSide {
+            width: width_km / world_km,
+            height: height_m / elevation.meters_per_level(),
+            curve,
+        }
+    }
+}
+
 /// The drained area where an inlet has the width of `Inlet::width`, in
 /// square kilometers.
 pub const INLET_REFERENCE_KM2: f64 = 1.0e5;
@@ -344,7 +431,7 @@ pub const INLET_REFERENCE_KM2: f64 = 1.0e5;
 pub const INLET_LEAST_WIDTH: f64 = 0.3;
 
 /// The default width of a ria, in kilometers.
-pub const RIA_WIDTH_KM: f64 = 3.0;
+pub const RIA_WIDTH_KM: f64 = 16.0;
 
 /// The default depth of a ria, in meters.
 pub const RIA_DEPTH_M: f64 = 60.0;
@@ -530,7 +617,7 @@ impl TexelRect {
 }
 
 /// The texels that one stamp can touch.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct StampPlan {
     /// The stamp, with the radius inside the limits of the brush.
     pub stamp: Stamp,
@@ -541,6 +628,8 @@ pub struct StampPlan {
     pub reach: usize,
     /// The elevation range of the heightmap.
     pub elevation: Elevation,
+    /// The shore of a coastline stamp.
+    pub(crate) shore: Option<Arc<ShoreField>>,
 }
 
 /// The texels of one tile. A snapshot shares it, and the first write after
@@ -673,6 +762,8 @@ pub struct Heightmap {
     /// The `inlet_curves` of the bins of the stroke, for the inlets and the
     /// reference area of the channels of its coastline stamps.
     inlet_near: InletNear,
+    /// The shore at the start of the stroke, for its coastline stamps.
+    shore: shore::ShoreCache,
     /// The rock layers under the ground. `None`: they are off.
     rock: Option<RockMap>,
     /// The rock at the last `clear_changes`.

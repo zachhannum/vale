@@ -184,7 +184,7 @@ table! {
     Scarp => Case { tolerance: 2, reach: 2.0, ..plain(Pass::Scarp, Ground::Sea) },
     Coastline => Case {
         settings: |brush| {
-            (brush.coast_land_m, brush.coast_sea_m) = (1000.0, 1000.0);
+            (brush.coast_land_km, brush.coast_sea_km) = (60.0, 60.0);
             brush.set_inlet_kind(InletKind::Ria);
         },
         tolerance: 8,

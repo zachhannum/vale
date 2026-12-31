@@ -113,6 +113,7 @@ fn uplift(map: &mut Heightmap, seed: u32, k: u32) {
             grain: 0.0,
             channel: ChannelShape::default(),
             inlet: Inlet::default(),
+            profile: None,
             limits: Limits::default(),
         };
         map.stamp(&stamp);

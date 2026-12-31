@@ -822,6 +822,7 @@ pub fn basin_until(
                 levels: [la, lm, lb],
                 areas: [wa, wm, wb],
                 plains: [0.0; 3],
+                chance: 0.0,
             });
         }
     }

@@ -93,9 +93,16 @@
 //! of 1,200 m,
 //! next to western Norway, and `fjordbase` is that coast before the stroke.
 //! The coasts have the rivers of the app: a channel map and a window of
-//! small rivers. The variables `SEA_LOOK_BAND` and `SEA_LOOK_FEATURE` set
-//! the largest change in meters and the largest feature in kilometers. The
-//! variables `SEA_LOOK_INLET_WIDTH`, `SEA_LOOK_INLET_DEPTH`, and
+//! small rivers. The variable `SEA_LOOK_PARTICLES` sets the number of steps
+//! of Erode with particles on the land before the stroke, 0 if it is not set. The variable `SEA_LOOK_MOVE` sets the largest move of the
+//! shore, 30 km if it is not set, and `SEA_LOOK_RADIUS` sets the brush
+//! radius, both in kilometers. The variable `SEA_LOOK_FEATURE` sets the
+//! largest feature in kilometers. If it is not set, the feature follows the
+//! brush radius, as in the app. The variable `SEA_LOOK_SLOPE` sets the slope
+//! of the coast in meters per kilometer, `SEA_LOOK_PROFILE` gives the
+//! ground the profile `beach`, `cliffs`, or `shelf`, and `SEA_LOOK_FLOW`
+//! sets the flow of each stamp, 0.3 if it is not set, as for a mouse in the
+//! app. The variables `SEA_LOOK_INLET_WIDTH`, `SEA_LOOK_INLET_DEPTH`, and
 //! `SEA_LOOK_INLET_REACH` set the width of the inlets in kilometers, and
 //! their depth and reach in meters. The variable `SEA_LOOK_DETAIL` sets the
 //! weight of each octave of the noise as a part of the octave before it.
@@ -128,28 +135,28 @@ use std::sync::Arc;
 
 use vale_terrain::math::{V3, add, angle, cross, lonlat_to_dir, normalize, scale};
 use vale_terrain::{
-    AbyssalHills, AbyssalStroke, CHANNEL_WIDTH_KM, ChainWork, ChannelShape, Elevation, Erosion,
-    FLOODPLAIN_KM, FarSide, HOTSPOT_CHAIN_AGE_MYR, HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM,
-    HOTSPOT_SPACING, HOTSPOT_SPEED_MM, Heightmap, Hotspot, HotspotLine, ISLANDS_HEIGHT_M,
-    ISLANDS_LAND, ISLANDS_RADIUS_KM, IslandErosion, IslandLine, Islands, LINE_SPACING, Limits,
-    MAX_RIDGE_RADIUS, Margin, MarginStroke, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_RATE, Patch,
-    PenPlace, Plateau, PlateauStroke, Rain, RangeMode, Ridge, RidgeLine, SCARP_DROP_M,
-    SCARP_WIDTH_KM, SEAMOUNT_RATE, SWELL_REACH, Scarp, ScarpStroke, SeamountStroke, Seamounts,
-    TRENCH_LINE_RADIUS, Trench, TrenchLine, TrenchMargin, TrenchSide, Window, WindowHeights,
-    erode_islands, erode_margin, erode_trench, hotspot_windows, margin_window, refine_island,
-    trench_window,
+    AbyssalHills, AbyssalStroke, CHANNEL_WIDTH_KM, ChainWork, ChannelShape, CoastPreset,
+    CoastProfile, CoastSide, Elevation, Erosion, FLOODPLAIN_KM, FarSide, HOTSPOT_CHAIN_AGE_MYR,
+    HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM, HOTSPOT_SPACING, HOTSPOT_SPEED_MM, Heightmap, Hotspot,
+    HotspotLine, ISLANDS_HEIGHT_M, ISLANDS_LAND, ISLANDS_RADIUS_KM, IslandErosion, IslandLine,
+    Islands, LINE_SPACING, Limits, MAX_RIDGE_RADIUS, Margin, MarginStroke, PLATEAU_AGE_MYR,
+    PLATEAU_HEIGHT_M, PLATEAU_RATE, Patch, PenPlace, Plateau, PlateauStroke, Rain, RangeMode,
+    Ridge, RidgeLine, SCARP_DROP_M, SCARP_WIDTH_KM, SEAMOUNT_RATE, SWELL_REACH, Scarp, ScarpStroke,
+    SeamountStroke, Seamounts, TRENCH_LINE_RADIUS, Trench, TrenchLine, TrenchMargin, TrenchSide,
+    Window, WindowHeights, erode_islands, erode_margin, erode_trench, hotspot_windows,
+    margin_window, refine_island, trench_window,
 };
 use vale_terrain::{
     CoarseHeights, FJORD_DEPTH_M, FJORD_REACH_M, FJORD_WIDTH_KM, FlowMap, Inlet, InletKind,
     RIA_DEPTH_M, RIA_REACH_M, RIA_WIDTH_KM, window_channels,
 };
+use vale_terrain::{ErodeBrush, Mode, ParticleBrush, ParticleSettings, Stamp};
 use vale_terrain::{
     ISLAND_FOLLOW, Island, IslandArea, erode_island, island_fine_window, island_window,
 };
 use vale_terrain::{
     MOUNTAINS_HEIGHT_M, MountainArea, Mountains, erode_mountains, mountains_window,
 };
-use vale_terrain::{Mode, Stamp};
 
 /// The radius of the world, in kilometers.
 const KM: f64 = 6371.0;
@@ -165,6 +172,8 @@ const CHAIN_CELL_M: f64 = 6020.0;
 const SIZE: usize = 512;
 const HARDNESS: f64 = 0.3;
 const FLOW: f64 = 1.0;
+/// The flow of a stamp of the Coastline mode that a mouse paints in the app.
+const COAST_FLOW: f64 = 0.3;
 /// The erosion setting of the app.
 const EROSION: f64 = 0.5;
 /// The spacing of the stamps of the stamp modes, as a part of the radius.
@@ -622,6 +631,7 @@ const COAST_WINDOW_CELLS: usize = 1024;
 /// `shape`, between -600 m and the top of `shape`.
 fn slope_coast_map(shape: &CoastShape) -> Heightmap {
     let mut map = flat(shape.top_m);
+    let slope = env_or("SEA_LOOK_SLOPE", shape.slope);
     let (f0, x0, y0) = map.texel_of(at(-1100.0, -1100.0));
     let (_, x1, y1) = map.texel_of(at(1100.0, 1100.0));
     let c = lonlat_to_dir(0.0, 0.0);
@@ -634,7 +644,7 @@ fn slope_coast_map(shape: &CoastShape) -> Heightmap {
                 vale_terrain::math::dot(p, e) * KM,
                 vale_terrain::math::dot(p, nn) * KM,
             );
-            let m = (shape.slope * coast_north(east, north)).clamp(-600.0, shape.top_m);
+            let m = (slope * coast_north(east, north)).clamp(-600.0, shape.top_m);
             map.set(f0, x, y, elev().level(m));
         }
     }
@@ -642,19 +652,19 @@ fn slope_coast_map(shape: &CoastShape) -> Heightmap {
 }
 
 /// One stroke of the Coastline mode along the coast of `slope_coast_map`,
-/// with inlets of a kind. The variables `SEA_LOOK_BAND` and
-/// `SEA_LOOK_FEATURE` set the largest change in meters, 300 if not set, and
-/// the largest feature in kilometers, 80 if not set. The variables
+/// with inlets of a kind. The variables `SEA_LOOK_MOVE`,
+/// `SEA_LOOK_RADIUS`, and `SEA_LOOK_FEATURE` set the largest move of the
+/// shore, the brush radius, and the largest feature in kilometers. The variables
 /// `SEA_LOOK_INLET_WIDTH`, `SEA_LOOK_INLET_DEPTH`, and `SEA_LOOK_INLET_REACH`
 /// set the width of the inlets in kilometers and their depth and reach in
 /// meters, with the defaults of the kind if not set.
 fn coastline(seed: u32, mut map: Heightmap, kind: InletKind) -> Heightmap {
     let var =
         |name: &str, default: f64| std::env::var(name).map_or(default, |v| v.parse().unwrap());
-    let band_m = var("SEA_LOOK_BAND", 300.0);
-    let feature_km = var("SEA_LOOK_FEATURE", 80.0);
+    let move_km = var("SEA_LOOK_MOVE", 30.0);
+    let brush_km = var("SEA_LOOK_RADIUS", BRUSH_KM);
+    let feature_km = var("SEA_LOOK_FEATURE", (0.4 * brush_km).max(move_km));
     let detail = var("SEA_LOOK_DETAIL", 0.0);
-    let band = band_m / elev().meters_per_level();
     let (width, depth, reach) = match kind {
         InletKind::Fjord => (FJORD_WIDTH_KM, FJORD_DEPTH_M, FJORD_REACH_M),
         _ => (RIA_WIDTH_KM, RIA_DEPTH_M, RIA_REACH_M),
@@ -667,7 +677,19 @@ fn coastline(seed: u32, mut map: Heightmap, kind: InletKind) -> Heightmap {
         KM,
         elev(),
     );
-    let radius = BRUSH_KM / KM;
+    // The preset of the profile, if the variable names one.
+    let profile = std::env::var("SEA_LOOK_PROFILE").ok().map(|name| {
+        let preset = match name.as_str() {
+            "beach" => CoastPreset::Beach,
+            "cliffs" => CoastPreset::Cliffs,
+            "shelf" => CoastPreset::Shelf,
+            _ => panic!("no profile `{name}`"),
+        };
+        let side = |(width, height, curve)| CoastSide::new(width, height, curve, KM, elev());
+        let [land, sea] = preset.sides().map(|s| Some(side(s)));
+        CoastProfile { land, sea }
+    });
+    let radius = brush_km / KM;
     let line: Vec<(f64, f64)> = (-12..=12)
         .map(|i| {
             let east = 100.0 * f64::from(i);
@@ -680,11 +702,11 @@ fn coastline(seed: u32, mut map: Heightmap, kind: InletKind) -> Heightmap {
             center,
             radius,
             hardness: HARDNESS,
-            flow: FLOW,
+            flow: env_or("SEA_LOOK_FLOW", COAST_FLOW),
             mode: Mode::Coastline,
             level: 0,
-            strength: band,
-            lower: band,
+            strength: move_km / KM,
+            lower: move_km / KM,
             talus: 0.0,
             scale: feature_km / KM,
             seed,
@@ -695,6 +717,7 @@ fn coastline(seed: u32, mut map: Heightmap, kind: InletKind) -> Heightmap {
             grain: 0.0,
             channel: ChannelShape::default(),
             inlet,
+            profile,
             limits: Limits::default(),
         });
     }
@@ -709,6 +732,35 @@ fn coastline(seed: u32, mut map: Heightmap, kind: InletKind) -> Heightmap {
     );
     map.end_stroke();
     map
+}
+
+/// Strokes of Erode with particles along the land of `slope_coast_map`.
+fn erode_coast(map: &mut Heightmap) {
+    let t = std::time::Instant::now();
+    map.begin_stroke();
+    let window = Window::centered(at(0.0, 40.0), FACE, 1, COAST_WINDOW_CELLS);
+    let mut erosion = Erosion::window_alone(&WindowHeights::new(map, window));
+    erosion.set_branching(1, 0.5);
+    let brushes: Vec<ErodeBrush> = (-6..=6)
+        .flat_map(|i| [40.0, 140.0].map(|north| (80.0 * f64::from(i), north)))
+        .map(|(east, north)| ErodeBrush {
+            center: at(east, north),
+            radius: 170.0 / KM,
+            hardness: 0.4,
+            flow: 1.0,
+        })
+        .collect();
+    let particles = ParticleBrush {
+        settings: ParticleSettings::default(),
+        world_km: KM,
+        runs: 4,
+    };
+    for _ in 0..env_or("SEA_LOOK_PARTICLES", 0.0) as usize {
+        let step = erosion.particle_step(&brushes, &particles);
+        map.erode(&step);
+    }
+    map.end_stroke();
+    eprintln!("particles {:.2} s", t.elapsed().as_secs_f64());
 }
 
 /// The ring of the land of `slope_coast_map`, 5 km inside the coast, out
@@ -1887,6 +1939,9 @@ impl Strokes {
     fn valley_coast(&self, shape: CoastShape) -> Heightmap {
         let base = slope_coast_map(&shape);
         let mut map = self.mountains_on(base, &[coast_land_ring()], shape.height_m, 0);
+        if env_or("SEA_LOOK_PARTICLES", 0.0) > 0.0 {
+            erode_coast(&mut map);
+        }
         let t = std::time::Instant::now();
         let flow = FlowMap::new(&CoarseHeights::new(&map));
         map.set_channels(Some(Arc::new(flow.channels(KM))));

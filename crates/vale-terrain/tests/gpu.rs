@@ -5,17 +5,17 @@ use std::sync::{Arc, OnceLock, mpsc};
 use vale_terrain::math::{V3, add, angle, arc_motion, cross, dot, lonlat_to_dir, normalize, scale};
 use vale_terrain::{
     AbyssalHills, AbyssalStroke, BandEdges, BasinLine, BasinSpec, CHANNEL_WIDTHS_KM, ChannelMap,
-    ChannelShape, ChannelWindow, CoarseHeights, Elevation, ErodeBrush, ErodeStep, Erosion, FACES,
-    FIELD_WGSL, FLOODPLAINS_KM, FlowMap, GROUP_STAMPS, GpuHeightmap, GpuParticles, GpuPyramid,
-    GpuTiles, Heightmap, Hotspot, HotspotLine, HotspotPlan, Inlet, InletKind, LINE_SEGMENTS,
-    LINE_SPACING, Land, LandStroke, Limits, LinePlan, Margin, MarginStroke, Mode, Momentum,
-    OuterFlow, ParticleSettings, Particles, PenPlace, Plateau, PlateauStroke, Pyramid, RIDGE_SLOTS,
-    Rain, RangeLine, RangeMode, RangePlan, RangeSpec, Readback, Ridge, RidgeLine, RidgePlan,
-    RunWater, SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp, ScarpStroke, SeamountStroke, Seamounts, Stamp,
-    StampPlan, StrokeLine, TILE_SIZE, TILES_WGSL, TILT_ANGLE, TILT_DIRECTION, TILT_EROSION,
-    TILT_HEIGHT_M, TexelRect, Tilt, TiltArea, Trench, TrenchLine, TrenchMargin, TrenchPlan,
-    TrenchSide, WINDOW_CELLS, Window, WindowHeights, basin_until, channel_map, face_dir,
-    pyramid_layout, tiles_layout, window_channels,
+    ChannelShape, ChannelWindow, CoarseHeights, CoastProfile, CoastSide, Elevation, ErodeBrush,
+    ErodeStep, Erosion, FACES, FIELD_WGSL, FLOODPLAINS_KM, FlowMap, GROUP_STAMPS, GpuHeightmap,
+    GpuParticles, GpuPyramid, GpuTiles, Heightmap, Hotspot, HotspotLine, HotspotPlan, Inlet,
+    InletKind, LINE_SEGMENTS, LINE_SPACING, Land, LandStroke, Limits, LinePlan, Margin,
+    MarginStroke, Mode, Momentum, OuterFlow, ParticleSettings, Particles, PenPlace, Plateau,
+    PlateauStroke, Pyramid, RIDGE_SLOTS, Rain, RangeLine, RangeMode, RangePlan, RangeSpec,
+    Readback, Ridge, RidgeLine, RidgePlan, RunWater, SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp,
+    ScarpStroke, SeamountStroke, Seamounts, Stamp, StampPlan, StrokeLine, TILE_SIZE, TILES_WGSL,
+    TILT_ANGLE, TILT_DIRECTION, TILT_EROSION, TILT_HEIGHT_M, TaperCurve, TexelRect, Tilt, TiltArea,
+    Trench, TrenchLine, TrenchMargin, TrenchPlan, TrenchSide, WINDOW_CELLS, Window, WindowHeights,
+    basin_until, channel_map, face_dir, pyramid_layout, tiles_layout, window_channels,
 };
 
 /// The largest difference between a GPU level and a CPU level after raise,
@@ -293,6 +293,7 @@ fn stamp(center: V3, radius: f64, hardness: f64, mode: Mode) -> Stamp {
         channel: vale_terrain::ChannelShape::default(),
         invert: false,
         inlet: vale_terrain::Inlet::default(),
+        profile: None,
         limits: Limits::default(),
     }
 }
@@ -2747,21 +2748,22 @@ fn gpu_push_leaves_flat_ground_flat() {
     assert!(levels(&cpu).iter().all(|&l| l == 30000));
 }
 
-/// Ground that rises and falls by 1000 levels around sea level.
+/// Ground that rises and falls by 1000 levels around sea level, with a shore
+/// near each place.
 fn coastline_ground(n: usize) -> Heightmap {
     let sea = f64::from(Elevation::default().sea_level());
     ground(n, |d| {
-        let hill = 700.0 * (9.0 * d[0] + 1.0).sin() * (7.0 * d[1]).cos();
-        (sea + hill + 300.0 * (11.0 * d[2] + d[0]).sin()).round() as u16
+        let hill = 700.0 * (70.0 * d[0] + 1.0).sin() * (60.0 * d[1]).cos();
+        (sea + hill + 300.0 * (80.0 * d[2] + d[0]).sin()).round() as u16
     })
 }
 
-/// A coastline stamp with a band of 2000 levels.
+/// A coastline stamp that moves the shore by a part of its radius.
 fn coastline(center: V3, radius: f64, hardness: f64) -> Stamp {
     Stamp {
-        strength: 2000.0,
-        lower: 1500.0,
-        scale: radius,
+        strength: 0.3 * radius,
+        lower: 0.2 * radius,
+        scale: 0.5 * radius,
         seed: 11,
         ..stamp(center, radius, hardness, Mode::Coastline)
     }
@@ -2789,6 +2791,57 @@ fn gpu_coastline_matches_cpu_for_one_stamp() {
                      the difference is {difference}"
                 );
             }
+        }
+    }
+}
+
+/// The stamp with a cliff on the land and a shelf in the sea.
+fn with_profile(stamp: Stamp) -> Stamp {
+    let side = |width: f64, height: f64, points: &[[f64; 2]]| CoastSide {
+        width: width * stamp.radius,
+        height,
+        curve: TaperCurve::new(points),
+    };
+    Stamp {
+        profile: Some(CoastProfile {
+            land: Some(side(0.5, 1200.0, &[[0.0, 0.6], [0.3, 0.85]])),
+            sea: Some(side(0.8, 6000.0, &[[0.0, 0.0], [0.6, 0.1]])),
+        }),
+        ..stamp
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_coastline_profile_matches_cpu() {
+    for (place, lon, lat) in WARP_PLACES {
+        let center = lonlat_to_dir(lon, lat);
+        for moves in [0.0, 1.0] {
+            let stamp = with_profile(coastline(center, 0.12, 0.5));
+            let stamp = Stamp {
+                flow: 0.4,
+                strength: moves * stamp.strength,
+                lower: moves * stamp.lower,
+                ..stamp
+            };
+            let mut plain = coastline_ground(256);
+            run(
+                &mut plain,
+                &[Stamp {
+                    profile: None,
+                    ..stamp
+                }; 6],
+            );
+            let mut cpu = coastline_ground(256);
+            let difference = run(&mut cpu, &[stamp; 6]).difference;
+            assert!(
+                changes(&levels(&plain), &levels(&cpu)) > 100,
+                "{place}: no profile"
+            );
+            assert!(
+                difference <= NOISE_STROKE_TOLERANCE,
+                "profile at the {place}, moves {moves}: the difference is {difference}"
+            );
         }
     }
 }
@@ -2918,6 +2971,7 @@ fn without_inlets(map: &Heightmap, stamp: &Stamp) -> Vec<u16> {
     let mut map = map.snapshot();
     map.stamp(&Stamp {
         inlet: Inlet::default(),
+        profile: None,
         ..*stamp
     });
     levels(&map)

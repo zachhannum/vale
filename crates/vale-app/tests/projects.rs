@@ -188,6 +188,7 @@ fn paint(map: &mut Heightmap) {
         channel: vale_terrain::ChannelShape::default(),
         invert: false,
         inlet: vale_terrain::Inlet::default(),
+        profile: None,
         limits: Limits::default(),
     });
     assert!(map.end_stroke());
