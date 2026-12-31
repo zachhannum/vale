@@ -1321,11 +1321,16 @@ impl Project {
     }
 
     /// Adds a set of rock layers. It gets the first free name of the form
-    /// "Ridges", "Ridges 2", and so on. A change of a set is not an edit, so it gets no
+    /// "Ridges", "Ridges 2", and so on, which is not in `reserved`. A change of a set is not an edit, so it gets no
     /// undo step. A set with no layers is not valid.
-    pub fn add_rock_set(&mut self, name: &str, layers: Vec<RockSetLayer>) -> Uuid {
+    pub fn add_rock_set(
+        &mut self,
+        name: &str,
+        layers: Vec<RockSetLayer>,
+        reserved: &[&str],
+    ) -> Uuid {
         assert!(!layers.is_empty(), "a set of rock has a layer");
-        let taken = |n: &str| self.rock_sets.iter().any(|s| s.name == n);
+        let taken = |n: &str| reserved.contains(&n) || self.rock_sets.iter().any(|s| s.name == n);
         let names = std::iter::once(name.to_owned()).chain((2..).map(|n| format!("{name} {n}")));
         let name = (names.into_iter().find(|n| !taken(n))).expect("a number is free");
         let id = Uuid::new_v4();

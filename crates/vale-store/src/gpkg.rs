@@ -6658,9 +6658,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut project = Project::new(World::default());
         let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
-        let first = project.add_rock_set("Ridges", vec![rock_layer(260.0, 0.05)]);
+        let first = project.add_rock_set("Ridges", vec![rock_layer(260.0, 0.05)], &[]);
         let layers = vec![rock_layer(400.0, 1.0), rock_layer(1000.0, 0.12)];
-        let second = project.add_rock_set("Ridges", layers.clone());
+        let second = project.add_rock_set("Ridges", layers.clone(), &[]);
         file.save(&project).unwrap();
         // A change of a set is not an edit.
         assert!(!file.can_undo());
@@ -6699,7 +6699,7 @@ mod tests {
         file.save(&project).unwrap();
         file.undo().unwrap().unwrap();
         let mut project = file.project().clone();
-        let id = project.add_rock_set("Ridges", vec![rock_layer(260.0, 0.05)]);
+        let id = project.add_rock_set("Ridges", vec![rock_layer(260.0, 0.05)], &[]);
         file.save(&project).unwrap();
         assert!(!file.can_undo() && file.can_redo());
         file.redo().unwrap().unwrap();
