@@ -834,6 +834,22 @@ impl UpliftRate {
     }
 }
 
+/// The part of its strength that an uplift stamp has at a unit direction, on
+/// a heightmap of `face_size`. The relief has no effect on it.
+pub fn uplift_shape(p: V3, stamp: &Stamp, face_size: usize) -> f64 {
+    let k = dot(p, stamp.center).clamp(-1.0, 1.0).acos() / stamp.radius;
+    if k >= 1.0 {
+        return 0.0;
+    }
+    let stamp = Stamp {
+        relief: 0.0,
+        ..*stamp
+    };
+    let octaves = mode_octaves(Mode::Uplift, stamp.scale, face_size);
+    let circle = falloff(k, stamp.hardness.clamp(0.0, 0.999));
+    circle * UpliftRate::new(p, &stamp, octaves).at(p, &stamp)
+}
+
 /// The number of octaves of a stamp of `mode`, as `noise_octaves` gives
 /// them. The coastline mode has up to `COAST_OCTAVES`.
 pub(crate) fn mode_octaves(mode: Mode, scale: f64, n: usize) -> u32 {

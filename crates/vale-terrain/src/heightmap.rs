@@ -40,7 +40,7 @@ mod storage;
 pub(crate) use blur::Blur;
 pub use noise::{
     COAST_DETAIL, COAST_GAIN, COAST_OCTAVES, NOISE_OCTAVES, NOISE_RELIEF_M, SHAPE_BEND,
-    talus_levels,
+    talus_levels, uplift_shape,
 };
 use noise::{
     COVERAGE_BAND, COVERAGE_REACH, COVERAGE_SAMPLES, SMALL_BRUSH, SMALL_BRUSH_SAMPLES, lines_at,
