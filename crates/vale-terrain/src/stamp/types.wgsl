@@ -165,6 +165,7 @@ const SHORE_PROFILE = 5u;
 const SHORE_SLOTS = 7u + 2u * (PROFILE_PARTS + 1u);
 const PROFILE_NOISE = 0.3;
 const PROFILE_FADE = 0.6;
+const PROFILE_FREE = 0.3;
 
 // The same number as `WARP_MARGIN` in `heightmap/noise.rs`.
 const WARP_MARGIN = 3.0;

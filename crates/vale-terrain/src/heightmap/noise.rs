@@ -270,6 +270,9 @@ pub(crate) const PROFILE_NOISE: f64 = 0.3;
 /// The part of the width of a side where the profile starts to go over into
 /// the ground of the start of the stroke.
 const PROFILE_FADE: f64 = 0.6;
+/// The part of the width where the profile starts to stop at the old ground. So
+/// its end does not make a trench in the sea floor or a wall on the land.
+const PROFILE_FREE: f64 = 0.3;
 
 /// The level after the profile of the coast. `level` is the result of
 /// `coast_level` for the same `shift`, and `value` is the noise from -1 to 1.
@@ -293,15 +296,12 @@ fn coast_profile(
     if x >= 1.0 {
         return level;
     }
-    let height = profile.height(side, x);
-    let goal = if side == 0 { height } else { -height };
+    let old = (level - sea).abs();
+    let goal = profile.height(side, x);
+    let goal = goal + (goal.min(old) - goal) * smoothstep(x, PROFILE_FREE, PROFILE_FADE);
     let weight = 1.0 - smoothstep(x, PROFILE_FADE, 1.0);
-    let height = level - sea + (goal - (level - sea)) * weight;
-    sea + if side == 0 {
-        height.max(0.0)
-    } else {
-        height.min(-1.0)
-    }
+    let height = old + (goal - old) * weight;
+    sea + if side == 0 { height } else { -height.max(1.0) }
 }
 
 /// The largest ratio between the slopes of the land and of the sea floor in

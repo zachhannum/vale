@@ -669,11 +669,12 @@ fn coast_profile(level: f32, shore: vec4<f32>, shift: f32, value: f32) -> f32 {
     let first = table + SHORE_PROFILE + 2u + side * (PROFILE_PARTS + 1u) + i;
     let a = bitcast<f32>(window_index[first]);
     let b = bitcast<f32>(window_index[first + 1u]);
-    let depth = a + (b - a) * (at - f32(i));
-    let goal = select(-depth, depth, side == 0u);
+    let old = abs(level - sea);
+    var goal = a + (b - a) * (at - f32(i));
+    goal += (min(goal, old) - goal) * smooth_between(PROFILE_FREE, PROFILE_FADE, x);
     let weight = 1.0 - smooth_between(PROFILE_FADE, 1.0, x);
-    let height = level - sea + (goal - (level - sea)) * weight;
-    return sea + select(min(height, -1.0), max(height, 0.0), side == 0u);
+    let height = old + (goal - old) * weight;
+    return sea + select(-max(height, 1.0), height, side == 0u);
 }
 
 // The largest ratio between the slopes of the land and of the sea floor in
