@@ -152,11 +152,28 @@ const INLET_REFERENCE = 0.1;
 const INLET_LEAST_WIDTH = 0.3;
 const FJORD = 2u;
 // The head, the wall, and the floor of an `InletShape`.
-const RIA_SHAPE = vec3<f32>(0.35, 1.0, 0.35);
+const RIA_SHAPE = vec3<f32>(0.3, 0.8, 0.35);
 const FJORD_SHAPE = vec3<f32>(0.15, 0.7, 0.6);
 // The relief and the rise of an `InletShape`.
-const RIA_RELIEF = vec2<f32>(0.8, 6.0);
+const RIA_RELIEF = vec2<f32>(0.5, 2.0);
 const FJORD_RELIEF = vec2<f32>(0.45, 1.5);
+// The same numbers as those of `coast_islands` in `heightmap/noise.rs`.
+const ISLAND_BELT = 4.0;
+const SKERRY_SCALE = 1.6;
+const STRAIT_SCALE = 2.8;
+const ISLAND_PATCH_SCALE = 8.0;
+const ISLAND_PATCH = vec2<f32>(-0.45, 0.05);
+const SKERRY_LEAST = -0.1;
+const SKERRY_FADE = 0.22;
+const SKERRY_PATCH = 0.3;
+const SKERRY_HEIGHT = 0.8;
+const STRAIT_WIDTH = 0.18;
+const STRAIT_FULL = 0.04;
+const SKERRY_OCTAVES = 6u;
+const STRAIT_OCTAVES = 4u;
+const SKERRY_SALT = 0x2c91b6e3u;
+const STRAIT_SALTS = vec2<u32>(0x71d40f59u, 0x18abe327u);
+const ISLAND_PATCH_SALT = 0x4be6529du;
 // The same numbers as `NO_TABLE` and `NO_SHORE` in `gpu.rs`.
 const NO_TABLE = 0xffffffffu;
 const NO_SHORE = 0xffffffffu;

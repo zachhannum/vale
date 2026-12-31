@@ -1,6 +1,7 @@
 //! The tests of the coastline mode and its inlets.
 
 use super::*;
+use crate::heightmap::noise::{ISLAND_BELT, coast_islands};
 
 /// The largest move of the shore by the stamps of `coast_stamp`, in texel
 /// steps: toward the sea and toward the land.
@@ -333,15 +334,36 @@ fn a_coastline_stamp_with_no_inlets_or_no_rivers_keeps_its_result() {
     let mut none = valley();
     none.stamp(&stamp);
     assert!(face_levels(&none) == face_levels(&plain));
-    for kind in [InletKind::Ria, InletKind::Fjord] {
-        let mut map = valley();
-        map.set_channels(None);
-        map.stamp(&Stamp {
-            inlet: test_inlet(kind),
-            ..stamp
-        });
-        assert!(face_levels(&map) == face_levels(&plain), "{kind:?}");
+    // Fjords also have islands, and those need no river.
+    let mut map = valley();
+    map.set_channels(None);
+    map.stamp(&Stamp {
+        inlet: test_inlet(InletKind::Ria),
+        ..stamp
+    });
+    assert!(face_levels(&map) == face_levels(&plain));
+}
+
+#[test]
+fn islands_rise_near_the_shore_and_never_in_an_inlet() {
+    let stamp = inlet_stamp(InletKind::Fjord, -28.0, 0.2);
+    let sea = f64::from(Elevation::default().sea_level());
+    let width = stamp.inlet.width;
+    let (mut islands, mut straits) = (0, 0);
+    for i in 0..4000 {
+        let p = lonlat_to_dir(-40.0 + 0.3 * f64::from(i % 80), 0.3 * f64::from(i / 80));
+        let at = |level: f64, distance: f64, closed: f64| {
+            coast_islands(level, sea, distance, closed, &stamp, p)
+        };
+        let floor = sea - 10.0;
+        islands += usize::from(at(floor, -width, 0.0) > sea);
+        straits += usize::from(at(sea + 10.0, 0.5 * width, 0.0) < sea);
+        assert!(at(floor, -width, 1.0) <= floor, "an island closes an inlet");
+        let far = ISLAND_BELT * width;
+        assert_eq!(at(floor, -far, 0.0), floor);
+        assert_eq!(at(sea + 10.0, far, 0.0), sea + 10.0);
     }
+    assert!(islands > 0 && straits > 0, "{islands}, {straits}");
 }
 
 #[test]

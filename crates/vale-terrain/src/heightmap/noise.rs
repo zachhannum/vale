@@ -372,10 +372,10 @@ struct InletShape {
 }
 
 const RIA: InletShape = InletShape {
-    head: 0.35,
-    wall: 1.0,
-    relief: 0.8,
-    rise: 6.0,
+    head: 0.3,
+    wall: 0.8,
+    relief: 0.5,
+    rise: 2.0,
     floor: 0.35,
     flare: 2,
 };
@@ -391,8 +391,8 @@ const FJORD: InletShape = InletShape {
 
 /// The target level of a coastline stamp at the texel at `p`, with the
 /// fractal noise `value` and the inlets of the curves `near` of `lines`. The
-/// noise moves the shore, the profile shapes the ground, and then each inlet cuts it. `texel` is the
-/// angle of one texel step.
+/// noise moves the shore, the profile shapes the ground, and then each inlet
+/// cuts it. Fjords also get islands. `texel` is the angle of one texel step.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn coast_target(
     start: f64,
@@ -416,8 +416,14 @@ pub(crate) fn coast_target(
     } else {
         stamp.lower
     };
+    let islands = |level: f64, shift: f64, closed: f64| match shore {
+        Some(shore) if stamp.inlet.kind == InletKind::Fjord => {
+            coast_islands(level, sea, shore.distance + shift, closed, stamp, p)
+        }
+        _ => level,
+    };
     let Some((lines, near)) = lines else {
-        return level_at(size * part);
+        return islands(level_at(size * part), size * part, 0.0);
     };
     let inlet = &stamp.inlet;
     let shape = match inlet.kind {
@@ -473,7 +479,96 @@ pub(crate) fn coast_target(
         part
     };
     let level = level_at(size * part);
-    level.min((level - (start - floor)).max(floor))
+    let level = level.min((level - (start - floor)).max(floor));
+    islands(level, size * part, most.max(open))
+}
+
+/// The distance from the shore where a coast with fjords has islands, as a
+/// multiple of the width of the fjords.
+pub(super) const ISLAND_BELT: f64 = 4.0;
+
+/// The sizes of the largest features of the noise of the skerries, of the
+/// straits, and of the stretches of coast with islands, as multiples of the
+/// width of the fjords.
+const SKERRY_SCALE: f64 = 1.6;
+const STRAIT_SCALE: f64 = 2.8;
+const ISLAND_PATCH_SCALE: f64 = 8.0;
+
+/// The noise values where a stretch of coast starts to have islands and
+/// where it has all of them.
+const ISLAND_PATCH: [f64; 2] = [-0.45, 0.05];
+
+/// The noise that a skerry needs to rise from the sea beside the shore, and
+/// how much more it needs at the edge of the belt and on a stretch of coast
+/// with no islands.
+const SKERRY_LEAST: f64 = -0.1;
+const SKERRY_FADE: f64 = 0.22;
+const SKERRY_PATCH: f64 = 0.3;
+
+/// The height of a skerry for a noise value of 1, as a part of the depth of
+/// the fjords.
+const SKERRY_HEIGHT: f64 = 0.8;
+
+/// The noise value at the wall of a strait beside the shore.
+const STRAIT_WIDTH: f64 = 0.18;
+/// A strait with its wall below this noise value is shallower.
+const STRAIT_FULL: f64 = 0.04;
+
+const SKERRY_OCTAVES: u32 = 6;
+const STRAIT_OCTAVES: u32 = 4;
+const SKERRY_SALT: u32 = 0x2c91_b6e3;
+const STRAIT_SALTS: [u32; 2] = [0x71d4_0f59, 0x18ab_e327];
+const ISLAND_PATCH_SALT: u32 = 0x4be6_529d;
+
+/// The level at `p` after the islands of a coast with fjords. `distance` is
+/// the distance to the new shore, above 0 on land. Skerries rise in the sea
+/// near the shore, and straits cut the outer land into islands. `closed` is
+/// how much of the texel an inlet has, from 0 to 1. No skerry rises there.
+pub(super) fn coast_islands(
+    level: f64,
+    sea: f64,
+    distance: f64,
+    closed: f64,
+    stamp: &Stamp,
+    p: V3,
+) -> f64 {
+    let inlet = &stamp.inlet;
+    let x = distance.abs() / (ISLAND_BELT * inlet.width);
+    if x >= 1.0 {
+        return level;
+    }
+    let noise = |scale: f64, salt: u32, octaves: u32| {
+        let of = Stamp {
+            scale: scale * inlet.width,
+            seed: stamp.seed ^ salt,
+            ridged: false,
+            invert: false,
+            grain: 0.0,
+            ..*stamp
+        };
+        fractal_with(p, &of, octaves, COAST_GAIN)
+    };
+    let patch = noise(ISLAND_PATCH_SCALE, ISLAND_PATCH_SALT, 1);
+    let patch = smoothstep(patch, ISLAND_PATCH[0], ISLAND_PATCH[1]);
+    if patch <= 0.0 {
+        return level;
+    }
+    let mut level = level;
+    if distance <= 0.0 {
+        let least = SKERRY_LEAST + SKERRY_FADE * x + SKERRY_PATCH * (1.0 - patch) + closed;
+        let rise = noise(SKERRY_SCALE, SKERRY_SALT, SKERRY_OCTAVES) - least;
+        level = level.max(sea + SKERRY_HEIGHT * inlet.depth * rise);
+    }
+    // Two sets of lines cross, so the straits make a net.
+    let line = noise(STRAIT_SCALE, STRAIT_SALTS[0], STRAIT_OCTAVES)
+        .abs()
+        .min(noise(STRAIT_SCALE, STRAIT_SALTS[1], STRAIT_OCTAVES).abs());
+    // The straits end sooner on land, so they do not make closed ponds.
+    let fade = if distance > 0.0 { 1.0 - x } else { 1.0 };
+    let wall = STRAIT_WIDTH * patch * (1.0 - x) * fade;
+    let cut = (1.0 - smoothstep(line, 0.4 * wall, wall)) * (wall / STRAIT_FULL).min(1.0);
+    let bottom = sea - INLET_GAP * inlet.depth;
+    level - (level - bottom).max(0.0) * cut
 }
 
 /// The drained area where the inlets of a stamp have their width, in

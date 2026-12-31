@@ -224,6 +224,11 @@ impl Heightmap {
         } else {
             reach
         };
+        let limit = if stamp.inlet.kind == InletKind::Fjord {
+            limit.max(shift + noise::ISLAND_BELT * stamp.inlet.width + 2.0 * texel)
+        } else {
+            limit
+        };
         // The shader gets the same 32-bit limit.
         let limit = f64::from(limit as f32);
         let mut fresh = Parts::default();
