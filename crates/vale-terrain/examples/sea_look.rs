@@ -93,7 +93,8 @@
 //! of 1,200 m,
 //! next to western Norway, and `fjordbase` is that coast before the stroke.
 //! The coasts have the rivers of the app: a channel map and a window of
-//! small rivers. The variable `SEA_LOOK_MOVE` sets the largest move of the
+//! small rivers. The variable `SEA_LOOK_PARTICLES` sets the number of steps
+//! of Erode with particles on the land before the stroke, 0 if it is not set. The variable `SEA_LOOK_MOVE` sets the largest move of the
 //! shore, 30 km if it is not set, and `SEA_LOOK_RADIUS` sets the brush
 //! radius, both in kilometers. The variable `SEA_LOOK_FEATURE` sets the
 //! largest feature in kilometers. If it is not set, the feature follows the
@@ -149,13 +150,13 @@ use vale_terrain::{
     CoarseHeights, FJORD_DEPTH_M, FJORD_REACH_M, FJORD_WIDTH_KM, FlowMap, Inlet, InletKind,
     RIA_DEPTH_M, RIA_REACH_M, RIA_WIDTH_KM, window_channels,
 };
+use vale_terrain::{ErodeBrush, Mode, ParticleBrush, ParticleSettings, Stamp};
 use vale_terrain::{
     ISLAND_FOLLOW, Island, IslandArea, erode_island, island_fine_window, island_window,
 };
 use vale_terrain::{
     MOUNTAINS_HEIGHT_M, MountainArea, Mountains, erode_mountains, mountains_window,
 };
-use vale_terrain::{Mode, Stamp};
 
 /// The radius of the world, in kilometers.
 const KM: f64 = 6371.0;
@@ -731,6 +732,35 @@ fn coastline(seed: u32, mut map: Heightmap, kind: InletKind) -> Heightmap {
     );
     map.end_stroke();
     map
+}
+
+/// Strokes of Erode with particles along the land of `slope_coast_map`.
+fn erode_coast(map: &mut Heightmap) {
+    let t = std::time::Instant::now();
+    map.begin_stroke();
+    let window = Window::centered(at(0.0, 40.0), FACE, 1, COAST_WINDOW_CELLS);
+    let mut erosion = Erosion::window_alone(&WindowHeights::new(map, window));
+    erosion.set_branching(1, 0.5);
+    let brushes: Vec<ErodeBrush> = (-6..=6)
+        .flat_map(|i| [40.0, 140.0].map(|north| (80.0 * f64::from(i), north)))
+        .map(|(east, north)| ErodeBrush {
+            center: at(east, north),
+            radius: 170.0 / KM,
+            hardness: 0.4,
+            flow: 1.0,
+        })
+        .collect();
+    let particles = ParticleBrush {
+        settings: ParticleSettings::default(),
+        world_km: KM,
+        runs: 4,
+    };
+    for _ in 0..env_or("SEA_LOOK_PARTICLES", 0.0) as usize {
+        let step = erosion.particle_step(&brushes, &particles);
+        map.erode(&step);
+    }
+    map.end_stroke();
+    eprintln!("particles {:.2} s", t.elapsed().as_secs_f64());
 }
 
 /// The ring of the land of `slope_coast_map`, 5 km inside the coast, out
@@ -1909,6 +1939,9 @@ impl Strokes {
     fn valley_coast(&self, shape: CoastShape) -> Heightmap {
         let base = slope_coast_map(&shape);
         let mut map = self.mountains_on(base, &[coast_land_ring()], shape.height_m, 0);
+        if env_or("SEA_LOOK_PARTICLES", 0.0) > 0.0 {
+            erode_coast(&mut map);
+        }
         let t = std::time::Instant::now();
         let flow = FlowMap::new(&CoarseHeights::new(&map));
         map.set_channels(Some(Arc::new(flow.channels(KM))));

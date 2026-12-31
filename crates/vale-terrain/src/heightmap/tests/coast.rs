@@ -660,3 +660,83 @@ fn a_small_part_of_the_sea_that_new_land_cuts_off_becomes_land() {
     assert!(map.undo());
     assert!(all_levels(&map) == all_levels(&coast_ground()));
 }
+
+#[test]
+fn an_inlet_of_a_river_that_ends_in_a_pit_goes_on_to_the_sea() {
+    for kind in [InletKind::Ria, InletKind::Fjord] {
+        // The sea is a pit of a few texels at the end of the river, and the
+        // open sea is a few texels away.
+        let mut map = valley();
+        let n = map.face_size();
+        let sea = Elevation::default().sea_level() as u16;
+        let channels = map.channels().unwrap().clone();
+        let lines = match kind {
+            InletKind::Fjord => channels.straight_lines(),
+            _ => channels.lines(),
+        };
+        let ends = lines
+            .curves()
+            .iter()
+            .filter(|c| c.levels[2] < f64::from(sea));
+        let end = ends
+            .max_by(|a, b| a.areas[2].total_cmp(&b.areas[2]))
+            .unwrap();
+        let (face, x, y) = map.texel_of(end.points[2]);
+        assert_eq!(face, 0);
+        for v in y - 3..=y + 3 {
+            for u in x - 3..=x + 3 {
+                if u.abs_diff(x) > 1 || v.abs_diff(y) > 1 {
+                    map.set(0, u, v, sea + 20);
+                } else {
+                    map.set(0, u, v, sea - 1);
+                }
+            }
+        }
+        let joined = |map: &Heightmap| {
+            let mut seen = vec![false; n * n];
+            let mut way = vec![(x, y)];
+            seen[y * n + x] = true;
+            let mut count = 0;
+            while let Some((u, v)) = way.pop() {
+                count += 1;
+                for (a, b) in [(u + 1, v), (u - 1, v), (u, v + 1), (u, v - 1)] {
+                    let inside = a > 0 && b > 0 && a < n - 1 && b < n - 1;
+                    if inside && !seen[b * n + a] && map.get(0, a as i64, b as i64) < sea {
+                        seen[b * n + a] = true;
+                        way.push((a, b));
+                    }
+                }
+            }
+            count
+        };
+        assert_eq!(joined(&map), 9);
+        let stamp = Stamp {
+            center: end.points[2],
+            strength: 0.03,
+            lower: 0.0,
+            ..inlet_stamp(kind, 0.0, 0.2)
+        };
+        map.stamp(&stamp);
+        assert!(joined(&map) > 256, "{kind:?}: {}", joined(&map));
+    }
+}
+
+#[test]
+fn a_river_has_one_chance_of_an_inlet_along_its_course() {
+    let map = valley();
+    let channels = map.channels().unwrap();
+    let curves = channels.lines().curves();
+    let mut joints = 0;
+    for a in curves {
+        // The next curve starts where this one ends.
+        let next = curves.iter().find(|b| {
+            let gap = add(b.points[0], scale(a.points[2], -1.0));
+            dot(gap, gap) < 1e-20
+        });
+        if let Some(next) = next {
+            assert_eq!(a.chance, next.chance);
+            joints += 1;
+        }
+    }
+    assert!(joints > 10, "{joints}");
+}

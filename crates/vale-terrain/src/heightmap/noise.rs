@@ -359,6 +359,11 @@ struct InletShape {
     head: f64,
     /// The largest move of the walls by their noise.
     wall: f64,
+    /// The largest move of the walls by the relief, and the height of the
+    /// ground above the river that moves them in by that much, as a part of
+    /// the depth of the inlet.
+    relief: f64,
+    rise: f64,
     /// The width of the flat floor.
     floor: f64,
     /// The power of the growth of the width from the head to the mouth. A
@@ -367,15 +372,19 @@ struct InletShape {
 }
 
 const RIA: InletShape = InletShape {
-    head: 0.25,
-    wall: 0.4,
+    head: 0.35,
+    wall: 1.0,
+    relief: 0.8,
+    rise: 6.0,
     floor: 0.35,
-    flare: 3,
+    flare: 2,
 };
 
 const FJORD: InletShape = InletShape {
     head: 0.15,
-    wall: 0.45,
+    wall: 0.7,
+    relief: 0.45,
+    rise: 1.5,
     floor: 0.6,
     flare: 1,
 };
@@ -417,7 +426,7 @@ pub(crate) fn coast_target(
     };
     let reference = inlet_reference(stamp);
     let (mut floor, mut most) = (start, 0.0f64);
-    // The noise of the walls and of the length, only where an inlet reaches.
+    // The noise of the walls, only where an inlet reaches.
     let mut noise = None;
     for curve in near.iter().map(|&k| &lines.curves()[k as usize]) {
         let (d, [level, area, _]) = curve.nearest(p);
@@ -426,9 +435,7 @@ pub(crate) fn coast_target(
         if d >= INLET_EDGE * width {
             continue;
         }
-        let (wall, length) =
-            *noise.get_or_insert_with(|| (inlet_wall(p, stamp), inlet_length(p, stamp)));
-        let part = inlet_part(size, length);
+        let part = inlet_part(size, curve.chance);
         // 1 at the mouth and 0 where the river is `reach` above the sea.
         let reach = (inlet.reach * part).max(1.0);
         let k = (1.0 - smoothstep(level - sea, 0.0, reach)) * smoothstep(part, 0.0, INLET_FULL);
@@ -436,16 +443,30 @@ pub(crate) fn coast_target(
             continue;
         }
         // The inlet narrows to its head.
-        let width = width * (shape.head + (1.0 - shape.head) * k.powi(shape.flare));
-        let d = d + shape.wall * width * wall;
+        let width = (width * (shape.head + (1.0 - shape.head) * k.powi(shape.flare))).max(texel);
+        // Noise and the relief move the walls: the water goes farther into
+        // low ground and side valleys. The middle stays open, so the inlet
+        // always reaches the sea.
+        let wall = *noise.get_or_insert_with(|| inlet_wall(p, stamp));
+        let rise = ((start - level.max(sea)) / (shape.rise * inlet.depth).max(1.0)).clamp(0.0, 1.0);
+        let push = shape.wall * wall + shape.relief * (2.0 * rise - 1.0);
+        let d = d + width * push * smoothstep(d, INLET_CORE[0] * width, INLET_CORE[1] * width);
         let across = 1.0 - smoothstep(d, shape.floor * width, width);
         let bottom = level - (level - sea + inlet.depth * (0.5 + 0.5 * size)) * k;
         let weight = across * (2.0 * k).min(1.0);
-        floor = floor.min(start - (start - bottom).max(0.0) * weight);
         most = most.max(weight);
+        // The trough ends in front of the old shore.
+        let past = shore.map_or(0.0, |shore| (-shore.distance).max(0.0));
+        let weight = weight * (1.0 - smoothstep(past, 0.0, INLET_PAST * width));
+        floor = floor.min(start - (start - bottom).max(0.0) * weight);
+    }
+    let open = shore.map_or(0.0, |shore| shore.open);
+    // The inlet of a river that ends in a pit goes on to the open sea.
+    if shore.is_some_and(|shore| shore.distance > 0.0) {
+        let bottom = sea - INLET_GAP * inlet.depth;
+        floor = floor.min(start - (start - bottom).max(0.0) * open);
     }
     // New land does not grow into an inlet, and it does not close the mouth.
-    let open = shore.map_or(0.0, |shore| shore.open);
     let part = if part > 0.0 {
         part * (1.0 - most) * (1.0 - open)
     } else {
@@ -489,22 +510,33 @@ pub(crate) fn inlet_ring(stamp: &Stamp, largest: f64, bin: f64, texel: f64) -> u
 
 /// The distance from a curve where its inlet can have an effect, as a
 /// multiple of the width. The noise of the walls moves them out to it.
-pub(crate) const INLET_EDGE: f64 = 1.45;
+pub(crate) const INLET_EDGE: f64 = 2.8;
+
+/// The distances from the line of the river where the walls start to move and
+/// where they move in full, as parts of the width.
+const INLET_CORE: [f64; 2] = [0.15, 0.5];
+
+/// The distance from the old shore where the trough of an inlet ends in the
+/// sea, as a multiple of the width.
+const INLET_PAST: f64 = 2.0;
+
+/// The depth of an inlet between a pit where its river ends and the sea, as
+/// a part of the depth of the inlet.
+const INLET_GAP: f64 = 0.5;
 
 /// The number of octaves of the noise of the walls of an inlet.
-const INLET_WALL_OCTAVES: u32 = 4;
+const INLET_WALL_OCTAVES: u32 = 7;
+
+/// The factor of the noise of the walls. The sum of the octaves is seldom
+/// near 1.
+const INLET_WALL_SPAN: f64 = 2.0;
 
 /// The size of the largest features of the noise of the walls of an inlet,
 /// as a multiple of `Inlet::width`.
 const INLET_WALL_SCALE: f64 = 2.0;
 
-/// The size of the features of the noise of the length of the inlets, as a
-/// multiple of `Inlet::width`. Inlets that are side by side then have
-/// different lengths.
-const INLET_LENGTH_SCALE: f64 = 6.0;
-
 /// The length of an inlet, as a factor of the reach, grows with the size of
-/// its river, and the noise moves it. These are the growth, the move, the
+/// its river, and the chance of the river moves it. These are the growth, the move, the
 /// length with no river, and the largest length.
 const INLET_SIZE: f64 = 1.6;
 const INLET_VARY: f64 = 0.9;
@@ -512,14 +544,13 @@ const INLET_BASE: f64 = -0.1;
 const INLET_LONGEST: f64 = 1.6;
 
 /// The length where an inlet has its full depth. A shorter one is shallower.
-const INLET_FULL: f64 = 0.5;
+const INLET_FULL: f64 = 0.15;
 
-/// The salts of the seeds of the noise of the walls and of the length.
+/// The salt of the seed of the noise of the walls.
 const INLET_WALL_SALT: u32 = 0x5f3a_c71d;
-const INLET_LENGTH_SALT: u32 = 0x21c6_90b5;
 
 /// The noise of the walls of the inlets of a stamp at `p`, from -1 to 1.
-fn inlet_wall(p: V3, stamp: &Stamp) -> f64 {
+pub(super) fn inlet_wall(p: V3, stamp: &Stamp) -> f64 {
     let wall = Stamp {
         scale: INLET_WALL_SCALE * stamp.inlet.width,
         seed: stamp.seed ^ INLET_WALL_SALT,
@@ -528,20 +559,14 @@ fn inlet_wall(p: V3, stamp: &Stamp) -> f64 {
         grain: 0.0,
         ..*stamp
     };
-    fractal_with(p, &wall, INLET_WALL_OCTAVES, COAST_GAIN)
-}
-
-/// The noise of the length of the inlets of a stamp at `p`, from -1 to 1.
-fn inlet_length(p: V3, stamp: &Stamp) -> f64 {
-    let size = INLET_LENGTH_SCALE * stamp.inlet.width;
-    noise3x(p.map(|c| c / size), stamp.seed ^ INLET_LENGTH_SALT)
+    (INLET_WALL_SPAN * fractal_with(p, &wall, INLET_WALL_OCTAVES, COAST_GAIN)).clamp(-1.0, 1.0)
 }
 
 /// The length of the inlet of a river with the `inlet_size` `size`, as a
 /// factor of the reach. A large river gets a long inlet. Most small rivers
 /// get none.
-fn inlet_part(size: f64, length: f64) -> f64 {
-    (INLET_BASE + INLET_SIZE * size + INLET_VARY * length).clamp(0.0, INLET_LONGEST)
+fn inlet_part(size: f64, chance: f64) -> f64 {
+    (INLET_BASE + INLET_SIZE * size + INLET_VARY * chance).clamp(0.0, INLET_LONGEST)
 }
 
 /// The width in radians and the weight of the inlet at the end of a curve
@@ -549,7 +574,7 @@ fn inlet_part(size: f64, length: f64) -> f64 {
 pub(super) fn inlet_mouth(stamp: &Stamp, curve: &ChannelCurve, texel: f64) -> (f64, f64) {
     let area = curve.areas[2];
     let size = inlet_size(area, inlet_reference(stamp));
-    let part = inlet_part(size, inlet_length(curve.points[2], stamp));
+    let part = inlet_part(size, curve.chance);
     (
         inlet_width(&stamp.inlet, area, inlet_reference(stamp), texel),
         smoothstep(part, 0.0, INLET_FULL),

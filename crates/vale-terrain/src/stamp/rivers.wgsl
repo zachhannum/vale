@@ -450,12 +450,13 @@ fn lowered(source: u32, bin: u32, p: vec3<f32>, old: f32, rate: f32, depth: f32)
 }
 
 // The floor and the weight of the inlets at a texel so far, and the noise of
-// the walls and of the length once an inlet reaches the texel.
+// the walls once an inlet reaches the texel.
 struct InletCut {
     floor: f32,
     most: f32,
     wall: f32,
-    length: f32,
+    // The distance to the old shore in the sea, and 0 on land.
+    past: f32,
     has_noise: bool,
 }
 
@@ -476,14 +477,12 @@ fn inlet_of(c: Curve, p: vec3<f32>, start: f32, stamp: Stamp, cut: ptr<function,
         noise.octaves = INLET_WALL_OCTAVES;
         noise.ridged = 0u;
         noise.grain = 0.0;
-        (*cut).wall = fractal_with(p, noise, COAST_GAIN);
-        let scale = INLET_LENGTH_SCALE * stamp.inlet_width;
-        (*cut).length = noise3(p / scale, stamp.seed ^ INLET_LENGTH_SALT).x;
+        (*cut).wall = clamp(INLET_WALL_SPAN * fractal_with(p, noise, COAST_GAIN), -1.0, 1.0);
         (*cut).has_noise = true;
     }
     // The steps of `inlet_size` and `inlet_part`.
     let size = clamp(1.0 + ln_precise(part_of_reference) / 6.907755278982137, 0.0, 1.0);
-    let length = INLET_BASE + INLET_SIZE * size + INLET_VARY * (*cut).length;
+    let length = INLET_BASE + INLET_SIZE * size + INLET_VARY * c.p0.w;
     let part = clamp(length, 0.0, INLET_LONGEST);
     let reach = max(stamp.inlet_reach * part, 1.0);
     let k = (1.0 - smooth_between(0.0, reach, q.y - sea)) * smooth_between(0.0, INLET_FULL, part);
@@ -491,24 +490,30 @@ fn inlet_of(c: Curve, p: vec3<f32>, start: f32, stamp: Stamp, cut: ptr<function,
         return;
     }
     var shape = RIA_SHAPE;
-    var flare = k * k * k;
+    var relief = RIA_RELIEF;
+    var flare = k * k;
     if stamp.inlet == FJORD {
         shape = FJORD_SHAPE;
+        relief = FJORD_RELIEF;
         flare = k;
     }
-    width *= shape.x + (1.0 - shape.x) * flare;
-    let d = q.x + shape.y * width * (*cut).wall;
+    width = max(width * (shape.x + (1.0 - shape.x) * flare), group.texel);
+    let rise = clamp((start - max(q.y, sea)) / max(relief.y * stamp.inlet_depth, 1.0), 0.0, 1.0);
+    let push = shape.y * (*cut).wall + relief.x * (2.0 * rise - 1.0);
+    let core = smooth_between(INLET_CORE.x * width, INLET_CORE.y * width, q.x);
+    let d = q.x + width * push * core;
     let across = 1.0 - smooth_between(shape.z * width, width, d);
     let bottom = q.y - (q.y - sea + stamp.inlet_depth * (0.5 + 0.5 * size)) * k;
     let weight = across * min(2.0 * k, 1.0);
-    (*cut).floor = min((*cut).floor, start - max(start - bottom, 0.0) * weight);
     (*cut).most = max((*cut).most, weight);
+    let near_shore = 1.0 - smooth_between(0.0, INLET_PAST * width, (*cut).past);
+    (*cut).floor = min((*cut).floor, start - max(start - bottom, 0.0) * weight * near_shore);
 }
 
 // The floor and the weight of the inlets of the curves near the bin of a
 // texel, from the level at the start of the stroke. The steps are
 // those of `coast_target`.
-fn inlet_cut(lines: u32, bin: u32, p: vec3<f32>, start: f32, stamp: Stamp) -> vec2<f32> {
+fn inlet_cut(lines: u32, bin: u32, p: vec3<f32>, start: f32, distance: f32, stamp: Stamp) -> vec2<f32> {
     // The fjords follow the straightened lines.
     var source = lines;
     if stamp.inlet == FJORD {
@@ -525,7 +530,7 @@ fn inlet_cut(lines: u32, bin: u32, p: vec3<f32>, start: f32, stamp: Stamp) -> ve
     let rest = i32(bin) % (side * side);
     let base = i32(bin) - rest;
     let center = vec2<i32>(rest % side, rest / side);
-    var cut = InletCut(start, 0.0, 0.0, 0.0, false);
+    var cut = InletCut(start, 0.0, 0.0, max(-distance, 0.0), false);
     // The list of the curves of the bin in the table of the pass, as in
     // `GpuHeightmap::inlet_tables`.
     if table != NO_TABLE {

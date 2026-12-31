@@ -4,6 +4,7 @@
 //! The field has one tile for each tile of the heightmap near a brush. The
 //! CPU stamp and the GPU stamp read the same numbers.
 
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Mutex, PoisonError};
 
 use super::*;
@@ -33,8 +34,10 @@ pub(crate) struct Shore {
     /// levels for each radian.
     pub(crate) land: f64,
     pub(crate) sea: f64,
-    /// How much the texel is in front of the mouth of an inlet, from 0 to 1.
-    /// New land does not grow there, so the inlet stays open to the sea.
+    /// In the sea, how much the texel is in front of the mouth of an inlet,
+    /// from 0 to 1. New land does not grow there, so the inlet stays open to
+    /// the sea. On land, how much an inlet cuts the texel between a pit where
+    /// its river ends and the open sea.
     pub(crate) open: f64,
 }
 
@@ -140,12 +143,22 @@ struct Cell {
 
 /// The mouth of a river with an inlet.
 struct Mouth {
+    /// The place in the open sea.
     place: V3,
+    /// The end of the river. It is at `place`, or in a pit below sea level near
+    /// the shore.
+    end: V3,
     /// The width of the inlet at the mouth, in radians.
     width: f64,
     /// 0 for a river with no inlet, and 1 for a full inlet.
     weight: f64,
 }
+
+/// Water of at most this number of texels is a pit and not the open sea.
+const PIT_TEXELS: usize = 256;
+/// The largest distance from a pit where a river ends to the open sea, as a
+/// multiple of the width of the inlet.
+const PIT_REACH: f64 = 3.0;
 
 /// The settings that the parts of a field depend on: the limit, the reach of
 /// the slopes, the inlets, the reference area of the channels, and the seed.
@@ -159,6 +172,8 @@ struct Parts {
     /// The cells within this distance give the slopes of a place.
     reach: f64,
     mouths: Vec<Mouth>,
+    /// The stamp that gives the noise of the mouths.
+    stamp: Option<Stamp>,
     /// The center and the radius of each tile, as a chord.
     bounds: Arc<Vec<(V3, f64)>>,
     points: HashMap<usize, Arc<Vec<V3>>>,
@@ -177,6 +192,13 @@ fn chord2(a: V3, b: V3) -> f64 {
 
 fn chord(a: V3, b: V3) -> f64 {
     chord2(a, b).sqrt()
+}
+
+/// The distance from `p` to the straight line from `a` to `b`.
+fn to_line(p: V3, a: V3, b: V3) -> f64 {
+    let way = add(b, scale(a, -1.0));
+    let t = dot(add(p, scale(a, -1.0)), way) / dot(way, way).max(1e-30);
+    chord(p, add(a, scale(way, t.clamp(0.0, 1.0))))
 }
 
 fn angle_of(chord: f64) -> f64 {
@@ -225,6 +247,7 @@ impl Heightmap {
                 limit,
                 reach,
                 mouths: self.mouths(stamp, texel),
+                stamp: Some(*stamp),
                 bounds: Arc::new(self.tile_bounds()),
                 ..Parts::default()
             };
@@ -262,7 +285,7 @@ impl Heightmap {
         };
         let rivers = (self.channels.clone(), self.window.clone());
         let (channels, window) = self.stroke_rivers.as_ref().unwrap_or(&rivers);
-        let sea = self.elevation().sea_level();
+        let sea = f64::from(self.elevation().sea_level());
         let covered = |p: V3| {
             window.as_ref().is_some_and(|channels| {
                 let window = channels.window();
@@ -273,15 +296,17 @@ impl Heightmap {
             (lines.curves().iter())
                 .filter_map(|curve| {
                     let place = curve.points[2];
-                    let (face, x, y) = self.texel_of(place);
-                    if u32::from(self.level_before(face, x, y)) >= sea
-                        || covered(place) != in_window
-                    {
+                    // The coarse end of a river can be on land beside the shore.
+                    if curve.levels[2] >= sea || covered(place) != in_window {
                         return None;
                     }
                     let (width, weight) = noise::inlet_mouth(stamp, curve, texel);
-                    (weight > 0.0).then_some(Mouth {
-                        place,
+                    if weight <= 0.0 {
+                        return None;
+                    }
+                    Some(Mouth {
+                        place: self.open_sea(place, PIT_REACH * width)?,
+                        end: place,
                         width,
                         weight,
                     })
@@ -306,6 +331,58 @@ impl Heightmap {
             mouths.extend(of(lines, true));
         }
         mouths
+    }
+
+    /// The place of the open sea where the water at `end` goes: `end`, or the
+    /// nearest open sea within `reach` radians if `end` is in a pit.
+    fn open_sea(&self, end: V3, reach: f64) -> Option<V3> {
+        let sea = self.elevation().sea_level();
+        let wet = |(f, x, y)| u32::from(self.level_before(f, x, y)) < sea;
+        // The water that joins the water at a texel, or `None` if it is large.
+        let pit = |from: (usize, usize, usize)| {
+            let mut seen = HashSet::from([from]);
+            let mut way = vec![from];
+            while let Some((f, x, y)) = way.pop() {
+                for (dx, dy) in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
+                    let next = self.neighbor(f, x as i64 + dx, y as i64 + dy);
+                    if wet(next) && seen.insert(next) {
+                        if seen.len() > PIT_TEXELS {
+                            return None;
+                        }
+                        way.push(next);
+                    }
+                }
+            }
+            Some(seen)
+        };
+        let from = self.texel_of(end);
+        let mut pits = HashSet::new();
+        if wet(from) {
+            match pit(from) {
+                None => return Some(end),
+                Some(texels) => pits.extend(texels),
+            }
+        }
+        // The texels around `end`, the nearest first.
+        let mut seen = HashSet::from([from]);
+        let mut way = VecDeque::from([from]);
+        while let Some((f, x, y)) = way.pop_front() {
+            for (dx, dy) in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
+                let next = self.neighbor(f, x as i64 + dx, y as i64 + dy);
+                let place = self.texel_dir(next.0, next.1, next.2);
+                if chord(place, end) > reach || !seen.insert(next) {
+                    continue;
+                }
+                if wet(next) && !pits.contains(&next) {
+                    match pit(next) {
+                        None => return Some(place),
+                        Some(texels) => pits.extend(texels),
+                    }
+                }
+                way.push_back(next);
+            }
+        }
+        None
     }
 
     /// The center and the radius of each tile.
@@ -368,9 +445,16 @@ impl Heightmap {
                 .collect();
             let (center, radius) = bounds[new[i]];
             let mouths: Vec<&Mouth> = (parts.mouths.iter())
-                .filter(|m| chord(center, m.place) <= radius + limit + 2.0 * m.width)
+                .filter(|m| chord(center, m.place) <= radius + limit + (3.0 + PIT_REACH) * m.width)
                 .collect();
-            self.shore_tile(new[i], &parts.raw[&new[i]], &cells, &mouths, limit, reach)
+            self.shore_tile(
+                new[i],
+                &parts.raw[&new[i]],
+                &cells,
+                (&mouths, parts.stamp.as_ref()),
+                limit,
+                reach,
+            )
         });
         parts.tiles.extend(new.into_iter().zip(made));
     }
@@ -495,7 +579,7 @@ impl Heightmap {
         index: usize,
         raw: &Raw,
         cells: &[&Cell],
-        mouths: &[&Mouth],
+        (mouths, stamp): (&[&Mouth], Option<&Stamp>),
         limit: f64,
         reach: f64,
     ) -> Option<Arc<ShoreTile>> {
@@ -553,9 +637,25 @@ impl Heightmap {
                 let p = self.texel_dir(face, x, y);
                 // A texel in front of a mouth is as far from the mouth as
                 // from the shore. The gap gets wider toward the sea.
+                let mut wall = None;
+                let land = d.is_sign_positive();
                 let open = (mouths.iter())
                     .map(|m| {
-                        let aside = chord(p, m.place) - d.abs();
+                        let aside = if !land {
+                            chord(p, m.place) - d.abs()
+                        } else if m.place == m.end {
+                            return 0.0;
+                        } else {
+                            to_line(p, m.end, m.place)
+                        };
+                        if aside >= 2.6 * m.width {
+                            return 0.0;
+                        }
+                        // The noise of the walls goes on into the new land.
+                        let noise = || stamp.map_or(0.0, |stamp| noise::inlet_wall(p, stamp));
+                        let wall = *wall.get_or_insert_with(noise);
+                        let core = smoothstep(aside, 0.2 * m.width, m.width);
+                        let aside = aside + 0.8 * m.width * wall * core;
                         m.weight * (1.0 - smoothstep(aside, 0.6 * m.width, 1.8 * m.width))
                     })
                     .fold(0.0, f64::max);

@@ -714,7 +714,11 @@ fn coastline_change(
     let size = select(stamp.lower, stamp.strength, part > 0.0);
     var goal: f32;
     if stamp.inlet != 0u && lines.z > 0u {
-        let cut = inlet_cut(lines.x, lines.y, p, start, stamp);
+        var cut = inlet_cut(lines.x, lines.y, p, start, shore.x, stamp);
+        if shore.x > 0.0 {
+            let bottom = f32(group.sea) - INLET_GAP * stamp.inlet_depth;
+            cut.x = min(cut.x, start - max(start - bottom, 0.0) * shore.w);
+        }
         if part > 0.0 {
             part *= (1.0 - cut.y) * (1.0 - shore.w);
         }

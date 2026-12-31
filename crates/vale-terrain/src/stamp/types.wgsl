@@ -134,24 +134,29 @@ const COAST_CALM_SCALE = 2.5;
 const COAST_CALM = 0.25;
 const COAST_WARP_SALT = 0x1b873593u;
 const COAST_CALM_SALT = 0x3c6ef372u;
-const INLET_EDGE = 1.45;
-const INLET_WALL_OCTAVES = 4u;
+const INLET_EDGE = 2.8;
+const INLET_CORE = vec2<f32>(0.15, 0.5);
+const INLET_PAST = 2.0;
+const INLET_GAP = 0.5;
+const INLET_WALL_OCTAVES = 7u;
+const INLET_WALL_SPAN = 2.0;
 const INLET_WALL_SCALE = 2.0;
-const INLET_LENGTH_SCALE = 6.0;
 const INLET_SIZE = 1.6;
 const INLET_VARY = 0.9;
 const INLET_BASE = -0.1;
 const INLET_LONGEST = 1.6;
-const INLET_FULL = 0.5;
+const INLET_FULL = 0.15;
 const INLET_WALL_SALT = 0x5f3ac71du;
-const INLET_LENGTH_SALT = 0x21c690b5u;
 // `INLET_REFERENCE_KM2` over `REFERENCE_AREA_KM2`, and `INLET_LEAST_WIDTH`.
 const INLET_REFERENCE = 0.1;
 const INLET_LEAST_WIDTH = 0.3;
 const FJORD = 2u;
 // The head, the wall, and the floor of an `InletShape`.
-const RIA_SHAPE = vec3<f32>(0.25, 0.4, 0.35);
-const FJORD_SHAPE = vec3<f32>(0.15, 0.45, 0.6);
+const RIA_SHAPE = vec3<f32>(0.35, 1.0, 0.35);
+const FJORD_SHAPE = vec3<f32>(0.15, 0.7, 0.6);
+// The relief and the rise of an `InletShape`.
+const RIA_RELIEF = vec2<f32>(0.8, 6.0);
+const FJORD_RELIEF = vec2<f32>(0.45, 1.5);
 // The same numbers as `NO_TABLE` and `NO_SHORE` in `gpu.rs`.
 const NO_TABLE = 0xffffffffu;
 const NO_SHORE = 0xffffffffu;
