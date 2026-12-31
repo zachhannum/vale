@@ -314,6 +314,7 @@ fn main() {
         confine: number("confine", base.confine),
         creep: number("creep", base.creep),
         time: number("time", base.time),
+        ..ParticleSettings::default()
     };
     let (cell, size) = (number("cell", 1.2), number("size", 614.4));
     let (steps, frames) = (

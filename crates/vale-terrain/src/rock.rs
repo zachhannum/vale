@@ -24,7 +24,7 @@ mod tile;
 mod tilt;
 
 use column::Column;
-pub(crate) use erode::ErodeRock;
+pub(crate) use erode::{ErodeRock, rate};
 pub(crate) use fold::{FoldPlace, LayerSet};
 pub use reader::RockReader;
 use source::NEW_HARDNESS;

@@ -2,6 +2,7 @@
 //! stroke, so the brush does not wait for them.
 
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 
 use std::f64::consts::FRAC_PI_2;
@@ -9,9 +10,9 @@ use std::f64::consts::FRAC_PI_2;
 use vale_terrain::{
     ChannelShape, CoarseHeights, ErodeBrush, ErodeGrid, ErodeStep, Erosion, FineErosion, FlowMap,
     Heightmap, HotspotLine, HotspotWindows, IslandErosion, Limits, MarginPlan, OuterFlow,
-    ParticleBrush, Rain, RangeLine, RangeSpec, RockMap, RunWater, Stamp, Strata, TrenchLine,
-    WINDOW_CELLS, Window, WindowHeights, erode_hotspot, erode_islands, erode_margin, erode_range,
-    erode_trench,
+    ParticleBrush, Rain, RangeLine, RangeSpec, RisingStroke, RockMap, RunWater, Stamp, Strata,
+    TrenchLine, WINDOW_CELLS, Window, WindowHeights, erode_hotspot, erode_islands, erode_margin,
+    erode_range, erode_trench,
 };
 
 use super::math::V3;
@@ -54,43 +55,14 @@ pub fn stroke_window(center: V3, radius: f64, face_size: usize) -> Window {
     )
 }
 
-/// The largest cell of an erode stroke with particles, in kilometers. The
-/// rivers are some cells wide.
-const PARTICLE_CELL_KM: f64 = 1.6;
-
-/// The most cells along one side of the window of a stroke with particles,
-/// so that its steps are fast.
-const PARTICLE_MOST_CELLS: usize = 768;
-
 /// The room around the brush in the window of a stroke with particles, in
-/// brush radii, and the smallest number of cells along one side.
+/// brush radii.
 const PARTICLE_ROOM: f64 = 0.35;
-const PARTICLE_LEAST_CELLS: usize = 128;
 
-/// The window of an erode stroke with particles. The size of its cells comes
-/// from the world and not from the brush, so the rivers do not follow the
-/// size of the brush. Only a brush that is too large for
-/// `PARTICLE_MOST_CELLS` cells gets larger ones.
+/// The window of an erode stroke with particles.
 pub fn particle_window(center: V3, radius: f64, face_size: usize, world_km: f64) -> Window {
-    let texel_km = world_km * FRAC_PI_2 / face_size as f64;
-    let mut cell = 1;
-    while 2 * cell <= face_size / PARTICLE_LEAST_CELLS
-        && (2 * cell) as f64 * texel_km <= PARTICLE_CELL_KM
-    {
-        cell *= 2;
-    }
-    let texels = 2.0 * (1.0 + PARTICLE_ROOM) * radius * world_km / texel_km;
-    while texels / cell as f64 > PARTICLE_MOST_CELLS as f64
-        && 2 * cell <= face_size / PARTICLE_LEAST_CELLS
-    {
-        cell *= 2;
-    }
-    let across = texels / cell as f64;
-    let cells = (across.ceil() as usize).next_multiple_of(8);
-    let cells = cells.clamp(PARTICLE_LEAST_CELLS, PARTICLE_MOST_CELLS);
-    let cells = cells.min(face_size / cell);
-    let window = Window::centered(center, face_size, cell, cells);
-    within_reach(window)
+    let reach = (1.0 + PARTICLE_ROOM) * radius;
+    Window::of_particles(center, reach, face_size, world_km)
 }
 
 /// Whether the circle of the brush leaves the window of a stroke with
@@ -123,19 +95,7 @@ fn sized_window(
         cell *= 2;
     }
     let cells = window_cells.min(n / cell);
-    within_reach(Window::centered(center, n, cell, cells))
-}
-
-/// The window, moved so that it does not go too far past an edge of its face.
-fn within_reach(mut window: Window) -> Window {
-    let (n, cell, cells) = (window.face_size, window.cell, window.cells);
-    // The window ends less than half a face past the face edge.
-    let step = cell as i64;
-    let past = (n as i64 / 2 - 1) / step * step;
-    let last = n as i64 + past - (cells * cell) as i64;
-    window.x0 = window.x0.clamp(-past, last);
-    window.y0 = window.y0.clamp(-past, last);
-    window
+    Window::centered(center, n, cell, cells).within_reach()
 }
 
 /// The cells of a range have at least this number of cells from one ridge
@@ -381,6 +341,53 @@ enum Job {
     Raise(u64, Rise),
     /// The rock after the stroke, for this ground.
     Rock(u64, Box<Heightmap>),
+    /// Starts a stroke that raises land and erodes it with particles.
+    BeginRising(u64, Box<RisingStroke>),
+    /// The next work of that stroke.
+    Rising(u64, Rising, Device),
+}
+
+/// The GPU that runs the particles. `None`: the CPU.
+type Device = Option<Arc<dyn RunWater>>;
+
+/// The next work of a stroke that raises land and erodes it with particles.
+/// The flag is true for the last work of the stroke.
+pub enum Rising {
+    Stamps(Vec<Stamp>, bool),
+    /// The line with all its points so far.
+    Range(Arc<RangeLine>, bool),
+}
+
+impl Rising {
+    /// Does the work, and gives `send` each result. It stops if `send` returns
+    /// `false`. The last work of an uplift also gives the ground.
+    fn run(
+        self,
+        rising: &mut RisingStroke,
+        strata: Option<&mut Strata>,
+        device: Device,
+        number: u64,
+        mut send: impl FnMut(Done) -> bool,
+    ) {
+        let _span = tracing::info_span!("erode.rising").entered();
+        rising.set_device(device);
+        let mut more = true;
+        let mut each = |step| {
+            more = send(Done::Step(number, Arc::new(step), false));
+            more
+        };
+        let last_uplift = matches!(self, Rising::Stamps(_, true));
+        match self {
+            Rising::Stamps(stamps, last) => rising.uplift(&stamps, last, strata, &mut each),
+            Rising::Range(line, last) => rising.range(&line, last, strata, &mut each),
+        }
+        if more && last_uplift {
+            more = send(Done::Ground(number, Box::new(rising.ground().snapshot())));
+        }
+        if more {
+            send(Done::End(number));
+        }
+    }
 }
 
 /// What raises the rock of a stroke.
@@ -475,6 +482,8 @@ enum Done {
     End(u64),
     /// The rock after the stroke.
     Rock(u64, RockMap),
+    /// The ground after an uplift with particles.
+    Ground(u64, Box<Heightmap>),
 }
 
 pub struct Eroder {
@@ -507,6 +516,14 @@ pub struct Eroder {
     strata: Option<Strata>,
     /// The rock after the stroke, before `poll_rock` takes it.
     last_rock: Option<RockMap>,
+    /// The stroke with particles that began in the sync mode.
+    rising: Option<RisingStroke>,
+    /// The ground after an uplift with particles, before `take_ground` takes
+    /// it.
+    ground: Option<Heightmap>,
+    /// The number of the newest stroke, for the worker. Long work of an older
+    /// stroke stops.
+    newest: Arc<AtomicU64>,
     pub(super) particle_gpu: ParticleGpu,
 }
 
@@ -648,9 +665,10 @@ impl Work {
 
 /// Computes each job in the order of the requests until the sender is gone.
 /// The erosion keeps the heights of its stroke from one step to the next.
-fn work(jobs: mpsc::Receiver<Job>, done: mpsc::Sender<Done>) {
+fn work(jobs: mpsc::Receiver<Job>, done: mpsc::Sender<Done>, newest: &AtomicU64) {
     let mut work: Option<(u64, Work)> = None;
     let mut strata: Option<(u64, Strata)> = None;
+    let mut rising: Option<(u64, Box<RisingStroke>)> = None;
     for job in jobs {
         match job {
             Job::Begin(stroke, ground, map) => {
@@ -687,6 +705,17 @@ fn work(jobs: mpsc::Receiver<Job>, done: mpsc::Sender<Done>) {
                 if done.send(Done::End(stroke)).is_err() {
                     return;
                 }
+            }
+            Job::BeginRising(stroke, new) => rising = Some((stroke, new)),
+            Job::Rising(stroke, work, device) => {
+                let Some((_, rising)) = rising.as_mut().filter(|(id, _)| *id == stroke) else {
+                    continue;
+                };
+                let rock = strata.as_mut().filter(|(id, _)| *id == stroke);
+                let rock = rock.map(|(_, strata)| strata);
+                work.run(rising, rock, device, stroke, |result| {
+                    newest.load(Ordering::Relaxed) == stroke && done.send(result).is_ok()
+                });
             }
             Job::Strata(stroke, new) => strata = Some((stroke, *new)),
             Job::Raise(stroke, rise) => {
@@ -726,6 +755,9 @@ impl Eroder {
             rock: None,
             strata: None,
             last_rock: None,
+            rising: None,
+            ground: None,
+            newest: Arc::default(),
             particle_gpu: ParticleGpu::default(),
         }
     }
@@ -771,10 +803,10 @@ impl Eroder {
     fn send(&mut self, job: Job) {
         let jobs = self.jobs.get_or_insert_with(|| {
             let (jobs, receiver) = mpsc::channel();
-            let done = self.done.clone();
+            let (done, newest) = (self.done.clone(), self.newest.clone());
             std::thread::Builder::new()
                 .name("vale-erode".to_string())
-                .spawn(move || work(receiver, done))
+                .spawn(move || work(receiver, done, &newest))
                 .expect("the system can start a thread");
             jobs
         });
@@ -785,10 +817,47 @@ impl Eroder {
     /// arrive.
     pub fn cancel(&mut self) {
         self.stroke += 1;
+        self.newest.store(self.stroke, Ordering::Relaxed);
         self.waiting = 0;
         self.work = None;
+        self.rising = None;
+        self.ground = None;
         self.strata = None;
         self.last_rock = None;
+    }
+
+    /// Starts a stroke that raises land and erodes it with particles. A step
+    /// of the stroke before it does not arrive.
+    pub fn begin_rising(&mut self, rising: RisingStroke) {
+        self.cancel();
+        if self.sync {
+            self.rising = Some(rising);
+        } else {
+            self.send(Job::BeginRising(self.stroke, Box::new(rising)));
+        }
+    }
+
+    /// Asks for the next work of the stroke of `begin_rising`. It gives a step
+    /// for each part of the work, and the rock of the stroke goes up with it.
+    /// After the last work of an uplift, `take_ground` has the ground.
+    pub fn request_rising(&mut self, work: Rising) {
+        self.waiting += 1;
+        let device = self.particle_gpu.get(self.sync);
+        let stroke = self.stroke;
+        match &mut self.rising {
+            Some(rising) => {
+                let done = &self.done;
+                work.run(rising, self.strata.as_mut(), device, stroke, |result| {
+                    done.send(result).is_ok()
+                });
+            }
+            None => self.send(Job::Rising(stroke, work, device)),
+        }
+    }
+
+    /// The ground after an uplift with particles, after it arrived.
+    pub fn take_ground(&mut self) -> Option<Heightmap> {
+        self.ground.take()
     }
 
     /// Gives the stroke the rock from before it. The later requests of the
@@ -930,7 +999,10 @@ impl Eroder {
     /// The oldest step of the stroke that arrived after the last poll.
     pub fn poll(&mut self) -> Option<Arc<ErodeStep>> {
         while let Ok(done) = self.results.try_recv() {
-            let (Done::Step(stroke, ..) | Done::End(stroke) | Done::Rock(stroke, _)) = done;
+            let (Done::Step(stroke, ..)
+            | Done::End(stroke)
+            | Done::Rock(stroke, _)
+            | Done::Ground(stroke, _)) = done;
             if stroke != self.stroke || self.waiting == 0 {
                 continue;
             }
@@ -940,6 +1012,7 @@ impl Eroder {
                     return Some(step);
                 }
                 Done::End(_) => self.waiting -= 1,
+                Done::Ground(_, ground) => self.ground = Some(*ground),
                 Done::Rock(_, rock) => {
                     self.waiting -= 1;
                     self.last_rock = Some(rock);
@@ -1060,7 +1133,7 @@ mod tests {
         for radius in [0.02, 0.1, 0.2, 0.5, 1.0, 1.5] {
             for face_size in [256, 1024, 8192] {
                 let window = particle_window([1.0, 0.0, 0.0], radius, face_size, 6371.0);
-                assert!(window.cells <= PARTICLE_MOST_CELLS, "{radius} {face_size}");
+                assert!(window.cells <= 768, "{radius} {face_size}");
                 assert!(window.cells * window.cell <= face_size);
             }
         }
@@ -1232,6 +1305,170 @@ mod tests {
         eroder.request_rock(map.snapshot());
         eroder.cancel();
         assert!(eroder.poll_rock().is_none());
+    }
+
+    /// A stroke with particles on the hill, with its rock.
+    fn begin_rising(eroder: &mut Eroder, map: &Heightmap) {
+        let spec = vale_terrain::RisingSpec {
+            settings: vale_terrain::ParticleSettings::default(),
+            erosion: 0.5,
+            branching: (3, 0.5),
+            limits: Limits::default(),
+            world_km: 6371.0,
+        };
+        eroder.begin_rising(RisingStroke::new(map.snapshot(), spec));
+        eroder.begin_strata(strata(map));
+    }
+
+    /// Uplift stamps along the hill.
+    fn rising_stamps() -> Vec<Stamp> {
+        let Lift::Raise(stamp) = uplift(1000.0) else {
+            unreachable!()
+        };
+        let center = |k: i32| lonlat_to_dir(f64::from(k), 0.0);
+        let stamp = |k| Stamp {
+            center: center(k),
+            ..*stamp
+        };
+        (0..10).map(stamp).collect()
+    }
+
+    fn rising_range() -> Arc<RangeLine> {
+        let spec = RangeSpec {
+            radius: 0.1,
+            height: 12000.0,
+            spacing: 0.04,
+            uniformity: 0.0,
+            seed: 7,
+            limits: Limits::default(),
+        };
+        let mut line = RangeLine::new(spec, N);
+        for k in 0..20 {
+            line.push(lonlat_to_dir(f64::from(k), 0.0), 1.0);
+        }
+        Arc::new(line)
+    }
+
+    /// The steps up to the end of the work.
+    fn rising_steps(eroder: &mut Eroder) -> Vec<Arc<ErodeStep>> {
+        let start = std::time::Instant::now();
+        let mut steps = Vec::new();
+        loop {
+            // The work can end between a poll with no step and the look at
+            // `pending`.
+            let pending = eroder.pending();
+            while let Some(step) = eroder.poll() {
+                steps.push(step);
+            }
+            if !pending {
+                return steps;
+            }
+            assert!(start.elapsed() < Duration::from_secs(120));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn face(map: &Heightmap) -> Vec<u16> {
+        let rect = vale_terrain::TexelRect {
+            x0: 0,
+            y0: 0,
+            x1: N,
+            y1: N,
+        };
+        let mut out = Vec::new();
+        map.read_rect(0, rect, &mut out);
+        out
+    }
+
+    fn rock_of(eroder: &mut Eroder, after: Heightmap) -> RockMap {
+        eroder.request_rock(after);
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(rock) = eroder.poll_rock() {
+                return rock;
+            }
+            assert!(start.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_sync_stroke_and_a_worker_stroke_with_particles_are_equal() {
+        let map = hill();
+        let [a, b] = [true, false].map(|sync| {
+            let mut eroder = Eroder::new(sync);
+            begin_rising(&mut eroder, &map);
+            let stamps = rising_stamps();
+            eroder.request_rising(Rising::Stamps(stamps[..3].to_vec(), false));
+            eroder.request_rising(Rising::Stamps(stamps[3..].to_vec(), true));
+            let steps = rising_steps(&mut eroder);
+            let ground = eroder.take_ground().unwrap();
+            assert!(eroder.take_ground().is_none());
+            let levels = face(&ground);
+            (steps, levels, rock_of(&mut eroder, ground))
+        });
+        assert!(!a.0.is_empty() && a.0.len() == b.0.len());
+        assert!(a.0.iter().zip(&b.0).all(|(a, b)| a.drops() == b.drops()));
+        assert!(a.1 == b.1 && a.1 != face(&map));
+        assert!(a.2 == b.2);
+    }
+
+    #[test]
+    fn a_sync_range_and_a_worker_range_with_particles_are_equal() {
+        let map = hill();
+        let line = rising_range();
+        let [a, b] = [true, false].map(|sync| {
+            let mut eroder = Eroder::new(sync);
+            begin_rising(&mut eroder, &map);
+            eroder.request_rising(Rising::Range(line.clone(), false));
+            eroder.request_rising(Rising::Range(line.clone(), true));
+            let steps = rising_steps(&mut eroder);
+            assert!(eroder.take_ground().is_none());
+            (steps, rock_of(&mut eroder, map.snapshot()))
+        });
+        assert!(!a.0.is_empty() && a.0.len() == b.0.len());
+        assert!(a.0.iter().zip(&b.0).all(|(a, b)| a.drops() == b.drops()));
+        assert!(a.1 == b.1);
+    }
+
+    #[test]
+    fn a_cancelled_stroke_with_particles_gives_nothing() {
+        let map = hill();
+        for sync in [true, false] {
+            let mut eroder = Eroder::new(sync);
+            begin_rising(&mut eroder, &map);
+            eroder.request_rising(Rising::Stamps(rising_stamps(), true));
+            eroder.cancel();
+            assert!(!eroder.pending());
+            // The next stroke gets only its own work.
+            begin_rising(&mut eroder, &map);
+            assert!(rising_steps(&mut eroder).is_empty());
+            assert!(eroder.take_ground().is_none());
+            eroder.request_rising(Rising::Stamps(Vec::new(), true));
+            assert!(rising_steps(&mut eroder).iter().all(|step| step.is_empty()));
+            let ground = eroder.take_ground().unwrap();
+            assert!(face(&ground) == face(&map));
+        }
+    }
+
+    #[test]
+    fn the_work_of_a_cancelled_stroke_stops() {
+        let map = hill();
+        let spec = vale_terrain::RisingSpec {
+            settings: vale_terrain::ParticleSettings::default(),
+            erosion: 0.5,
+            branching: (3, 0.5),
+            limits: Limits::default(),
+            world_km: 6371.0,
+        };
+        let mut rising = RisingStroke::new(map, spec);
+        let mut sent = 0;
+        let work = Rising::Stamps(rising_stamps(), true);
+        work.run(&mut rising, None, None, 1, |_| {
+            sent += 1;
+            false
+        });
+        assert_eq!(sent, 1);
     }
 
     #[test]

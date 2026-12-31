@@ -12,6 +12,7 @@ use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
 
 pub use particle_step::ParticleBrush;
+pub(crate) use particle_step::Uneven;
 
 use crate::basin_evolve::{Sediment, Valley, spread};
 use crate::channel::{ChannelCut, ChannelLines, ChannelShape};
@@ -149,6 +150,10 @@ impl ErodeStep {
             }
         }
         out
+    }
+
+    pub(crate) fn set_rects(&mut self, rects: [Option<TexelRect>; FACES]) {
+        self.rects = rects;
     }
 
     /// The step with the rises `rises`, in the order of `drops`. The texels
@@ -1146,6 +1151,12 @@ pub struct Erosion {
     elevation: Elevation,
     /// The water of the steps with particles.
     water: Option<Box<particle_step::Water>>,
+    /// The rise of each cell in the stroke, in meters, for the steps with
+    /// particles. Empty: the stroke raises no land.
+    risen: Vec<f32>,
+    /// How fast each cell erodes in the steps with particles if the layer has
+    /// no rock. Empty: plain rock.
+    hidden_rock: Vec<f32>,
     /// The device that runs the water. `None`: the CPU.
     water_device: Option<Arc<dyn RunWater>>,
     /// The rock layers. `None`: all the ground erodes at one rate.
@@ -1317,6 +1328,8 @@ impl Erosion {
             dry: None,
             elevation,
             water: None,
+            risen: Vec::new(),
+            hidden_rock: Vec::new(),
             water_device: None,
             rock: None,
         }
@@ -1793,6 +1806,14 @@ impl Erosion {
         }
     }
 
+    /// The window of the cells, if they are in one.
+    pub(crate) fn window_grid(&self) -> Option<Window> {
+        match self.grid() {
+            ErodeGrid::Window(window) => Some(window),
+            ErodeGrid::Global { .. } => None,
+        }
+    }
+
     /// The width of a cell at the center of a face, in radians.
     pub(crate) fn cell_angle(&self) -> f64 {
         match &self.cells {
@@ -2007,7 +2028,11 @@ impl Erosion {
     /// The texels of each face that the cells under the brushes can change.
     /// A texel takes the drops of the cells around it, so the circle of each
     /// brush grows by the width of a cell and a half.
-    fn rects(&self, brushes: &[ErodeBrush], hits: &[bool]) -> [Option<TexelRect>; FACES] {
+    pub(crate) fn rects(
+        &self,
+        brushes: &[ErodeBrush],
+        hits: &[bool],
+    ) -> [Option<TexelRect>; FACES] {
         let n = self.face_size;
         let cell = self.cell_angle();
         let mut rects = [None; FACES];

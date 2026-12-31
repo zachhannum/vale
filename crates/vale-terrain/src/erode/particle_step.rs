@@ -5,9 +5,12 @@ use std::sync::Arc;
 use super::{Cells, ErodeBrush, ErodeStep, Erosion, Weights, add_changes};
 use crate::basin::fractal;
 use crate::cube::face_dir;
-use crate::flow::mix;
+use crate::flow::{WindowHeights, mix};
+use crate::islands::gradient;
+use crate::math::V3;
 use crate::par;
 use crate::particles::{ParticleSettings, Particles, RunWater};
+use crate::rock::rate;
 
 /// The size of the features of the noise that turns the water, in kilometers.
 const NOISE_KM: f64 = 60.0;
@@ -30,6 +33,49 @@ pub struct ParticleBrush {
     pub runs: usize,
 }
 
+/// The rise of the land is not even. Some blocks fall behind, and the rivers
+/// find their way through them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Uneven {
+    /// The largest part of the rise that a place loses, from 0 to 1.
+    pub most: f64,
+    /// The size of the blocks, in radians.
+    pub size: f64,
+    pub seed: u32,
+}
+
+/// The hardness of the hardest hidden rock.
+const HARDEST: f64 = 0.65;
+
+/// How fast the lost part changes with the noise.
+const STEEP: f64 = 0.8;
+
+/// `p`, turned by a fixed angle around a slanted axis.
+fn turned([x, y, z]: V3) -> V3 {
+    [
+        0.36 * x + 0.48 * y - 0.8 * z,
+        -0.8 * x + 0.6 * y,
+        0.48 * x + 0.64 * y + 0.6 * z,
+    ]
+}
+
+impl Uneven {
+    /// The part of the rise that the place `dir` loses.
+    fn lost(&self, dir: V3) -> f64 {
+        // The turn of each octave keeps the axes of the noise away from the
+        // axes of the cells.
+        let mut p = dir.map(|x| x / self.size);
+        let mut sum = 0.0;
+        for k in 0..3u32 {
+            p = turned(p);
+            let scale = f64::from(1u32 << k);
+            sum += gradient(p.map(|x| x * scale), self.seed.wrapping_add(k)) / scale;
+        }
+        let t = (0.5 + STEEP * sum).clamp(0.0, 1.0);
+        self.most * t * t * (3.0 - 2.0 * t)
+    }
+}
+
 /// The particles of a stroke.
 pub(super) struct Water {
     particles: Particles,
@@ -48,6 +94,76 @@ impl Water {
 }
 
 impl Erosion {
+    /// Raises the land with `lift`, for the steps with particles after it.
+    /// The valleys stay steeper where the stroke raised the land more. The
+    /// first result has the rises. `uneven` then takes back a part of the
+    /// rise, and the second result has these drops.
+    pub(crate) fn rise(
+        &mut self,
+        uneven: &Uneven,
+        lift: impl FnOnce(&mut Erosion),
+    ) -> [ErodeStep; 2] {
+        let (before, old) = (self.heights.clone(), self.levels.clone());
+        lift(self);
+        let per_level = self.elevation.meters_per_level() as f32;
+        let up: Vec<f32> = (self.heights.iter().zip(before))
+            .map(|(new, old)| (new - old).max(0.0))
+            .collect();
+        self.risen.resize(up.len(), 0.0);
+        for (risen, up) in self.risen.iter_mut().zip(&up) {
+            *risen += up * per_level;
+        }
+        let rises = (self.levels.iter().zip(old))
+            .map(|(new, old)| new.saturating_sub(old))
+            .collect();
+        let rises = self.empty_step().with_rises(rises);
+        let kept = par::cells(up.len(), |i| {
+            if up[i] > 0.0 {
+                up[i] * uneven.lost(self.cell_dir(i)) as f32
+            } else {
+                0.0
+            }
+        });
+        for (height, lost) in self.heights.iter_mut().zip(kept) {
+            *height -= lost;
+        }
+        let mut drops = self.empty_step();
+        let spans = vec![Some((0, self.side - 1)); self.levels.len() / self.side];
+        self.stale |= add_changes(
+            &self.heights,
+            &mut self.levels,
+            &spans,
+            self.side,
+            &mut drops,
+        );
+        [rises, drops]
+    }
+
+    /// Gives the ground hard and soft places, for a layer without rock. A
+    /// place that loses more of `soft` has softer rock.
+    pub(crate) fn hide_rock(&mut self, soft: &Uneven) {
+        if self.hidden_rock.is_empty() {
+            self.hidden_rock = par::cells(self.side * self.side, |i| {
+                rate(HARDEST - soft.lost(self.cell_dir(i))) as f32
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn risen(&self) -> &[f32] {
+        &self.risen
+    }
+
+    /// Sets the rise of the land in the stroke, from the ground before the
+    /// stroke and the same ground with only the uplift of the stroke.
+    pub(crate) fn set_risen(&mut self, before: &WindowHeights, raised: &WindowHeights) {
+        let per_level = self.elevation.meters_per_level() as f32;
+        let pairs = raised.levels.iter().zip(&before.levels);
+        self.risen = pairs
+            .map(|(&raised, &before)| f32::from(raised.saturating_sub(before)) * per_level)
+            .collect();
+    }
+
     /// Sets the device that runs the water of the steps with particles.
     /// `None`: the CPU. The ground is equal with both.
     pub fn set_water_device(&mut self, device: Option<Arc<dyn RunWater>>) {
@@ -103,6 +219,7 @@ impl Erosion {
         particles.set_settings(brush.settings);
         particles.set_device(self.water_device.clone());
         particles.set_weight(cells);
+        particles.set_risen(&self.risen);
         if !water.settled {
             let area = |&(cell, solid): &(usize, f64)| (cell as u32, (solid * km2) as f32);
             particles.set_inflow(inflow.iter().map(area).collect());
@@ -130,7 +247,8 @@ impl Erosion {
             let factors = rock.map(|rock| {
                 par::cells(side * side, |i| rock.factor(i, f64::from(level[i])) as f32)
             });
-            water.particles.set_rock(factors.unwrap_or_default());
+            let hidden = || self.hidden_rock.clone();
+            water.particles.set_rock(factors.unwrap_or_else(hidden));
             water.particles.step();
         }
         let level = water.particles.level();
@@ -153,7 +271,7 @@ impl Erosion {
 mod tests {
     use super::*;
     use crate::cube::Elevation;
-    use crate::flow::{Window, WindowHeights};
+    use crate::flow::Window;
     use crate::heightmap::{Heightmap, Limits};
 
     const N: usize = 8192;

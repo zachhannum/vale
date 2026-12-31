@@ -48,6 +48,7 @@ mod rain;
 mod range;
 mod reduce;
 mod ridge;
+mod rising;
 mod rock;
 mod route;
 mod scarp;
@@ -146,6 +147,7 @@ pub use ridge::{
     HILL_LENGTH_RANGE, HILL_WARP_RANGE, MAX_RIDGE_GUIDES, MAX_RIDGE_RADIUS, Ridge, RidgeLine,
     RidgePlan,
 };
+pub use rising::{RisingSpec, RisingStroke};
 pub use rock::{ROCK_CELLS, ROCK_LIFT_KM, RockMap, RockReader, RockRule};
 pub use route::{MAX_GRADE, RouteSpec, fit_route, is_water};
 pub use scarp::{

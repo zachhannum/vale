@@ -5,18 +5,19 @@ use std::time::Instant;
 
 use vale_globe::gpu::{LineOp, Op};
 use vale_terrain::{
-    BELT_BRANCHING, BELT_ERODE_GAIN, Mode, RockMap, WindowHeights, hotspot_windows, margin_window,
-    trench_window,
+    BELT_BRANCHING, BELT_ERODE_GAIN, Mode, RisingSpec, RisingStroke, RockMap, WindowHeights,
+    hotspot_windows, margin_window, trench_window,
 };
 
 use super::draw::union;
-use super::erode::{Ground, Lift, Rise, near_side, range_window};
+use super::erode::{Ground, Lift, Rise, Rising, near_side, range_window};
 use super::folds::Folded;
 use super::island::{Relief, ReliefArea};
 use super::islands::ChainErosion;
 use super::mountains::Step as MountainStep;
 use super::{
-    AREA_GAP, BrushLine, Globe, LINE_TEXELS_PER_FRAME, Ridging, area, line_pieces, restore,
+    AREA_GAP, BrushLine, Globe, LINE_TEXELS_PER_FRAME, PARTICLE_STEP_MYR, Ridging, area,
+    line_pieces, restore,
 };
 
 /// The early work of an island chain goes on each time the line is this many
@@ -123,7 +124,15 @@ impl Globe {
         if range.done {
             return;
         }
-        if let Some(step) = self.eroder.poll().filter(|step| !step.is_empty()) {
+        // The worker gives many steps for one request with particles.
+        let steps = if range.particles { usize::MAX } else { 1 };
+        for _ in 0..steps {
+            let Some(step) = self.eroder.poll() else {
+                break;
+            };
+            if step.is_empty() {
+                continue;
+            }
             for (touched, rect) in active.touched.iter_mut().zip(step.rects()) {
                 if let Some(rect) = rect {
                     *touched = Some(union(*touched, rect));
@@ -140,7 +149,32 @@ impl Globe {
         let all = active.ended && *sent == line.len();
         let settled = if all { line.length() } else { line.settled() };
         let spec = line.spec();
-        if settled - range.lifted >= spec.radius || (all && settled > range.lifted) {
+        if range.particles {
+            let more = settled - range.lifted >= 0.5 * spec.radius;
+            if (all && !range.all_asked) || (more && !all) {
+                if !range.begun {
+                    range.begun = true;
+                    let spec = RisingSpec {
+                        settings: self.brush.particle_settings(PARTICLE_STEP_MYR),
+                        erosion: self.brush.erosion.clamp(0.0, 1.0),
+                        branching: (self.world_seed, BELT_BRANCHING),
+                        limits: spec.limits,
+                        world_km: self.world_km,
+                    };
+                    self.eroder
+                        .begin_rising(RisingStroke::new(self.map.snapshot(), spec));
+                    let strata = active.layering.as_mut().and_then(|l| l.strata.take());
+                    if let Some(strata) = strata {
+                        self.eroder.begin_strata(strata);
+                    }
+                }
+                range.lifted = settled;
+                range.all_asked = all;
+                self.eroder
+                    .request_rising(Rising::Range(Arc::new(line.clone()), all));
+                return;
+            }
+        } else if settled - range.lifted >= spec.radius || (all && settled > range.lifted) {
             let u = range.lifted..settled;
             let brushes = line.brushes(u.clone());
             let Some(center) = brushes.get(brushes.len() / 2).map(|b| b.center) else {
@@ -187,7 +221,9 @@ impl Globe {
             let lift = Lift::Range(line, u);
             self.eroder.request(Vec::new(), erosion, lift, spec.limits);
             range.lifted = settled;
-        } else if all {
+            return;
+        }
+        if all {
             for step in range.held.drain(..) {
                 let stroke = active.id;
                 self.link.push(tag, Op::Erode { stroke, step });

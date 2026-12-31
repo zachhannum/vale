@@ -172,14 +172,14 @@ fn all_levels(h: &Harness<'static, AppState>) -> Vec<Vec<u16>> {
 fn a_mountain_stroke_that_keeps_plain_rock_has_the_ground_of_no_rock_layers() {
     let _gpu = one_gpu_test();
     for mode in [Mode::Uplift, Mode::Range] {
-        let [on, off] = [true, false].map(|rock| {
-            let mut h = plain_harness(mode, rock);
+        let [on, off] = [true, false].map(|layers| {
+            let mut h = plain_harness(mode, layers);
             h.state_mut().globe.brush.lay_layers = false;
             pen_stroke_on_the_equator(&mut h);
-            h
+            assert!(!layers || rock(&h).is_empty(), "{mode:?}");
+            all_levels(&h)
         });
-        assert!(rock(&on).is_empty(), "{mode:?}");
-        assert!(all_levels(&on) == all_levels(&off), "{mode:?}");
+        assert!(on == off, "{mode:?}");
     }
 }
 
@@ -188,7 +188,7 @@ fn a_mountain_stroke_that_keeps_plain_rock_has_the_ground_of_no_rock_layers() {
 fn a_mountain_stroke_lays_its_layers_and_one_undo_puts_back_the_ground_and_the_rock() {
     let _gpu = one_gpu_test();
     for mode in [Mode::Uplift, Mode::Range] {
-        for erosion in [0.0, 0.5] {
+        for (erosion, particles) in [(0.0, false), (0.5, false), (0.5, true)] {
             for layers in [false, true] {
                 let mut h = if layers {
                     rock_harness(mode)
@@ -198,9 +198,11 @@ fn a_mountain_stroke_lays_its_layers_and_one_undo_puts_back_the_ground_and_the_r
                 let brush = &mut h.state_mut().globe.brush;
                 assert!(brush.lay_layers);
                 brush.erosion = erosion;
+                (brush.uplift_particles, brush.range_particles) = (particles, particles);
                 let (ground, old) = (all_levels(&h), rock(&h));
                 pen_stroke_on_the_equator(&mut h);
-                let case = format!("{mode:?}, erosion {erosion}, layers {layers}");
+                let case =
+                    format!("{mode:?}, erosion {erosion}, particles {particles}, layers {layers}");
                 let new = rock(&h);
                 assert!(all_levels(&h) != ground && new != old, "{case}");
                 // The layers of each place are as thick as the ground.

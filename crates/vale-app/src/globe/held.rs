@@ -4,17 +4,35 @@ use std::f64::consts::FRAC_PI_2;
 use std::time::Instant;
 
 use vale_globe::gpu::Op;
-use vale_terrain::{ErodeBrush, Mode, ParticleBrush, RidgeLine, Stamp, TrenchLine, WindowHeights};
+use vale_terrain::{
+    ErodeBrush, Mode, ParticleBrush, RidgeLine, RisingSpec, RisingStroke, Stamp, TexelRect,
+    TrenchLine, WindowHeights,
+};
 
 use super::draw::union;
 use super::erode::{
-    Ground, Lift, Rise, erode_window, leaves_window, near_side, particle_window, stroke_window,
+    Ground, Lift, Rise, Rising, erode_window, leaves_window, near_side, particle_window,
+    stroke_window,
 };
 use super::{
     Basining, BrushLine, ERODE_PART_SECONDS, ERODE_PARTS, ERODE_RATE, ERODE_SECONDS,
-    ERODE_SYNC_SECONDS, Finish, Globe, HOLD_SETTLE, Held, HeldSpec, PARTICLE_REQUEST_CELLS,
-    PARTICLE_STEP_MYR, Playing, Ridging, Tool, UPLIFT_ERODE_RATE, UPLIFT_WEATHER_EVERY, restore,
+    ERODE_SYNC_SECONDS, Finish, Globe, HOLD_SETTLE, Held, HeldSpec, IMPORT_TEXELS_PER_FRAME,
+    PARTICLE_REQUEST_CELLS, PARTICLE_STEP_MYR, Playing, Ridging, Tool, UPLIFT_ERODE_RATE,
+    UPLIFT_WEATHER_EVERY, restore,
 };
+
+/// Takes the next rows of `rects` for the upload of one frame.
+fn next_rows(rects: &mut Vec<(usize, TexelRect)>) -> Option<(usize, TexelRect)> {
+    let (face, rect) = rects.last_mut()?;
+    let rows = (IMPORT_TEXELS_PER_FRAME / (rect.x1 - rect.x0).max(1)).max(1);
+    let end = (rect.y0 + rows).min(rect.y1);
+    let part = (*face, TexelRect { y1: end, ..*rect });
+    rect.y0 = end;
+    if rect.y0 >= rect.y1 {
+        rects.pop();
+    }
+    Some(part)
+}
 
 impl Globe {
     /// Sends the erode step that arrived to the GPU. Then asks for the next
@@ -178,6 +196,9 @@ impl Globe {
         let Some(uplift) = &mut active.uplift else {
             return;
         };
+        if uplift.rising.is_some() {
+            return self.uplift_with_particles();
+        }
         let erosion = self.brush.erosion.clamp(0.0, 1.0);
         if let Some(step) = self.eroder.poll() {
             if !step.is_empty() {
@@ -254,6 +275,89 @@ impl Globe {
         let lift = Lift::Raise(Box::new(stamps[0]));
         self.eroder.request(brushes.collect(), rate, lift, limits);
         uplift.asked = stamps;
+    }
+
+    /// The uplift of a stroke with particles. The worker gets the stamps, and
+    /// only the stamps set its groups. Its steps go to the GPU when they
+    /// arrive. After the last one, the ground of the worker goes to the GPU,
+    /// some rows in each frame.
+    fn uplift_with_particles(&mut self) {
+        let tag = self.tag();
+        let Some(active) = &mut self.stroke else {
+            return;
+        };
+        let Some(uplift) = &mut active.uplift else {
+            return;
+        };
+        let Some(rising) = &mut uplift.rising else {
+            return;
+        };
+        while let Some(step) = self.eroder.poll() {
+            if step.is_empty() {
+                continue;
+            }
+            for (touched, rect) in active.touched.iter_mut().zip(step.rects()) {
+                if let Some(rect) = rect {
+                    *touched = Some(union(*touched, rect));
+                }
+            }
+            let stroke = active.id;
+            self.link.push(tag, Op::Erode { stroke, step });
+        }
+        if self.eroder.pending() || rising.done {
+            return;
+        }
+        if rising.all_asked {
+            // The ground covers the stamps of the preview, so it goes after
+            // them.
+            if !self.backlog.is_empty() {
+                return;
+            }
+            if let Some(ground) = self.eroder.take_ground() {
+                let rects = active.touched.iter().enumerate();
+                let rects = rects.filter_map(|(face, rect)| Some((face, (*rect)?)));
+                rising.ground = Some((ground, rects.collect()));
+            }
+            rising.done = rising.ground.as_mut().is_none_or(|(ground, rects)| {
+                if let Some((face, rect)) = next_rows(rects) {
+                    let mut data = Vec::new();
+                    ground.read_rect(face, rect, &mut data);
+                    let face = face as u32;
+                    self.link.push(tag, Op::Upload { face, rect, data });
+                }
+                rects.is_empty()
+            });
+            if rising.done {
+                rising.ground = None;
+            }
+            return;
+        }
+        if uplift.stamps.is_empty() && !active.ended {
+            return;
+        }
+        if uplift.stamps.is_empty() && !rising.begun {
+            rising.done = true;
+            return;
+        }
+        if !rising.begun {
+            rising.begun = true;
+            let spec = RisingSpec {
+                settings: self.brush.particle_settings(PARTICLE_STEP_MYR),
+                erosion: self.brush.erosion.clamp(0.0, 1.0),
+                branching: (self.world_seed, self.brush.branching),
+                limits: self.brush.limits(),
+                world_km: self.world_km,
+            };
+            self.eroder
+                .begin_rising(RisingStroke::new(self.map.snapshot(), spec));
+            if let Some(strata) = active.layering.as_mut().and_then(|l| l.strata.take()) {
+                self.eroder.begin_strata(strata);
+            }
+        }
+        rising.all_asked = active.ended;
+        let stamps = std::mem::take(&mut uplift.stamps);
+        self.eroder
+            .request_rising(Rising::Stamps(stamps, active.ended));
     }
 
     /// Ends the held stroke when another tool, another mode, another layer,

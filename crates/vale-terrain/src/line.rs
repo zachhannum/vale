@@ -294,6 +294,15 @@ impl StrokeLine {
         self.points.last().map_or(0.0, |point| point.u)
     }
 
+    /// The line up to the first point at the distance `u` or after it.
+    pub(crate) fn until(&self, u: f64) -> StrokeLine {
+        let count = 1 + self.points.partition_point(|point| point.u < u);
+        StrokeLine {
+            points: self.points[..count.min(self.points.len())].to_vec(),
+            ..*self
+        }
+    }
+
     /// The direction and the flow of each point with a distance along the
     /// line in `u`.
     pub(crate) fn points_in(&self, u: std::ops::RangeInclusive<f64>) -> Vec<(V3, f64)> {

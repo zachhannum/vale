@@ -94,7 +94,9 @@ impl Globe {
             return;
         }
         if let Some(uplift) = &active.uplift
-            && (!uplift.stamps.is_empty() || self.eroder.pending())
+            && (!uplift.stamps.is_empty()
+                || self.eroder.pending()
+                || uplift.rising.as_ref().is_some_and(|r| !r.done))
         {
             return;
         }

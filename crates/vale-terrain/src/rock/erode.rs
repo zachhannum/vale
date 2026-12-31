@@ -50,6 +50,11 @@ pub(crate) struct ErodeRock {
     pieces: Vec<(f32, u16)>,
 }
 
+/// How fast rock of a hardness from 0 to 1 erodes. 1 is plain rock.
+pub(crate) fn rate(hardness: f64) -> f64 {
+    ((EVEN - hardness) * CONTRAST.ln()).exp()
+}
+
 impl ErodeRock {
     pub fn new(map: RockMap) -> ErodeRock {
         ErodeRock {

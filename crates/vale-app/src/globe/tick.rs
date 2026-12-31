@@ -11,8 +11,8 @@ use vale_terrain::{FACES, Mode, ROCK_LIFT_KM, Strata};
 use super::brush::{Sample, Stroke, set_world};
 use super::{
     Active, Basining, BrushLine, Eroding, FRACTURE_REACH, Folding, Globe, Held, HeldSpec, Input,
-    Islanding, Layering, Mountaining, Ridging, SeaStroke, Tool, Uplifting, brush, builds_area,
-    line_of,
+    Islanding, Layering, Mountaining, Ridging, RisingUplift, SeaStroke, Tool, Uplifting, brush,
+    builds_area, line_of,
 };
 
 /// A random seed for the new rock layers of a stroke.
@@ -99,6 +99,7 @@ impl Globe {
             crate::log_file::write("gpu: a command buffer failed, and the brush stops");
             self.stroke = None;
             self.folder.cancel();
+            self.eroder.cancel();
             self.map.cancel_stroke();
         }
         self.inputs.clear();
@@ -365,7 +366,10 @@ impl Globe {
                         .begin_stroke(self.strokes, self.brush.mode, points);
                     let erode = (self.brush.mode == Mode::Erode).then(Eroding::default);
                     let eroding = self.brush.mode == Mode::Uplift && self.brush.erosion > 0.0;
-                    let uplift = eroding.then(Uplifting::default);
+                    let uplift = eroding.then(|| Uplifting {
+                        rising: self.brush.uplift_particles.then(RisingUplift::default),
+                        ..Uplifting::default()
+                    });
                     let sea = SeaStroke::of(
                         &self.brush,
                         self.world_km,
