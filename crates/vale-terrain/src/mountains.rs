@@ -13,6 +13,7 @@
 use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::sync::Arc;
 
 use crate::area::{AreaGrid, Plane, bilinear, chamfer, max_filter};
 use crate::cube::{Elevation, FACES};
@@ -24,11 +25,17 @@ use crate::line::{smoothstep, unit};
 use crate::margin::circle_window;
 use crate::math::{V3, add, angle, normalize, scale};
 use crate::par;
+use crate::particles::RunWater;
 
+mod faults;
 mod strata;
+mod water;
 
+use faults::{Divide, Faults, Frame};
 pub use strata::MountainRock;
 use strata::{Lattice, Strata};
+use water::Carved;
+pub use water::MountainWater;
 
 /// The height of the highest peak above the ground from before the stroke,
 /// in meters, and its limits.
@@ -83,11 +90,15 @@ const CHANNEL: f64 = 5.0;
 /// hillsides.
 const HEAD_SLOPE: f64 = 0.25;
 const HILL_SLOPE: f64 = 0.6;
-/// The half-width of the floor of a valley, in node spacings for each
-/// square root of the drainage area in channel areas, and its largest
-/// number of those roots.
+/// The half-width of the floor of a valley is `FLOOR` node spacings times
+/// `FLOOR_MOST` minus 1 at `FLOOR_FULL` drained nodes. It grows with the
+/// drainage area to the power of `FLOOR_GROWTH`, up to `FLOOR_LAST` times
+/// that area.
 const FLOOR: (f64, f64) = (0.1, 0.3);
 const FLOOR_MOST: (f64, f64) = (4.0, 12.0);
+const FLOOR_FULL: f64 = 3000.0;
+const FLOOR_GROWTH: f64 = 0.35;
+const FLOOR_LAST: f64 = 1.5;
 /// The exponent of the drainage area in the slope of a river bed.
 const CONCAVITY: (f64, f64) = (0.5, 0.6);
 
@@ -274,7 +285,33 @@ const TROUGH_AT: (f64, f64) = (0.2, 0.45);
 const TROUGH_HALF: f64 = 0.035;
 const TROUGH_PATCH: f64 = 0.8;
 const TROUGH_WIDE: f64 = 0.3;
-const TROUGH_DEPTH: f64 = 0.8;
+const TROUGH_DEPTH: f64 = 0.32;
+/// The weight of a fault in the flood, and the weight of the uneven ground
+/// beside it and its size, in `SIZE_KM`. The side streams join there.
+const FAULT_DEPTH: f64 = 1.5;
+const FAULT_UNEVEN: (f64, f64) = (1.0, 0.12);
+/// The shift of the edges of a fault, in `SIZE_KM`.
+const FAULT_ROUGH: f64 = 0.03;
+/// The change of the uplift between the two sides of a fault.
+const FAULT_STEP: f64 = 0.4;
+/// How much gentler the bed of a large river is on the crushed rock of a
+/// fault, and how much wider its floor. The river is large between these
+/// numbers of drained nodes. A long valley counts as a fault of the strength
+/// `TROUGH_CRUSHED`.
+const CRUSHED_BED: f64 = 0.6;
+const CRUSHED_FLOOR: f64 = 0.6;
+const CRUSHED_FROM: (f64, f64) = (20.0, 150.0);
+const TROUGH_CRUSHED: f64 = 0.4;
+/// The weight of the main divide in the flood, so the rivers of the two sides
+/// meet there, the change of the uplift near it, and the size of its open
+/// parts, in `SIZE_KM`.
+const DIVIDE_WALL: f64 = 4.0;
+const DIVIDE_HIGH: f64 = 0.35;
+const DIVIDE_OPEN: f64 = 0.7;
+const SALT_DIVIDE: u32 = 0x64_6977;
+/// The pull of a low basin between which the faults and the divide fade out.
+const FADE_AT_BASIN: (f64, f64) = (0.0, 0.3);
+const SALT_UNEVEN: u32 = 0x66_6c75;
 /// The grain of a plateau: the spacing of its long basins, in `SIZE_KM`,
 /// and how much they lower the weights of the flood.
 const GRAIN_SPACING: f64 = 0.6;
@@ -460,9 +497,15 @@ pub struct MountainArea {
     /// How much the large rivers and their basins differ in size, from 0
     /// to 1. At 0, the basins along the edge have about the same size.
     pub variance: f64,
+    /// How much of the main divide is closed, from 0 to 1. No large river
+    /// crosses a closed part, and the range is higher near the divide.
+    pub divide: f64,
     /// The rock that the mountains lay and follow. `None`: they do nothing
     /// with the rock.
     pub rock: Option<MountainRock>,
+    /// The particles of water that cut the valleys. `None`: the network alone
+    /// shapes the mountains.
+    pub water: Option<MountainWater>,
 }
 
 /// One piece of a river: a straight bed from one node to the node below
@@ -507,6 +550,7 @@ pub struct Mountains {
     downs: Vec<Option<(i64, i64)>>,
     z: Vec<f64>,
     areas: Vec<f64>,
+    floors: Vec<f64>,
     cell: f64,
     size: (usize, usize),
     /// The distance of each lattice point to the foot, in radians. It is
@@ -539,6 +583,8 @@ pub struct Mountains {
     ground: Ground,
     /// The rock that the mountains follow. `None`: they do not read the rock.
     strata: Option<Strata>,
+    /// The ground from the particles. `None`: there are no particles.
+    carved: Option<Carved>,
     /// The middle of the area and the largest angle from it to the area.
     middle: V3,
     reach: f64,
@@ -628,7 +674,7 @@ impl Mountains {
     /// Near the change, the flood runs again, and the new rivers join the
     /// old ones.
     pub fn grow(area: MountainArea, map: &Heightmap, old: Option<&Mountains>) -> Mountains {
-        Mountains::grow_until(area, map, old, &|| false).expect("the mountains do not stop")
+        Mountains::grow_until(area, map, old, None, &|| false).expect("the mountains do not stop")
     }
 
     /// Grows the mountains, as `grow` does, so that they follow the rock.
@@ -639,21 +685,23 @@ impl Mountains {
         old: Option<&Mountains>,
         rock: MountainRock,
     ) -> Mountains {
-        Mountains::grow_with(area, map, old, Some(rock), &|| false)
+        Mountains::grow_with(area, map, old, Some(rock), None, &|| false)
             .expect("the mountains do not stop")
     }
 
     /// Grows the mountains, as `grow` does, and stops when `stop` returns
     /// true. `stop` is called between the steps of the work. Mountains that
-    /// stop are `None`.
+    /// stop are `None`. `device` runs the water of the particles. Without it, the
+    /// CPU runs the water, and the mountains are equal.
     pub fn grow_until(
         area: MountainArea,
         map: &Heightmap,
         old: Option<&Mountains>,
+        device: Option<Arc<dyn RunWater>>,
         stop: &(dyn Fn() -> bool + Sync),
     ) -> Option<Mountains> {
         let rock = area.rock;
-        Mountains::grow_with(area, map, old, rock, stop)
+        Mountains::grow_with(area, map, old, rock, device, stop)
     }
 
     fn grow_with(
@@ -661,6 +709,7 @@ impl Mountains {
         map: &Heightmap,
         old: Option<&Mountains>,
         rock: Option<MountainRock>,
+        device: Option<Arc<dyn RunWater>>,
         stop: &(dyn Fn() -> bool + Sync),
     ) -> Option<Mountains> {
         let area = MountainArea {
@@ -821,6 +870,7 @@ impl Mountains {
             let at = (TROUGH_AT.0
                 + (TROUGH_AT.1 - TROUGH_AT.0)
                     * (0.5 + 0.5 * smooth2(x, y, 3.0 * s, seed ^ SALT_TROUGH ^ 1))
+                + 0.15 * smooth2(x, y, 0.9 * s, seed ^ SALT_TROUGH ^ 3)
                 + 0.06 * smooth2(x, y, 0.5 * s, seed ^ SALT_TROUGH ^ 2))
                 * s;
             let on = smoothstep(
@@ -830,8 +880,47 @@ impl Mountains {
             );
             let room = smoothstep(at + 0.1 * s, at + 0.25 * s, wide[k]);
             let x2 = ((foot[k] - at) / (TROUGH_HALF * s)).powi(2);
-            TROUGH_DEPTH * on * room * (-x2).exp()
+            on * room * (-x2).exp()
         };
+        let long_valley = par::cells(n, |k| trough(k, pos[k].0, pos[k].1));
+        // The faults and the main divide, with rough edges.
+        let frame = Frame {
+            origin: (x0, y0),
+            cell,
+            size: (nx, ny),
+            s,
+        };
+        let faults = Faults::new(&foot, frame, seed);
+        let rough = |k: usize, values: &[f64]| {
+            let (x, y) = pos[k];
+            let by =
+                |salt: u32| FAULT_ROUGH * s * smooth2(x, y, 0.12 * s, seed ^ SALT_TROUGH ^ salt);
+            frame.sample(values, x + by(12), y + by(13))
+        };
+        // The faults and the divide fade out toward the low basins, so the
+        // basins stay open.
+        let far = par::cells(n, |k| {
+            1.0 - smoothstep(FADE_AT_BASIN.0, FADE_AT_BASIN.1, basin_pull[k])
+        });
+        let fault = par::cells(n, |k| far[k] * rough(k, &faults.strong));
+        let block = par::cells(n, |k| far[k] * rough(k, &faults.rise));
+        let crushed = par::cells(n, |k| fault[k].max(TROUGH_CRUSHED * long_valley[k]));
+        // The divide is closed along a part of its length, and rivers cross
+        // it in the rest.
+        let divide = area.divide.clamp(0.0, 1.0);
+        let main_divide = (divide > 0.0).then(|| Divide::new(&foot, &faults.strong, frame, seed));
+        let wall = par::cells(n, |k| {
+            let Some(main) = &main_divide else {
+                return 0.0;
+            };
+            let (x, y) = pos[k];
+            let open = 0.5 + 0.9 * smooth2(x, y, DIVIDE_OPEN * s, seed ^ SALT_DIVIDE);
+            far[k] * main.line[k] * smoothstep(open - 0.1, open + 0.1, 2.0 * divide - 0.45)
+        });
+        let core = par::cells(n, |k| {
+            let main = main_divide.as_ref();
+            main.map_or(0.0, |main| frame.sample(&main.core, pos[k].0, pos[k].1))
+        });
         // The inner basins of a plateau: seeded outlets far inside the edge.
         // The margin is narrower in a narrow area.
         let p = area.plateau.clamp(0.0, 1.0);
@@ -934,7 +1023,13 @@ impl Mountains {
                 PULL * (1.0 + PULL_CHANGE * smooth2(x, y, 1.5 * s, seed ^ SALT_SIZE)).max(0.2);
             let (hard, valleys) =
                 (strata.as_ref()).map_or((0.0, 1.0), |strata| strata.flood_at(k, foot[k], half[k]));
-            -trough(k, x, y) * valleys - grain - BASIN_PULL * basin_pull[k]
+            let f = fault[k].min(1.0);
+            let (uneven, size) = FAULT_UNEVEN;
+            let uneven = uneven * 4.0 * f * (1.0 - f) * smooth2(x, y, size * s, seed ^ SALT_UNEVEN);
+            let low = (TROUGH_DEPTH * long_valley[k] * valleys).max(FAULT_DEPTH * fault[k]);
+            DIVIDE_WALL * wall[k] - (1.0 - wall[k]) * low + uneven
+                - grain
+                - BASIN_PULL * basin_pull[k]
                 + hard
                 + pull * foot[k] / s
                 + DOWNHILL * ground.rough_at(x, y) / area.height_m
@@ -1103,13 +1198,16 @@ impl Mountains {
             map.elevation().meters(map.level_before(face, i, j))
         };
         let height_m = area.height_m;
-        let uplift = |x: f64, y: f64, base: f64| {
+        let uplift = |k: usize, base: f64| {
+            let (x, y) = pos[k];
             // High ground from before raises the mountains, so a range that
             // is already there keeps its broad shape.
             let relief = (ground.at(x, y) - base).max(0.0);
             (1.0 + HIGH * smooth2(x, y, HIGH_SIZE * s, seed ^ SALT_HIGH)).max(0.2)
                 * (1.0 + 0.2 * smooth2(x, y, 0.8 * s, seed ^ SALT_HIGH ^ 1))
                 * (1.0 + RELIEF * relief / height_m)
+                * (1.0 + FAULT_STEP * block[k])
+                * (1.0 + DIVIDE_HIGH * divide * core[k])
         };
         // The heights rise from the outlets up the rivers. A kept node keeps
         // its old height, but it is not below the node that it drains into.
@@ -1202,12 +1300,16 @@ impl Mountains {
             let slope = HEAD_SLOPE
                 * gentle
                 * steep
-                * uplift(px, py, base[k])
+                * uplift(k, base[k])
                 * (area_of[k] / CHANNEL).max(1.0).powf(-bend);
             let rock = strata.as_ref().map_or(1.0, |strata| {
                 Strata::steeper(strata.hard[k], strata.spec.climb)
             });
-            slope * len * rock
+            // The crushed rock wears down fast, so its rivers stay low far
+            // into the range.
+            let (from, full) = CRUSHED_FROM;
+            let large = smoothstep(from.ln(), full.ln(), area_of[k].ln());
+            slope * len * rock * (1.0 - CRUSHED_BED * crushed[k] * large)
         });
         let mut z = vec![0.0; n];
         for &k in &order {
@@ -1268,6 +1370,24 @@ impl Mountains {
                 .max(0.0) as usize;
             buckets[by.min(count.1 - 1) * count.0 + bx.min(count.0 - 1)].push(bed);
         };
+        // A kept node keeps its old floor.
+        let floors = par::cells(n, |k| {
+            if let (Some(ko), Some(old)) = (kept[k], old) {
+                return old.floors[ko];
+            }
+            if low[k] {
+                let roots = (area_of[k] / CHANNEL).sqrt().min(floor_most);
+                return floor * cell * (roots - 1.0).max(0.0) * BASIN_FLOOR * size[k];
+            }
+            let flow = (area_of[k] / FLOOR_FULL).min(FLOOR_LAST);
+            floor
+                * cell
+                * (floor_most - 1.0)
+                * flow.powf(FLOOR_GROWTH)
+                * if inner[k] { INNER_FLOOR } else { 1.0 }
+                * size[k]
+                * (1.0 + CRUSHED_FLOOR * crushed[k])
+        });
         for k in 0..n {
             let d = down[k];
             if d == usize::MAX || outlet[k] || area_of[k] < BED {
@@ -1275,11 +1395,7 @@ impl Mountains {
             }
             let (px, py) = smooth_pos(k);
             let (qx, qy) = smooth_pos(d);
-            let width = (floor * cell * ((area_of[k] / CHANNEL).sqrt().min(floor_most) - 1.0))
-                .max(0.0)
-                * if inner[k] { INNER_FLOOR } else { 1.0 }
-                * if low[k] { BASIN_FLOOR } else { 1.0 }
-                * size[k];
+            let width = floors[k];
             put(Bed {
                 x: (px, qx),
                 y: (py, qy),
@@ -1345,6 +1461,7 @@ impl Mountains {
                 ^ u64::from(outlet[k])
                 ^ u64::from((drain[k] as f32).to_bits()).rotate_left(29)
                 ^ u64::from((cut[k] as f32).to_bits()).rotate_left(53)
+                ^ u64::from((floors[k] as f32).to_bits()).rotate_left(41)
                 ^ strata.as_ref().map_or(0, |strata| strata.mark(k))
         });
         let mut mountains = Mountains {
@@ -1355,6 +1472,7 @@ impl Mountains {
             downs,
             z,
             areas: area_of,
+            floors,
             cell,
             size: (nx, ny),
             foot,
@@ -1377,6 +1495,7 @@ impl Mountains {
             elevation: map.elevation(),
             ground,
             strata,
+            carved: None,
             middle,
             reach: reach + pad,
             area,
@@ -1393,6 +1512,9 @@ impl Mountains {
         mountains.scale = BED_SCALE * h / CALIBRATION_M;
         mountains.hill *= (h / HILL_FULL_M).min(1.0);
         mountains.find_peaks();
+        if let Some(water) = mountains.area.water {
+            mountains.carved = Some(mountains.carve(map, &pos, &water, device, stop)?);
+        }
         Some(mountains)
     }
 
@@ -1591,6 +1713,7 @@ impl Mountains {
         } else {
             m
         };
+        let m = m + self.carved.as_ref().map_or(0.0, |carved| carved.at(x, y));
         old_m + (m - old_m) * inside
     }
 
@@ -1634,8 +1757,14 @@ impl Mountains {
     /// mountains of the same area before the last paint. With no `old`, it
     /// is the whole lattice.
     pub fn changes(&self, old: Option<&Mountains>) -> MountainChanges {
-        let Some(old) = old.filter(|o| o.cell == self.cell && o.plane.center == self.plane.center)
-        else {
+        // The water of the particles changes the whole range.
+        let near = |o: &&Mountains| {
+            o.cell == self.cell
+                && o.plane.center == self.plane.center
+                && o.carved.is_none()
+                && self.carved.is_none()
+        };
+        let Some(old) = old.filter(near) else {
             let mut rects = vec![self.whole()];
             if let Some(old) = old {
                 rects.push(old.whole());
@@ -1819,7 +1948,9 @@ mod tests {
             basins: 0.0,
             valleys: 0.3,
             variance: 0.6,
+            divide: 0.5,
             rock: None,
+            water: None,
         }
     }
 

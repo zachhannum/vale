@@ -3743,6 +3743,12 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
                 defaults.mountains_basins,
             ),
             (
+                MOUNTAINS_DIVIDE,
+                "Divide",
+                &mut brush.mountains_divide,
+                defaults.mountains_divide,
+            ),
+            (
                 MOUNTAINS_VALLEYS,
                 "Valleys",
                 &mut brush.mountains_valleys,
@@ -4800,10 +4806,10 @@ pub const COAST_SIZES: [&str; 4] = [
 pub const FOLD_HEIGHT: &str = "Brush fold height";
 /// The name of the land slider of the island chain mode.
 pub const ISLANDS_LAND: &str = "Brush land";
-/// The names of the plateau, valleys, and variance sliders of the
-/// Mountains mode.
+/// The names of the sliders of the Mountains mode.
 pub const MOUNTAINS_PLATEAU: &str = "Brush mountains plateau";
 pub const MOUNTAINS_BASINS: &str = "Brush mountains basins";
+pub const MOUNTAINS_DIVIDE: &str = "Brush mountains divide";
 pub const MOUNTAINS_VALLEYS: &str = "Brush mountains valleys";
 pub const MOUNTAINS_VARIANCE: &str = "Brush mountains variance";
 pub const MOUNTAINS_ROCK: &str = "Brush mountains rock influence";

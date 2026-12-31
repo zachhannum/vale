@@ -686,7 +686,10 @@ impl GpuParticles {
             );
         };
         plane(LEVEL, water.level());
-        plane(LEVEL + 1, water.surface());
+        let walked: Vec<f32> = (0..water.surface().len())
+            .map(|i| water.walked(i))
+            .collect();
+        plane(LEVEL + 1, &walked);
         if holds.is_none() || holds != water.maps_id() {
             let none = vec![0.0; cells];
             let noise = water.noise();

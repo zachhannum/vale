@@ -9,13 +9,14 @@ use vale_terrain::{
     ErodeStep, Erosion, FACES, FIELD_WGSL, FLOODPLAINS_KM, FlowMap, GROUP_STAMPS, GpuHeightmap,
     GpuParticles, GpuPyramid, GpuTiles, Heightmap, Hotspot, HotspotLine, HotspotPlan, Inlet,
     InletKind, LINE_SEGMENTS, LINE_SPACING, Land, LandStroke, Limits, LinePlan, Margin,
-    MarginStroke, Mode, Momentum, OuterFlow, ParticleSettings, Particles, PenPlace, Plateau,
-    PlateauStroke, Pyramid, RIDGE_SLOTS, Rain, RangeLine, RangeMode, RangePlan, RangeSpec,
-    Readback, Ridge, RidgeLine, RidgePlan, RunWater, SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp,
-    ScarpStroke, SeamountStroke, Seamounts, Stamp, StampPlan, StrokeLine, TILE_SIZE, TILES_WGSL,
-    TILT_ANGLE, TILT_DIRECTION, TILT_EROSION, TILT_HEIGHT_M, TaperCurve, TexelRect, Tilt, TiltArea,
-    Trench, TrenchLine, TrenchMargin, TrenchPlan, TrenchSide, WINDOW_CELLS, Window, WindowHeights,
-    basin_until, channel_map, face_dir, pyramid_layout, tiles_layout, window_channels,
+    MarginStroke, Mode, Momentum, MountainArea, MountainWater, Mountains, OuterFlow,
+    ParticleSettings, Particles, PenPlace, Plateau, PlateauStroke, Pyramid, RIDGE_SLOTS, Rain,
+    RangeLine, RangeMode, RangePlan, RangeSpec, Readback, Ridge, RidgeLine, RidgePlan, RunWater,
+    SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp, ScarpStroke, SeamountStroke, Seamounts, Stamp, StampPlan,
+    StrokeLine, TILE_SIZE, TILES_WGSL, TILT_ANGLE, TILT_DIRECTION, TILT_EROSION, TILT_HEIGHT_M,
+    TaperCurve, TexelRect, Tilt, TiltArea, Trench, TrenchLine, TrenchMargin, TrenchPlan,
+    TrenchSide, WINDOW_CELLS, Window, WindowHeights, basin_until, channel_map, face_dir,
+    pyramid_layout, tiles_layout, window_channels,
 };
 
 /// The largest difference between a GPU level and a CPU level after raise,
@@ -6798,5 +6799,85 @@ fn a_basin_with_the_water_on_the_gpu_has_the_bits_of_the_cpu() {
         let (cpu, gpu) = (run(None), run(Some(gpu_particles())));
         assert!(!cpu.rects.is_empty());
         assert!(cpu.rects == gpu.rects, "seed {seed}");
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn mountains_with_the_water_on_the_gpu_have_the_bits_of_the_cpu() {
+    const SIDE: usize = 1024;
+    let map = Heightmap::new(SIDE, Elevation::default().level(200.0));
+    let gpu = gpu_particles();
+    let ring = [(-8.0, -4.0), (16.0, -4.0), (16.0, 6.0), (-8.0, 6.0)];
+    // The inner basins end some rivers inside the area.
+    for (seed, basins, plateau) in [(1, 0.0, 0.0), (2, 1.0, 0.0), (3, 0.0, 1.0)] {
+        let area = MountainArea {
+            rings: vec![ring.map(|(lon, lat)| lonlat_to_dir(lon, lat)).to_vec()],
+            anchor: lonlat_to_dir(0.0, 0.0),
+            height_m: 3000.0,
+            world_km: 6371.0,
+            seed,
+            limits: Limits::default(),
+            plateau,
+            basins,
+            valleys: 0.3,
+            variance: 0.5,
+            divide: 0.5,
+            rock: None,
+            water: Some(MountainWater {
+                settings: ParticleSettings::default(),
+                draft: false,
+            }),
+        };
+        let [cpu, on_gpu] = [None, Some(gpu.clone() as Arc<dyn RunWater>)].map(|water| {
+            let mountains =
+                Mountains::grow_until(area.clone(), &map, None, water, &|| false).unwrap();
+            let mut after = map.snapshot();
+            after.mountains(&mountains);
+            let levels =
+                (0..SIDE * SIDE).map(|k| after.get(0, (k % SIDE) as i64, (k / SIDE) as i64));
+            levels.collect::<Vec<u16>>()
+        });
+        assert!(!gpu.failed());
+        assert!(cpu == on_gpu, "seed {seed}");
+    }
+}
+
+/// The times of a draft and of a last build of a range of 830 km.
+#[test]
+#[ignore = "manual"]
+fn manual_times_of_mountains_with_particles() {
+    let map = Heightmap::new(8192, Elevation::default().level(200.0));
+    let gpu = gpu_particles();
+    let ring = [(-1.0, -1.0), (6.5, -1.0), (6.5, 1.0), (-1.0, 1.0)];
+    for draft in [true, false] {
+        let area = MountainArea {
+            rings: vec![ring.map(|(lon, lat)| lonlat_to_dir(lon, lat)).to_vec()],
+            anchor: lonlat_to_dir(0.0, 0.0),
+            height_m: 3000.0,
+            world_km: 6371.0,
+            seed: 1,
+            limits: Limits::default(),
+            plateau: 0.0,
+            basins: 0.0,
+            valleys: 0.3,
+            variance: 0.5,
+            divide: 0.5,
+            rock: None,
+            water: Some(MountainWater {
+                settings: ParticleSettings::default(),
+                draft,
+            }),
+        };
+        for (name, water) in [
+            ("cpu", None),
+            ("gpu", Some(gpu.clone() as Arc<dyn RunWater>)),
+        ] {
+            for _ in 0..2 {
+                let begin = std::time::Instant::now();
+                Mountains::grow_until(area.clone(), &map, None, water.clone(), &|| false).unwrap();
+                println!("draft {draft}, {name}: {:?}", begin.elapsed());
+            }
+        }
     }
 }
