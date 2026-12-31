@@ -770,6 +770,25 @@ const GAP_DEPTH: f64 = 12.0;
 
 const GAP_SALT: u32 = 0x2b7e_1516;
 
+/// The part of the uplift that stays in a gap, so a gap is a pass or a basin.
+const GAP_FLOOR: f64 = 0.25;
+
+/// How much the ends of a long brush are narrower than an ellipse, and the
+/// part of the bend of the outline that a long brush has.
+const LONG_POINT: f64 = 1.0;
+const LONG_BEND: f64 = 0.6;
+
+/// The size of the changes of the width of a long brush, in brush radii, and
+/// how much the width changes.
+const WIDTH_SCALE: f64 = 1.7;
+const WIDTH_CHANGE: f64 = 0.9;
+const WIDTH_SALT: u32 = 0x71c9_33b5;
+
+/// The size of the places where taps have about the same axis, in brush
+/// radii.
+const AXIS_SCALE: f64 = 2.5;
+const AXIS_SALT: u32 = 0x58d1_0e2f;
+
 /// The irregularity of a stamp in its limits.
 pub(crate) fn irregularity_of(irregularity: f64) -> f64 {
     irregularity.clamp(0.0, 1.0)
@@ -784,8 +803,10 @@ pub(crate) struct UpliftRate {
     /// The move of the outline, in radians. It is square to the direction of
     /// the place.
     bend: V3,
-    /// How far a gap moves the place out of the brush, in brush radii.
-    gap: f64,
+    /// The part of the uplift that a gap leaves, from `GAP_FLOOR` to 1.
+    low: f64,
+    /// The length of a long brush as a part of its width.
+    long: f64,
 }
 
 impl UpliftRate {
@@ -795,10 +816,21 @@ impl UpliftRate {
         let mut found = UpliftRate {
             rate: 1.0,
             bend: [0.0; 3],
-            gap: 0.0,
+            low: 1.0,
+            long: 1.0,
         };
         if stamp.relief > 0.0 {
-            found.rate += stamp.relief.min(1.0) * fractal(p, stamp, octaves);
+            // The massifs do not follow the direction of the brush.
+            let even = Stamp {
+                grain: 0.0,
+                ..*stamp
+            };
+            found.rate += stamp.relief.min(1.0) * fractal(p, &even, octaves);
+        }
+        if stamp.grain > 0.0 {
+            let size = WIDTH_SCALE * stamp.radius;
+            let wide = noise3x(p.map(|c| c / size), stamp.seed ^ WIDTH_SALT);
+            found.long = ((1.0 + stamp.grain) * (WIDTH_CHANGE * wide).exp()).max(1.0);
         }
         let amount = irregularity_of(stamp.irregularity);
         if amount > 0.0 {
@@ -815,7 +847,8 @@ impl UpliftRate {
             let across = add(sum, scale(p, -dot(sum, p)));
             let far = OUTLINE_MOVE * length(across) / total / OUTLINE_MOST;
             let by = OUTLINE_MOVE / total / (1.0 + far * far).sqrt();
-            found.bend = scale(across, by * amount * stamp.radius);
+            let part = if stamp.grain > 0.0 { LONG_BEND } else { 1.0 };
+            found.bend = scale(across, by * amount * part * stamp.radius);
         }
         let broken = (amount - OUTLINE_WHOLE) / (1.0 - OUTLINE_WHOLE);
         if broken > 0.0 {
@@ -830,16 +863,22 @@ impl UpliftRate {
             }
             let from = GAP_FROM[0] + (GAP_FROM[1] - GAP_FROM[0]) * broken;
             let over = (sum / total - from).max(0.0);
-            found.gap = GAP_DEPTH * over * over;
+            let gap = smoothstep(GAP_DEPTH * over * over, 0.0, 1.0);
+            found.low = 1.0 - (1.0 - GAP_FLOOR) * gap;
         }
         found
+    }
+
+    /// The part of the uplift that the gaps leave.
+    pub(crate) fn low(&self) -> f64 {
+        self.low
     }
 
     /// The rise at the unit direction `p` of this place, as a part of the
     /// strength times the effect of the brush circle of `stamp`.
     pub(crate) fn at(&self, p: V3, stamp: &Stamp) -> f64 {
         let amount = irregularity_of(stamp.irregularity);
-        if amount <= 0.0 {
+        if amount <= 0.0 && stamp.grain <= 0.0 {
             return self.rate;
         }
         let angle = dot(p, stamp.center).clamp(-1.0, 1.0).acos();
@@ -854,14 +893,50 @@ impl UpliftRate {
         let chord = 2.0 * (0.5 * angle).sin();
         let bend = self.bend;
         let square = chord * chord - 2.0 * dot(stamp.center, bend) + dot(bend, bend);
+        // A long brush is a lens along the move of the pen.
         let inward = stamp.radius * (1.0 - OUTLINE_INWARD * amount);
-        let bent = square.max(0.0).sqrt() / inward + self.gap;
+        let square = square.max(0.0) / (inward * inward);
+        let bent = match uplift_side(stamp) {
+            Some(side) => {
+                let across = dot(add(p, bend), side) / inward;
+                let across = across * across;
+                let along = (square - across).max(0.0);
+                let long = self.long * (1.0 + LONG_POINT * along);
+                (along + across * long * long).sqrt()
+            }
+            None => square.sqrt(),
+        };
         if bent >= 1.0 {
             return 0.0;
         }
         let fade = 1.0 - smoothstep(k, OUTLINE_FADE, 1.0);
-        self.rate * falloff(bent, hard) * fade / circle
+        self.rate * self.low * falloff(bent, hard) * fade / circle
     }
+}
+
+/// The part of the uplift that the gaps of a stamp leave at a unit direction.
+pub(crate) fn gap_part(p: V3, stamp: &Stamp, map: &Heightmap) -> f64 {
+    if irregularity_of(stamp.irregularity) <= OUTLINE_WHOLE {
+        return 1.0;
+    }
+    let octaves = mode_octaves(Mode::Uplift, stamp.scale, map.face_size());
+    UpliftRate::new(p, stamp, octaves).low()
+}
+
+/// The unit direction across a long uplift stamp, or `None` if the stamp is a
+/// circle. A stamp with no move gets an axis from its place and the seed.
+pub(crate) fn uplift_side(stamp: &Stamp) -> Option<V3> {
+    if stamp.grain <= 0.0 {
+        return None;
+    }
+    grain_axis(stamp).or_else(|| {
+        let size = AXIS_SCALE * stamp.radius;
+        let c = stamp.center;
+        let v = noise3(c.map(|c| c / size), stamp.seed ^ AXIS_SALT);
+        let side = cross(c, v);
+        let len = length(side);
+        (len > 1e-12).then(|| scale(side, 1.0 / len))
+    })
 }
 
 /// The part of its strength that an uplift stamp has at a unit direction, on

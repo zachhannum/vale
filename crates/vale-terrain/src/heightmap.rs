@@ -48,8 +48,8 @@ use noise::{
 };
 pub(crate) use noise::{
     UpliftRate, brush_rect, coast_gain, coast_noise, coast_step, coast_target, falloff, floor,
-    fractal, hash, inlet_curves, mode_octaves, noise_relief, noise3, noise3x, shape_level,
-    terrace_level,
+    fractal, gap_part, hash, inlet_curves, mode_octaves, noise_relief, noise3, noise3x,
+    shape_level, terrace_level,
 };
 #[cfg(test)]
 use noise::{WARP_MARGIN, noise_octaves};

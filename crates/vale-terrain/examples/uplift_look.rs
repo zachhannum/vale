@@ -2,11 +2,12 @@
 //! and saves them beside real uplifted land for a comparison by eye.
 //!
 //! ```sh
-//! cargo run --release -p vale-terrain --example uplift_look -- [METHOD] [SEED...]
+//! cargo run --release -p vale-terrain --example uplift_look -- [METHOD] [grain=0] [SEED...]
 //! ```
 //!
 //! METHOD is `raise` (no erosion), `stream` (the default erosion of Uplift),
-//! or `particles`. The picture of each seed (1, 2, and 3 if none is given) is
+//! or `particles`. `grain` makes the brush `1 + grain` times longer than wide.
+//! The picture of each seed (1, 2, and 3 if none is given) is
 //! `target/uplift-look/METHOD-SEED.png`. The columns have the circle, an
 //! irregularity of 50, 75, and 100 percent, and real land at the same scale. The top row has one tap that holds the brush in place.
 //! The bottom row has one bent stroke. The radius is 90 km in both rows. The
@@ -21,7 +22,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use image::{Rgb, RgbImage};
-use vale_terrain::math::{V3, lonlat_to_dir};
+use vale_terrain::math::{V3, arc_motion, lonlat_to_dir};
 use vale_terrain::{
     ChannelShape, Elevation, ErodeBrush, Erosion, Heightmap, Inlet, Limits, Mode, ParticleSettings,
     RisingSpec, RisingStroke, Stamp, Window, WindowHeights, talus_levels,
@@ -92,7 +93,7 @@ fn stroke(seed: u32) -> Vec<V3> {
         .collect()
 }
 
-fn paint(method: Method, places: &[V3], irregularity: f64, seed: u32) -> Heightmap {
+fn paint(method: Method, places: &[V3], irregularity: f64, grain: f64, seed: u32) -> Heightmap {
     let e = Elevation::default();
     let mut map = Heightmap::new(N, e.level(150.0));
     let radius = RADIUS_KM / WORLD_KM;
@@ -101,8 +102,8 @@ fn paint(method: Method, places: &[V3], irregularity: f64, seed: u32) -> Heightm
     } else {
         EROSION
     };
-    let stamp = |&center: &V3| Stamp {
-        center,
+    let stamp = |k: usize| Stamp {
+        center: places[k],
         radius,
         hardness: HARDNESS,
         flow: 1.0,
@@ -113,18 +114,21 @@ fn paint(method: Method, places: &[V3], irregularity: f64, seed: u32) -> Heightm
         talus: talus_levels(TALUS_DEG, N, WORLD_KM * 1000.0, e),
         scale: MASSIF * radius,
         seed,
-        motion: [0.0; 3],
+        motion: match k {
+            0 => arc_motion(places[1], places[0]).map(|m| -m),
+            _ => arc_motion(places[k - 1], places[k]),
+        },
         ridged: false,
         invert: false,
         relief: (erosion / 0.5).min(1.0),
         irregularity,
-        grain: 0.0,
+        grain,
         channel: ChannelShape::default(),
         inlet: Inlet::default(),
         profile: None,
         limits: Limits::default(),
     };
-    let stamps: Vec<Stamp> = places.iter().map(stamp).collect();
+    let stamps: Vec<Stamp> = (0..places.len()).map(stamp).collect();
     match method {
         Method::Raise => {
             for stamp in &stamps {
@@ -265,7 +269,10 @@ fn main() {
         Some("particles") => ("particles", Method::Particles),
         _ => ("stream", Method::Stream),
     };
-    let seeds: Vec<u32> = args.filter_map(|a| a.parse().ok()).collect();
+    let args: Vec<String> = args.collect();
+    let grain = args.iter().find_map(|a| a.strip_prefix("grain="));
+    let grain = grain.map_or(0.0, |g| g.parse().unwrap());
+    let seeds: Vec<u32> = args.iter().filter_map(|a| a.parse().ok()).collect();
     let seeds = if seeds.is_empty() {
         vec![1, 2, 3]
     } else {
@@ -283,7 +290,7 @@ fn main() {
         for (row, places) in [tap(), stroke(seed)].iter().enumerate() {
             let (half, y) = (HALF_KM[row], 8 + row as u32 * step);
             for (column, irregularity) in IRREGULARITY.into_iter().enumerate() {
-                let map = paint(method, places, irregularity, seed);
+                let map = paint(method, places, irregularity, grain, seed);
                 let origin = (8 + column as u32 * step, y);
                 draw(&mut img, origin, half, &|x, y| {
                     map.meters_between(dir(x, y))

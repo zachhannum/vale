@@ -3,7 +3,7 @@
 //! and a cross section below them.
 //!
 //! ```sh
-//! cargo run --release -p vale-terrain --example strata_look -- [brush=uplift] [rock=lay] [seed=1] [radius=110] [height=1500] [erosion=0.5] [long=0.5] [spacing=30] [uniformity=0] [detail=1] [zoom=1] [over=folds] [ground=hills] [particles] [then-erode] [name=look] [real=<png>]
+//! cargo run --release -p vale-terrain --example strata_look -- [brush=uplift] [rock=lay] [seed=1] [radius=110] [height=1500] [erosion=0.5] [long=0.5] [irregularity=0] [grain=0] [spacing=30] [uniformity=0] [detail=1] [zoom=1] [over=folds] [ground=hills] [particles] [then-erode] [name=look] [real=<png>]
 //! ```
 //!
 //! `brush` is `uplift` or `range`. With `rock=lay`, the stroke lays a set of
@@ -24,6 +24,7 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 use std::path::PathBuf;
 
 use image::{Rgb, RgbImage};
+use vale_terrain::math::arc_motion;
 use vale_terrain::{
     BELT_BRANCHING, BELT_ERODE_GAIN, CoarseHeights, Elevation, ErodeBrush, Erosion,
     FOLDS_ASYMMETRY, FOLDS_EROSION, FOLDS_FOLD_M, FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH,
@@ -280,7 +281,13 @@ fn main() {
             &before,
             strata,
             (&centers, center),
-            [radius, height, erosion],
+            [
+                radius,
+                height,
+                erosion,
+                value("irregularity", 0.0),
+                value("grain", 0.0),
+            ],
             seed as u32,
             rising,
         )
@@ -412,15 +419,15 @@ fn paint_uplift(
     before: &Heightmap,
     mut strata: Option<Strata>,
     (centers, middle): (&[[f64; 3]], [f64; 3]),
-    [radius, height, amount]: [f64; 3],
+    [radius, height, amount, irregularity, grain]: [f64; 5],
     seed: u32,
     rising: Option<RisingStroke>,
 ) -> Option<vale_terrain::RockMap> {
     let e = before.elevation();
     let mut erosion = window(before, middle, 1);
     erosion.set_branching(seed, 0.5);
-    let stamp = |center: [f64; 3]| Stamp {
-        center,
+    let stamp = |k: usize| Stamp {
+        center: centers[k],
         radius,
         hardness: 0.3,
         flow: 1.0,
@@ -431,19 +438,22 @@ fn paint_uplift(
         talus: talus_levels(0.5, N, WORLD_KM * 1000.0, e),
         scale: 0.7 * radius,
         seed,
-        motion: [0.0; 3],
+        motion: match k {
+            0 => arc_motion(centers[1], centers[0]).map(|m| -m),
+            _ => arc_motion(centers[k - 1], centers[k]),
+        },
         ridged: false,
         invert: false,
         relief: (2.0 * amount).min(1.0),
-        grain: 0.0,
+        grain,
         channel: Default::default(),
         inlet: Default::default(),
-        irregularity: 0.0,
+        irregularity,
         profile: None,
         limits: Default::default(),
     };
     if let Some(mut rising) = rising {
-        let stamps: Vec<Stamp> = centers.iter().map(|&center| stamp(center)).collect();
+        let stamps: Vec<Stamp> = (0..centers.len()).map(stamp).collect();
         rising.uplift(&stamps, true, strata.as_mut(), |_| true);
         let rects = stamps.iter().flat_map(|s| {
             let rects = map.stamp_plan(s).rects;
@@ -459,13 +469,13 @@ fn paint_uplift(
         }
         return strata.map(|strata| strata.finish(map));
     }
-    for group in centers.chunks(GROUP) {
-        let stamps: Vec<Stamp> = group.iter().map(|&center| stamp(center)).collect();
-        for stamp in &stamps {
+    let all: Vec<Stamp> = (0..centers.len()).map(stamp).collect();
+    for stamps in all.chunks(GROUP) {
+        for stamp in stamps {
             map.stamp(stamp);
         }
         if let Some(strata) = &mut strata {
-            strata.uplift(&stamps);
+            strata.uplift(stamps);
             erosion.set_rock(Some(strata.rock().clone()));
         }
         let brushes: Vec<ErodeBrush> = (stamps.iter())
