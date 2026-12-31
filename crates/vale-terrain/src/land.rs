@@ -423,11 +423,17 @@ impl Shore {
         let new_m = match (new, land.subtract) {
             (true, false) => {
                 let swell = noise(SWELL_KM, SALT_SWELL) + 0.4 * noise(0.4 * SWELL_KM, SALT_SWELL);
-                self.profile.plain_m(far, PLAIN_M + SWELL_M * swell)
+                let top = PLAIN_M + SWELL_M * swell;
+                if self.is_land(start) {
+                    self.profile.joined_m(far, top, old_m, at(Channel::Out))
+                } else {
+                    self.profile.plain_m(far, top)
+                }
             }
             (true, true) => {
-                let (edge, deep) = (at(Channel::Edge), at(Channel::Deep));
-                self.profile.cleared_m(far, shelf(), old_m, edge, deep)
+                let near = [at(Channel::Out), at(Channel::Edge)];
+                let deep = at(Channel::Deep);
+                self.profile.cleared_m(far, shelf(), old_m, near, deep)
             }
             (false, false) => self.profile.floor_m(far, shelf(), old_m),
             (false, true) => self.profile.behind_m(far, old_m),
@@ -446,10 +452,10 @@ impl Shore {
 /// The numbers of a cell of a field. The distances are in kilometers.
 #[derive(Clone, Copy, Debug)]
 enum Channel {
-    /// Inside the new shore, the distance out of it. For Subtract, the sea
-    /// from before the stroke is inside. Else 0.
+    /// Inside the new shore, the distance out of it. The ground that was
+    /// on that side before the stroke is inside. Else 0.
     Within,
-    /// Outside, the distance to the new ground. Else 0.
+    /// The distance to the new ground, or 0 on it.
     Out,
     /// For Subtract, the distance out of the paint, or 0 outside the paint.
     Edge,
@@ -507,11 +513,14 @@ impl LandPlan {
         let shore = &self.shore;
         let at = |channel| self.field.sample(p, channel);
         if !shore.takes(start) {
-            // Subtract also takes away the shelf under the paint.
-            if shore.land.subtract && shore.two_sides() && at(Channel::Edge) > 0.0 {
-                return shore.level(start, p, true, at).min(now);
-            }
-            return now;
+            // Subtract also takes away the shelf under the paint, and the
+            // ground at the old shore adapts to the new one.
+            let level = || shore.level(start, p, true, at);
+            return match (shore.two_sides(), shore.land.subtract) {
+                (false, _) => now,
+                (true, true) => level().min(now),
+                (true, false) => level().max(now),
+            };
         }
         let mut bays = None;
         let new = !shore.takes(now)
@@ -1061,7 +1070,7 @@ mod tests {
     }
 
     #[test]
-    fn add_keeps_the_land_and_subtract_only_lowers_the_sea() {
+    fn add_only_raises_the_land_and_subtract_only_lowers_the_sea() {
         let before = mixed();
         let sea = before.elevation().sea_level();
         for roughness in [0.0, 0.8] {
@@ -1070,8 +1079,8 @@ mod tests {
                 let mut turned = 0;
                 for (_, old, new) in texels(&before, &after) {
                     if (old >= sea) != subtract {
-                        // Subtract can only lower the sea floor.
-                        assert!(if subtract { new <= old } else { new == old });
+                        // The ground can only move away from the shore.
+                        assert!(if subtract { new <= old } else { new >= old });
                     } else if (new >= sea) == (old >= sea) {
                         // The blend near the shore goes toward the shore.
                         assert!(if subtract { new <= old } else { new >= old });

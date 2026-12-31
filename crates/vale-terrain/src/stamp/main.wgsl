@@ -610,14 +610,11 @@ fn fs_land(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
     let subtract = group.stamps[0].ridged == 1u;
     let one_side = group.sea == 0u || group.sea > 65535u;
     let keeps_side = (u32(start) >= group.sea) != subtract;
-    if one_side || (keeps_side && !subtract) {
+    if one_side {
         return texel(now);
     }
     let p = normalize(texel_dir(group.face, at));
     let field = land_at(p);
-    if keeps_side && field.z <= 0.0 {
-        return texel(now);
-    }
     var new_side = keeps_side || (u32(now) >= group.sea) != subtract;
     var has_bays = false;
     var bays: Bays;

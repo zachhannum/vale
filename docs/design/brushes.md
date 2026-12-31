@@ -389,13 +389,13 @@ Land draws the outline of a continent. Add makes the sea under the brush into la
 
 The brush first finds the side of each texel, land or sea, from the paint and the noise. Then a worker measures the distances to the new shore on a grid of cells around the pen. The height of the plain, the shelf, and the slopes follows these distances. The GPU applies the result of each step to the ground from before the stroke, so the speed of the pen has no effect on the result.
 
-Add does not change land, except in a blend near the new shore. Subtract also takes away the shallow sea under the brush, so land that the user removes leaves no bank:
+Add does not change land, except in a blend next to the new land. Subtract also takes away the shallow sea under the brush, so land that the user removes leaves no bank:
 
-- New land is a low plain. It rises slowly from the shore and has wide, low swells.
+- New land is a low plain. It rises slowly from the shore and has wide, low swells. Next to it, the low strip at the old shore rises to the plain, so no line shows where the two meet.
 - New sea is a shallow shelf, and its floor goes down away from the shore.
 - Next to new land, the old sea floor rises to a shelf, and a steep slope goes down from the edge of the shelf to the old floor. The width of the shelf follows the radius of the brush, up to a limit, and it changes along the coast.
 - Next to new sea, high land comes down to the shore.
-- Under a Subtract stroke, the sea near the land that is left stays a shelf. Farther out, a slope goes down to the deep floor. The depth of the deep floor comes from the deep sea around the paint, or it is about 4,000 m if there is none. A gulf that one stroke cuts stays shallow if it is less than about 200 km wide. Subtract never raises the sea floor.
+- Under a Subtract stroke, the sea near the land that is left stays a shelf. The shallow water at the old shore goes down to the same shelf, also a short distance outside the paint. Farther out, a slope goes down to the deep floor. The depth of the deep floor comes from the deep sea around the paint, or it is about 4,000 m if there is none. A gulf that one stroke cuts stays shallow if it is less than about 200 km wide. Subtract never raises the sea floor.
 
 The noise of Roughness moves the shore, so it gets bays, capes, and inlets. Their size follows the radius of the brush. Some stretches of the coast are rougher than others. A rough coast can have small islands and lagoons.
 

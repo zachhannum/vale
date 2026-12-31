@@ -1,10 +1,13 @@
 //! The profile of the ground at a shore: a low plain on the land side, and a
 //! shallow shelf and a steep slope on the sea side.
 
+use crate::line::smoothstep;
+
 /// The height of the ground next to the shore on both sides, in meters.
 const SHORE_M: f64 = 2.0;
-/// The distance over which the plain rises, in kilometers.
-const PLAIN_KM: f64 = 60.0;
+/// The distance over which the plain rises, relative to the width of the
+/// shelf.
+const PLAIN: f64 = 0.75;
 /// The largest width of the shelf, in kilometers.
 const SHELF_KM: f64 = 80.0;
 /// The depth of the edge of the shelf, in meters.
@@ -19,6 +22,9 @@ const GULF: f64 = 1.15;
 const KEEP_M: f64 = 300.0;
 /// The slope below the edge of the widest shelf, in meters per kilometer.
 const SLOPE: f64 = 70.0;
+/// The distance from the edge of the paint over which the sea floor goes down
+/// by the depth of a shelf, relative to the width of the shelf.
+const EDGE: f64 = 0.35;
 /// The slope of high land behind the lowland of a new shore, in meters per
 /// kilometer.
 const RISE: f64 = 80.0;
@@ -68,7 +74,7 @@ impl CoastProfile {
     /// The height of the plain, in meters, `km` inland. `top_m` is its
     /// height far from the shore.
     pub fn plain_m(&self, km: f64, top_m: f64) -> f64 {
-        self.shore_m(km) + top_m.max(0.0) * (1.0 - (-km.max(0.0) / PLAIN_KM).exp())
+        self.shore_m(km) + top_m.max(0.0) * (1.0 - (-km.max(0.0) / self.plain_km()).exp())
     }
 
     /// The height of the shelf, in meters, `km` out to sea. It is below 0.
@@ -97,12 +103,29 @@ impl CoastProfile {
             .max(old_m)
     }
 
-    /// The height of the sea floor, in meters, where a brush takes a shelf
-    /// away: `km` out to sea from the land that is left, and `edge_km`
-    /// inside the edge of the paint. The ground was at `old_m`, and the deep
-    /// floor is at `deep_m`.
-    pub fn cleared_m(&self, km: f64, shelf: Shelf, old_m: f64, edge_km: f64, deep_m: f64) -> f64 {
-        let edge = old_m.min(0.0) - SLOPE / self.share() * bend(edge_km);
+    /// The height of the sea floor, in meters, where a brush takes land and
+    /// its shelf away: `km` out to sea from the land that is left, `out_km`
+    /// from the land that the brush took, and `edge_km` inside the edge of
+    /// the paint. The ground was at `old_m`, and the deep floor is at
+    /// `deep_m`.
+    pub fn cleared_m(
+        &self,
+        km: f64,
+        shelf: Shelf,
+        old_m: f64,
+        [out_km, edge_km]: [f64; 2],
+        deep_m: f64,
+    ) -> f64 {
+        // The shallow water of the old shore goes down to the shelf of the
+        // land that is left.
+        let old_sea = old_m.min(0.0);
+        let near = 1.0 - smoothstep(0.0, self.shelf_km * shelf.wide, out_km);
+        let settled = old_sea + near * (self.shelf_m(km, shelf) - old_sea).min(0.0);
+        // The floor goes down slowly from the edge of the paint, and then as
+        // steeply as below a shelf.
+        let start = smoothstep(0.0, EDGE * self.shelf_km, edge_km);
+        let drop = SHELF_M * self.share() * start
+            + SLOPE / self.share() * bend(edge_km - 0.5 * EDGE * self.shelf_km);
         // A floor that is deep already keeps most of its relief, and high
         // ground goes down to one level.
         let low_m = deep_m - 0.5 * KEEP_M;
@@ -111,8 +134,21 @@ impl CoastProfile {
         let gulf_km = self.gulf_km * (1.0 + 0.3 * (shelf.wide - 1.0).max(0.0));
         let from_km = gulf_km.max(self.shelf_km * shelf.wide);
         self.slope_m(km, shelf, from_km, deep_m)
-            .max(edge)
+            .max(settled - drop)
             .min(-self.shore_m(km))
+    }
+
+    /// The height of old land, in meters, `km` inland, at the distance
+    /// `out_km` from new land. The strip of low ground at the old shore
+    /// goes up to the plain. `top_m` is that of `plain_m`.
+    pub fn joined_m(&self, km: f64, top_m: f64, old_m: f64, out_km: f64) -> f64 {
+        let near = 1.0 - smoothstep(0.0, 2.0 * self.plain_km(), out_km);
+        old_m + near * (self.plain_m(km, top_m) - old_m).max(0.0)
+    }
+
+    /// The distance over which the plain rises, in kilometers.
+    fn plain_km(&self) -> f64 {
+        PLAIN * self.shelf_km
     }
 
     /// The height of old land, in meters, `km` inland from a new shore,

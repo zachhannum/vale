@@ -45,7 +45,8 @@ const LAND_SALT_SWELL = 0x7c3318ebu;
 const LAND_SALT_WIDE = 0x1b86d42fu;
 
 const COAST_SHORE_M = 2.0;
-const COAST_PLAIN_KM = 60.0;
+const COAST_PLAIN = 0.75;
+const COAST_PAINT_EDGE = 0.35;
 const COAST_SHELF_KM = 80.0;
 const COAST_SHELF_M = 130.0;
 const COAST_KEEP_M = 300.0;
@@ -243,6 +244,7 @@ fn land_level(
         let t = min(far / (shelf_km * shelf.x), 1.0);
         m = -edge_m
             - (COAST_SHELF_M - COAST_SHORE_M) * t * (1.5 - 0.5 * t) * share * shelf.y;
+        let shelf_m = m;
         var from_km = shelf_km * shelf.x;
         if subtract {
             // A narrow gulf stays shallow.
@@ -257,17 +259,26 @@ fn land_level(
         }
         m = max(min(coast_higher(deep, m, COAST_BLEND * abs(deep)), -edge_m), deep);
         if subtract {
-            // At the edge of the paint, the ground goes down from its old
-            // height.
-            m = max(m, min(old_m, 0.0) - COAST_SLOPE / share * coast_bend(field.z));
-            m = min(m, -edge_m);
+            // The steps are those of `CoastProfile::cleared_m`.
+            let near = 1.0 - smooth_between(0.0, shelf_km * shelf.x, field.y);
+            let old_sea = min(old_m, 0.0);
+            let settled = old_sea + near * min(shelf_m - old_sea, 0.0);
+            let drop = COAST_SHELF_M * share * smooth_between(0.0, COAST_PAINT_EDGE * shelf_km, field.z)
+                + COAST_SLOPE / share * coast_bend(field.z - 0.5 * COAST_PAINT_EDGE * shelf_km);
+            m = min(max(m, settled - drop), -edge_m);
         }
     } else if new_side {
         let q = p * (km / LAND_SWELL_KM);
         let seed = stamp.seed ^ LAND_SALT_SWELL;
         let swell = land_noise(q, seed) + 0.4 * land_noise(q / 0.4, seed);
         let top = max(LAND_PLAIN_M + LAND_SWELL_M * swell, 0.0);
-        m = edge_m + top * (1.0 - exp(-far / COAST_PLAIN_KM));
+        let plain_km = COAST_PLAIN * shelf_km;
+        m = edge_m + top * (1.0 - exp(-far / plain_km));
+        if u32(start) >= group.sea {
+            // The strip of low ground at the old shore goes up.
+            let near = 1.0 - smooth_between(0.0, 2.0 * plain_km, field.y);
+            m = old_m + near * max(m - old_m, 0.0);
+        }
     } else {
         let top = edge_m
             + 4.0 * min(far, COAST_BEND_KM)
