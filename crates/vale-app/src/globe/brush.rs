@@ -7,21 +7,22 @@ use std::time::Instant;
 use vale_terrain::{
     AbyssalHills, BASIN_DENSITY_KM, BasinSpec, CHANNEL_WIDTH_KM, CHANNEL_WIDTHS_KM, COMPRESS_CURVE,
     COMPRESS_CURVE_RANGE, COMPRESS_FEATHER_KM, COMPRESS_FEATHER_KM_RANGE, COMPRESS_TARGET_M,
-    COMPRESS_TARGET_RANGE, ChannelShape, CompressArea, ELEV_LIMIT, Elevation, FLOODPLAIN_KM,
-    FLOODPLAINS_KM, FOLDS_ASYMMETRY, FOLDS_EROSION, FOLDS_FOLD_M, FOLDS_HEIGHT_M, FOLDS_INTENSITY,
-    FOLDS_LENGTH, FOLDS_TAPER_LENGTH, FarSide, FoldsSpec, GROUP_STAMPS, HOTSPOT_CHAIN_AGE_MYR,
-    HOTSPOT_CHAIN_AGE_RANGE, HOTSPOT_HEIGHT_M, HOTSPOT_HEIGHT_RANGE, HOTSPOT_RADIUS_KM,
-    HOTSPOT_SPACING, HOTSPOT_SPACING_RANGE, HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot,
-    ISLAND_FOLLOW, ISLAND_FOLLOW_RANGE, ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND,
-    ISLANDS_RADIUS_KM, ISLANDS_RIDGE, Inlet, InletKind, IslandArea, Islands, LAND_ROUGHNESS,
-    LAND_ROUGHNESS_RANGE, LAND_SHELF_NOISE, LAND_SHELF_NOISE_RANGE, LINE_SPACING, Land, Limits,
-    MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS, MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode,
-    Momentum, MountainArea, MountainRock, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE,
-    ParticleSettings, Plateau, Rain, RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS,
-    SCARP_WIDTH_KM, SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp,
-    StampPlan, StrataShape, TILT_ANGLE, TILT_ANGLE_RANGE, TILT_DIRECTION, TILT_EROSION,
-    TILT_HEIGHT_M, TILT_HEIGHT_RANGE, TRENCH_DIP_DEG, TRENCH_LINE_RADIUS, Taper, TaperCurve,
-    TiltArea, Trench, TrenchMargin, TrenchSide, talus_levels,
+    COMPRESS_TARGET_RANGE, ChannelShape, CoastPreset, CoastProfile, CoastSide, CompressArea,
+    ELEV_LIMIT, Elevation, FLOODPLAIN_KM, FLOODPLAINS_KM, FOLDS_ASYMMETRY, FOLDS_EROSION,
+    FOLDS_FOLD_M, FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH, FOLDS_TAPER_LENGTH, FarSide,
+    FoldsSpec, GROUP_STAMPS, HOTSPOT_CHAIN_AGE_MYR, HOTSPOT_CHAIN_AGE_RANGE, HOTSPOT_HEIGHT_M,
+    HOTSPOT_HEIGHT_RANGE, HOTSPOT_RADIUS_KM, HOTSPOT_SPACING, HOTSPOT_SPACING_RANGE,
+    HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot, ISLAND_FOLLOW, ISLAND_FOLLOW_RANGE,
+    ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND, ISLANDS_RADIUS_KM, ISLANDS_RIDGE, Inlet,
+    InletKind, IslandArea, Islands, LAND_ROUGHNESS, LAND_ROUGHNESS_RANGE, LAND_SHELF_NOISE,
+    LAND_SHELF_NOISE_RANGE, LINE_SPACING, Land, Limits, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS,
+    MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode, Momentum, MountainArea, MountainRock,
+    PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, ParticleSettings, Plateau, Rain,
+    RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM,
+    SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp, StampPlan,
+    StrataShape, TILT_ANGLE, TILT_ANGLE_RANGE, TILT_DIRECTION, TILT_EROSION, TILT_HEIGHT_M,
+    TILT_HEIGHT_RANGE, TRENCH_DIP_DEG, TRENCH_LINE_RADIUS, Taper, TaperCurve, TiltArea, Trench,
+    TrenchMargin, TrenchSide, talus_levels,
 };
 
 use super::PARTICLE_STEP_MYR;
@@ -202,7 +203,14 @@ const UPLIFT_FULL_EROSION: f64 = 0.5;
 const UPLIFT_MASSIF: f64 = 0.7;
 /// The limits of the distance that the shore moves in the coastline mode, in
 /// kilometers.
-pub const COAST_KM: std::ops::RangeInclusive<f64> = 0.5..=100.0;
+pub const COAST_KM: std::ops::RangeInclusive<f64> = 0.0..=100.0;
+/// The limits of the widths of the profile of the coastline mode, in
+/// kilometers.
+pub const COAST_WIDTH_KM: std::ops::RangeInclusive<f64> = 1.0..=200.0;
+/// The limits of the height of the land and of the depth of the sea at the
+/// ends of the profile of the coastline mode, in meters.
+pub const COAST_HEIGHT_M: std::ops::RangeInclusive<f64> = 10.0..=3000.0;
+pub const COAST_DEPTH_M: std::ops::RangeInclusive<f64> = 10.0..=6000.0;
 /// The scale of the coastline mode that follows the brush size, in brush
 /// radii.
 const COAST_SCALE_RADII: f64 = 0.4;
@@ -340,6 +348,12 @@ pub struct BrushSettings {
     /// The weight of each octave of the noise of the coastline mode, as a
     /// part of the weight of the octave before it.
     pub coast_detail: f64,
+    /// The coastline mode gives the ground the profile of `coast_land` and
+    /// `coast_sea`, on the sides of `coast_sides`.
+    pub coast_profile: bool,
+    pub coast_sides: CoastSides,
+    pub coast_land: CoastGround,
+    pub coast_sea: CoastGround,
     /// The inlets of the coastline mode along the rivers. The width of
     /// the inlet of a river that drains `vale_terrain::INLET_REFERENCE_KM2`
     /// is in kilometers, and the depth and the reach are in meters.
@@ -612,6 +626,10 @@ impl Default for BrushSettings {
             coast_scale_lock: false,
             coast_grain: 0.0,
             coast_detail: vale_terrain::COAST_GAIN,
+            coast_profile: false,
+            coast_sides: CoastSides::Both,
+            coast_land: CoastGround::of(CoastPreset::Shelf)[0],
+            coast_sea: CoastGround::of(CoastPreset::Shelf)[1],
             inlet_kind: InletKind::None,
             inlet_width_km: vale_terrain::RIA_WIDTH_KM,
             inlet_depth_m: vale_terrain::RIA_DEPTH_M,
@@ -767,6 +785,48 @@ pub fn needs_height(mode: Mode) -> bool {
 /// A value inside its limits.
 fn clamped(value: f64, limits: std::ops::RangeInclusive<f64>) -> f64 {
     value.clamp(*limits.start(), *limits.end())
+}
+
+/// The sides of the shore that get the profile of the coastline mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CoastSides {
+    #[default]
+    Both,
+    Land,
+    Sea,
+}
+
+impl CoastSides {
+    pub fn land(self) -> bool {
+        self != CoastSides::Sea
+    }
+
+    pub fn sea(self) -> bool {
+        self != CoastSides::Land
+    }
+}
+
+/// One side of the profile of the coastline mode. `height_m` is the height of
+/// the land or the depth of the sea at `width_km` from the shore, and `curve`
+/// goes from the shore to there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CoastGround {
+    pub width_km: f64,
+    pub height_m: f64,
+    pub curve: TaperCurve,
+}
+
+impl CoastGround {
+    /// The land and the sea of a preset.
+    fn of(preset: CoastPreset) -> [CoastGround; 2] {
+        preset
+            .sides()
+            .map(|(width_km, height_m, curve)| CoastGround {
+                width_km,
+                height_m,
+                curve,
+            })
+    }
 }
 
 /// The smallest locked radius, in radians.
@@ -935,6 +995,50 @@ impl BrushSettings {
             self.coast_scale_km = self.follow_coast_scale(radius_km);
         }
         self.coast_scale_lock = lock;
+    }
+
+    /// Gives the profile of the coastline mode the ground of a preset.
+    pub fn set_coast_preset(&mut self, preset: CoastPreset) {
+        [self.coast_land, self.coast_sea] = CoastGround::of(preset);
+    }
+
+    /// The profile of the coastline mode is the one of this preset.
+    pub fn has_coast_preset(&self, preset: CoastPreset) -> bool {
+        [self.coast_land, self.coast_sea] == CoastGround::of(preset)
+    }
+
+    /// The limits of the height of the land of the profile, in meters.
+    pub fn coast_height_limits(&self) -> std::ops::RangeInclusive<f64> {
+        self.in_span(COAST_HEIGHT_M)
+    }
+
+    /// The limits of the depth of the sea of the profile, in meters.
+    pub fn coast_depth_limits(&self) -> std::ops::RangeInclusive<f64> {
+        self.in_span(COAST_DEPTH_M)
+    }
+
+    /// The profile of the coastline mode in its limits. `world_km` is the
+    /// radius of the world.
+    fn coast_ground(&self, world_km: f64) -> Option<CoastProfile> {
+        let side = |on: bool, ground: &CoastGround, limits| {
+            on.then(|| {
+                let width = clamped(ground.width_km, COAST_WIDTH_KM);
+                let height = clamped(ground.height_m, limits);
+                CoastSide::new(width, height, ground.curve, world_km, self.elevation)
+            })
+        };
+        self.coast_profile.then(|| CoastProfile {
+            land: side(
+                self.coast_sides.land(),
+                &self.coast_land,
+                self.coast_height_limits(),
+            ),
+            sea: side(
+                self.coast_sides.sea(),
+                &self.coast_sea,
+                self.coast_depth_limits(),
+            ),
+        })
     }
 
     /// The limits of the depth of the inlets, in meters.
@@ -1856,6 +1960,7 @@ pub fn set_world(
         stamp.lower = clamped(brush.coast_sea_km, COAST_KM) / world_km;
         stamp.scale = brush.coast_scale(stamp.radius * world_km) / world_km;
         stamp.inlet = brush.inlet(world_km);
+        stamp.profile = brush.coast_ground(world_km);
     }
     if stamp.mode == Mode::Warp {
         stamp.strength = brush.warp_km * STAMP_SPACING / world_km;
@@ -3339,6 +3444,37 @@ mod tests {
             vale_terrain::RIA_REACH_M,
         );
         assert_eq!(settings(&brush), ria);
+    }
+
+    #[test]
+    fn a_coastline_stamp_has_the_sides_of_its_profile() {
+        let stamp = |profile: bool, sides: CoastSides| {
+            let mut brush = BrushSettings {
+                mode: Mode::Coastline,
+                coast_profile: profile,
+                coast_sides: sides,
+                ..BrushSettings::default()
+            };
+            brush.coast_land.width_km = 50.0;
+            brush.coast_sea.height_m = 1e6;
+            let mut out = Vec::new();
+            let mut stroke = Stroke::default();
+            stroke.add_sample(&brush, 256, sample(0.0, 0.1), |_| 7, &mut out);
+            stroke.finish(&brush, 256, &mut out);
+            set_world(&mut out[0], &brush, 256, 1000.0, 9);
+            out[0].profile
+        };
+        assert!(stamp(false, CoastSides::Both).is_none());
+        let both = stamp(true, CoastSides::Both).unwrap();
+        assert!((both.land.unwrap().width - 0.05).abs() < 1e-12);
+        // A depth stays in its limits.
+        let level = Elevation::default().meters_per_level();
+        let depth = both.sea.unwrap().height * level;
+        assert!((depth - COAST_DEPTH_M.end()).abs() < 1e-6, "{depth}");
+        let land = stamp(true, CoastSides::Land).unwrap();
+        assert!(land.land == both.land && land.sea.is_none());
+        let sea = stamp(true, CoastSides::Sea).unwrap();
+        assert!(sea.sea == both.sea && sea.land.is_none());
     }
 
     #[test]

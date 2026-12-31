@@ -1842,6 +1842,47 @@ fn the_brush_panel_has_the_taper_graph_of_the_folds_mode() {
     assert_eq!(reset, [0.5, 0.5]);
 }
 
+#[test]
+fn the_brush_panel_has_the_profile_graph_of_the_coastline_mode() {
+    use vale_app::globe::brush::CoastSides;
+    use vale_app::ui::taper::{COAST_GRAPH, coast_frames, plot};
+    let mut h = harness();
+    h.state_mut().globe.tool = Tool::Brush;
+    h.state_mut().globe.brush.mode = Mode::Coastline;
+    h.run_steps(2);
+    h.get_by_label("Profile").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Profile")
+        .click();
+    h.run_steps(6);
+    assert!(h.state().globe.brush.coast_profile);
+    for label in ["Land width", "Land height", "Sea width", "Sea depth"] {
+        assert!(h.query_all_by_label(label).next().is_some(), "{label}");
+    }
+    screenshot::save(&mut h, "desktop-coastline-profile");
+    let graph = plot(h.get_by_label(COAST_GRAPH).rect());
+    let [_, sea] = coast_frames(graph, CoastSides::Both);
+    let point = h.state().globe.brush.coast_sea.curve.points()[3];
+    let left = egui::PointerButton::Primary;
+    button(&mut h, left, sea.place(point), true);
+    h.step();
+    for y in [0.5, 0.6, 0.7] {
+        h.event(egui::Event::PointerMoved(sea.place([0.8, y])));
+        h.step();
+    }
+    button(&mut h, left, sea.place([0.8, 0.7]), false);
+    h.step();
+    let moved = h.state().globe.brush.coast_sea.curve.points()[3];
+    assert!(
+        (moved[0] - 0.8).abs() < 0.03 && (moved[1] - 0.7).abs() < 0.03,
+        "{moved:?}"
+    );
+    h.get_by_label("Cliffs").click();
+    h.run_steps(2);
+    let brush = h.state().globe.brush;
+    assert!(brush.has_coast_preset(vale_terrain::CoastPreset::Cliffs));
+}
+
 /// A harness in the folds mode, on land.
 fn folds_harness() -> Harness<'static, AppState> {
     let mut h = uplift_harness();

@@ -99,8 +99,9 @@
 //! largest feature in kilometers. If it is not set, the feature follows the
 //! brush radius, as in the app. The variable `SEA_LOOK_SLOPE` sets the slope
 //! of the coast in meters per kilometer, `SEA_LOOK_PROFILE` gives the
-//! ground the profile `beach`, `cliffs`, or `shelf`, and `SEA_LOOK_FLOW` sets the flow of
-//! each stamp, 0.3 if it is not set, as for a mouse in the app. The variables `SEA_LOOK_INLET_WIDTH`, `SEA_LOOK_INLET_DEPTH`, and
+//! ground the profile `beach`, `cliffs`, or `shelf`, and `SEA_LOOK_FLOW`
+//! sets the flow of each stamp, 0.3 if it is not set, as for a mouse in the
+//! app. The variables `SEA_LOOK_INLET_WIDTH`, `SEA_LOOK_INLET_DEPTH`, and
 //! `SEA_LOOK_INLET_REACH` set the width of the inlets in kilometers, and
 //! their depth and reach in meters. The variable `SEA_LOOK_DETAIL` sets the
 //! weight of each octave of the noise as a part of the octave before it.

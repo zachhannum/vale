@@ -1807,6 +1807,68 @@ fn the_taper_graph_of_the_folds_mode_edits_its_curves() {
     assert!(control(&h, GRAPH).is_none());
 }
 
+#[test]
+fn the_profile_page_of_the_coastline_mode_edits_both_sides_of_the_shore() {
+    use vale_app::globe::brush::CoastSides;
+    use vale_app::ui::pad::{COAST_SIDE_NAMES, COAST_SIZES, PROFILE};
+    use vale_app::ui::taper::{COAST_GRAPH, coast_frames, plot};
+    use vale_terrain::CoastPreset;
+    let mut h = pad(BOARDS[0]);
+    tap(&mut h, "Brush settings");
+    choose_mode(&mut h, "Coastline");
+    scroll_brush_to(&mut h, panels::PROFILE);
+    tap(&mut h, panels::PROFILE);
+    assert!(control(&h, COAST_GRAPH).is_none());
+    tap(&mut h, PROFILE);
+    assert!(h.state().globe.brush.coast_profile);
+    screenshot::save(&mut h, "pad-coastline-profile");
+    check_controls(&h, "the profile graph");
+
+    let brush = |h: &Pad| h.state().globe.brush;
+    let at = |h: &Pad, side: usize, point: [f64; 2]| {
+        let plot = plot(control(h, COAST_GRAPH).unwrap());
+        coast_frames(plot, brush(h).coast_sides)[side].place(point)
+    };
+    let near =
+        |[x, y]: [f64; 2], to: [f64; 2]| (x - to[0]).abs() < 0.06 && (y - to[1]).abs() < 0.06;
+    // A preset sets both sides, and an edit leaves the preset.
+    tap(&mut h, "Beach");
+    assert!(brush(&h).has_coast_preset(CoastPreset::Beach));
+    let sea = brush(&h).coast_sea;
+    let (from, to) = (
+        at(&h, 0, brush(&h).coast_land.curve.points()[1]),
+        at(&h, 0, [0.4, 0.4]),
+    );
+    drag(&mut h, from, to, None);
+    let moved = brush(&h).coast_land.curve.points()[1];
+    assert!(near(moved, [0.4, 0.4]), "{moved:?}");
+    assert_eq!(brush(&h).coast_sea, sea);
+    assert!(!brush(&h).has_coast_preset(CoastPreset::Beach));
+    // The points of the two sides are at the same place at the shore. A drag
+    // down moves the sea floor, and a drag up moves the land.
+    let (from, to) = (at(&h, 1, [0.0, 0.0]), at(&h, 1, [0.0, 0.5]));
+    drag(&mut h, from, to, None);
+    let [land, sea] = [brush(&h).coast_land, brush(&h).coast_sea].map(|g| g.curve.points()[0]);
+    assert!(
+        land == [0.0, 0.0] && near(sea, [0.0, 0.5]),
+        "{land:?} {sea:?}"
+    );
+    let (from, to) = (at(&h, 0, [0.0, 0.0]), at(&h, 0, [0.0, 0.5]));
+    drag(&mut h, from, to, None);
+    let land = brush(&h).coast_land.curve.points()[0];
+    assert!(near(land, [0.0, 0.5]), "{land:?}");
+    // One side alone has only its own sizes.
+    tap(&mut h, COAST_SIDE_NAMES[2]);
+    assert_eq!(brush(&h).coast_sides, CoastSides::Sea);
+    let shown = COAST_SIZES.map(|name| row_of(&h, name).is_some());
+    assert_eq!(shown, [false, false, true, true]);
+    type_value(&mut h, COAST_SIZES[3], "900");
+    assert_eq!(brush(&h).coast_sea.height_m, 900.0);
+    screenshot::save(&mut h, "pad-coastline-profile-sea");
+    tap(&mut h, "Back to Brush");
+    assert!(control(&h, COAST_GRAPH).is_none());
+}
+
 /// The rows of the range mode in the brush panel.
 const RANGE_ROWS: [&str; 7] = [
     "Brush strength",
@@ -2851,6 +2913,7 @@ fn the_terrain_cell_has_the_coastline_mode_and_its_settings() {
     let brush = h.state().globe.brush;
     assert_eq!(brush.inlet_kind, vale_terrain::InletKind::Fjord);
     assert_eq!(brush.inlet_depth_m, vale_terrain::FJORD_DEPTH_M);
+    scroll_brush_to(&mut h, INLET_REACH);
     for row in inlet_rows {
         assert!(row_of(&h, row).is_some(), "{row}");
     }

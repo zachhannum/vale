@@ -105,8 +105,8 @@ pub use gpu::{GROUP_STAMPS, GpuHeightmap, RIDGE_SLOTS, Readback, SEAMOUNT_SLOTS,
 pub use heightmap::{
     COAST_DETAIL, COAST_GAIN, COAST_OCTAVES, CoastPreset, CoastProfile, CoastSide, FJORD_DEPTH_M,
     FJORD_REACH_M, FJORD_WIDTH_KM, Heightmap, INLET_LEAST_WIDTH, INLET_REFERENCE_KM2, Inlet,
-    InletKind, Limits, MAX_BRUSH_RADIUS, Mode, NOISE_OCTAVES, NOISE_RELIEF_M, RIA_DEPTH_M,
-    RIA_REACH_M, RIA_WIDTH_KM, RangeMode, Stamp, StampPlan, TILE_SIZE, TexelRect,
+    InletKind, Limits, MAX_BRUSH_RADIUS, Mode, NOISE_OCTAVES, NOISE_RELIEF_M, PresetSide,
+    RIA_DEPTH_M, RIA_REACH_M, RIA_WIDTH_KM, RangeMode, Stamp, StampPlan, TILE_SIZE, TexelRect,
     UNDO_MEMORY_LIMIT, range_levels, talus_levels,
 };
 pub use hotspot::{

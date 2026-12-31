@@ -19,15 +19,15 @@ use super::world_form::{self, WorldForm};
 use super::{Action, AppState, Note, SaveMark, Workspace, globe, is_height, panels};
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_DEPOSITION, BASIN_LAKES, BASIN_RIVER_CUT,
-    BRANCHING, CHANNEL_KM, COAST_KM, COMPRESS_CURVE_LIMITS, COMPRESS_FEATHER_LIMITS,
-    COMPRESS_TARGET_LIMITS, DEPOSITION, EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR,
-    FLOW, FOLDS_SKEW, FOLDS_UNEVEN, HILL_BEND, HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE,
-    HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM, LAND_ROUGHNESS_LIMITS,
-    LAND_SHELF_NOISE_LIMITS, NOISE_GRAIN, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM,
-    RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, RIVER_SIZE, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT,
-    SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TILT_ANGLES,
-    TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, range_spacing_limits,
-    shape_text,
+    BRANCHING, CHANNEL_KM, COAST_KM, COAST_WIDTH_KM, COMPRESS_CURVE_LIMITS,
+    COMPRESS_FEATHER_LIMITS, COMPRESS_TARGET_LIMITS, DEPOSITION, EROSION, FLATTEN_RATE,
+    FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, FOLDS_SKEW, FOLDS_UNEVEN, HILL_BEND, HILL_LENGTH,
+    HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM,
+    LAND_ROUGHNESS_LIMITS, LAND_SHELF_NOISE_LIMITS, NOISE_GRAIN, RIDGE_HILLS, RIDGE_MAGMA,
+    RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, RIVER_SIZE, SCALE_KM, SCARP_DROP,
+    SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M,
+    TILT_ANGLES, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height,
+    range_spacing_limits, shape_text,
 };
 use crate::globe::brush::{AreaPaint, BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
@@ -545,6 +545,8 @@ pub enum Page {
     CopyStyle,
     /// The taper of the Folds mode, in the Brush panel.
     Taper,
+    /// The profile of the Coastline mode, in the Brush panel.
+    Profile,
 }
 
 /// The state of the iPad layout.
@@ -572,8 +574,8 @@ pub struct PadState {
     /// The page of the panel of the layer of `layer` that the Layers panel
     /// shows.
     pub page: Option<Page>,
-    /// The Brush panel shows the page of the taper.
-    pub taper: bool,
+    /// The page of a setting of the mode that the Brush panel shows.
+    pub brush_page: Option<Page>,
     /// The page and the search of the Toolbox panel.
     pub toolbox: toolbox::ToolboxState,
     /// The texts of the open page of a field.
@@ -2614,10 +2616,16 @@ pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
         }
         state.pad.page = None;
     }
-    state.pad.taper &= has_taper(state);
+    if state
+        .pad
+        .brush_page
+        .is_some_and(|page| !has_brush_page(state, page))
+    {
+        state.pad.brush_page = None;
+    }
     let page = match panel {
         Panel::Layers => state.pad.page,
-        Panel::Brush => state.pad.taper.then_some(Page::Taper),
+        Panel::Brush => state.pad.brush_page,
         _ => None,
     };
     if panel == Panel::Layers && page != Some(Page::Ramps) {
@@ -2638,6 +2646,11 @@ pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
         (Panel::Brush, _) if page == Some(Page::Taper) => {
             ("pad-taper", TAPER_PAGE, Some(panel_name(state, panel)))
         }
+        (Panel::Brush, _) if page == Some(Page::Profile) => (
+            "pad-profile",
+            panels::PROFILE,
+            Some(panel_name(state, panel)),
+        ),
         (Panel::Brush, _) => (panel.key(), panel_name(state, panel), None),
         (Panel::Layers, Some(_)) if page == Some(Page::Collections) => {
             ("pad-collections", collection::COLLECTIONS, Some(name))
@@ -2896,8 +2909,8 @@ pub(super) fn panel_title(
         }
         None => {}
     }
-    if back && page == Some(Page::Taper) {
-        state.pad.taper = false;
+    if back && panel == Panel::Brush {
+        state.pad.brush_page = None;
     } else if back && page == Some(Page::Ramps) {
         let vector = matches!(layer, Some(LayerRef::Vector(_)));
         state.pad.page = Some(if vector { Page::Classify } else { Page::Stops });
@@ -3024,6 +3037,11 @@ pub(super) fn panel_body(
         (Panel::Brush, _) if page == Some(Page::Taper) => {
             ui.spacing_mut().item_spacing.y = 0.0;
             taper_rows(ui, controls, &mut state.globe.brush);
+        }
+        (Panel::Brush, _) if page == Some(Page::Profile) => {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let units = state.doc.project.world.units;
+            profile_rows(ui, controls, &mut state.globe.brush, units);
         }
         (Panel::Brush, _) => brush_body(ui, state, controls),
         (Panel::Snap, _) => snap_body(ui, state, controls),
@@ -3620,6 +3638,13 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
                     }
                 }
             }
+            let value = match state.globe.brush.coast_profile {
+                true => "On",
+                false => "Off",
+            };
+            if widgets::open_row(ui, controls, panels::PROFILE, value).clicked() {
+                state.pad.brush_page = Some(Page::Profile);
+            }
             inlet_rows(ui, controls, &mut state.globe.brush);
             seed_stepper(ui, controls, &mut state.doc.project.world.seed);
         }
@@ -3691,7 +3716,7 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             false => "Off",
         };
         if widgets::open_row(ui, controls, TAPER_PAGE, value).clicked() {
-            state.pad.taper = true;
+            state.pad.brush_page = Some(Page::Taper);
         }
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
@@ -4306,7 +4331,9 @@ pub(super) fn brush_slider(
                     Slider::Raise => (&mut brush.coast_land_km, defaults.coast_land_km),
                     _ => (&mut brush.coast_sea_km, defaults.coast_sea_km),
                 };
-                let number = distance(*value, COAST_KM).log().default(default);
+                let number = distance(*value, COAST_KM)
+                    .scale(Scale::Square)
+                    .default(default);
                 set(number, value);
             }
             Slider::Grain if mode == Mode::Coastline => {
@@ -4510,9 +4537,68 @@ pub(super) fn brush_slider(
     }
 }
 
-/// The brush has the Taper page: it is in the Folds mode.
-fn has_taper(state: &AppState) -> bool {
-    brush_settings(state) && state.globe.brushing() && state.globe.brush.mode == Mode::Folds
+/// The mode of the brush has a page of the Brush panel.
+fn has_brush_page(state: &AppState, page: Page) -> bool {
+    let mode = match page {
+        Page::Taper => Mode::Folds,
+        Page::Profile => Mode::Coastline,
+        _ => return false,
+    };
+    brush_settings(state) && state.globe.brushing() && state.globe.brush.mode == mode
+}
+
+/// The Profile page: the switch, the sides, the presets, the graph, and the
+/// sizes of each side.
+fn profile_rows(
+    ui: &mut egui::Ui,
+    controls: &mut Controls,
+    brush: &mut BrushSettings,
+    units: vale_store::Units,
+) {
+    let on = &mut brush.coast_profile;
+    widgets::switch_row(ui, controls, PROFILE, panels::PROFILE, on);
+    if !brush.coast_profile {
+        return;
+    }
+    let active = panels::COAST_SIDES
+        .iter()
+        .position(|s| s.0 == brush.coast_sides);
+    let labels = panels::COAST_SIDES.map(|s| s.1);
+    let choices = ("Sides", &labels[..], &COAST_SIDE_NAMES[..]);
+    if let Some(i) = widgets::segment_row(ui, controls, choices, active.unwrap_or(0)) {
+        brush.coast_sides = panels::COAST_SIDES[i].0;
+    }
+    let active = panels::COAST_PRESETS
+        .iter()
+        .position(|p| brush.has_coast_preset(p.0));
+    let labels = panels::COAST_PRESETS.map(|p| p.1);
+    if let Some(i) = widgets::segmented(ui, controls, &labels, active, true) {
+        brush.set_coast_preset(panels::COAST_PRESETS[i].0);
+    }
+    ui.add_space(8.0);
+    let sides = brush.coast_sides;
+    let curves = [&mut brush.coast_land.curve, &mut brush.coast_sea.curve];
+    taper::coast_editor(ui, Some(controls), &taper::PAD, sides, curves);
+    let (unit_km, symbol) = world::large_unit(units);
+    let limits = [brush.coast_height_limits(), brush.coast_depth_limits()];
+    let grounds = [&mut brush.coast_land, &mut brush.coast_sea];
+    let shown = [sides.land(), sides.sea()];
+    for (i, (ground, limits)) in grounds.into_iter().zip(limits).enumerate() {
+        if !shown[i] {
+            continue;
+        }
+        let number = Number::new(COAST_SIZES[2 * i], ground.width_km, COAST_WIDTH_KM)
+            .label(panels::COAST_SIZES[2 * i])
+            .shown(1.0 / unit_km, symbol)
+            .text(move |km| world::distance(km, units))
+            .log();
+        apply(number.slider(ui, controls), &mut ground.width_km);
+        let number = Number::new(COAST_SIZES[2 * i + 1], ground.height_m, limits)
+            .label(panels::COAST_SIZES[2 * i + 1])
+            .unit("m")
+            .log();
+        apply(number.slider(ui, controls), &mut ground.height_m);
+    }
 }
 
 /// The Taper page: the switch, the length, and the graph.
@@ -4697,6 +4783,19 @@ pub const TAPER: &str = "Brush taper";
 /// The row that opens the page of the taper, and the title of the page.
 pub const TAPER_PAGE: &str = "Taper";
 pub const TAPER_LENGTH: &str = "Brush taper length";
+/// The names of the controls of the Profile page.
+pub const PROFILE: &str = "Brush profile";
+pub const COAST_SIDE_NAMES: [&str; 3] = [
+    "Brush profile both",
+    "Brush profile land",
+    "Brush profile sea",
+];
+pub const COAST_SIZES: [&str; 4] = [
+    "Brush land width",
+    "Brush land height",
+    "Brush sea width",
+    "Brush sea depth",
+];
 /// The name of the fold height slider of the folds mode.
 pub const FOLD_HEIGHT: &str = "Brush fold height";
 /// The name of the land slider of the island chain mode.

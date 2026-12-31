@@ -18,14 +18,16 @@ use super::{
     Action, AppState, LayerRef, SaveMark, Workspace, atlas, elevation, orient, pad, polygonize,
     select, taper,
 };
-use vale_terrain::{FOLDS_TAPER_LENGTH, FarSide, InletKind, Mode, TRENCH_DIP_DEG, TrenchMargin};
+use vale_terrain::{
+    CoastPreset, FOLDS_TAPER_LENGTH, FarSide, InletKind, Mode, TRENCH_DIP_DEG, TrenchMargin,
+};
 
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, AreaPaint, BASIN_AGE, BASIN_DENSITY, BASIN_DEPOSITION, BASIN_LAKES,
-    BASIN_RIVER_CUT, BRANCHING, BrushSettings, CHANNEL_HELP, CHANNEL_KM, COAST_KM,
-    COMPRESS_CURVE_LIMITS, COMPRESS_FEATHER_LIMITS, COMPRESS_TARGET_LIMITS, DEPOSITION, EROSION,
-    FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, FOLDS_SKEW, FOLDS_UNEVEN, HILL_BEND,
-    HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED,
+    BASIN_RIVER_CUT, BRANCHING, BrushSettings, CHANNEL_HELP, CHANNEL_KM, COAST_KM, COAST_WIDTH_KM,
+    COMPRESS_CURVE_LIMITS, COMPRESS_FEATHER_LIMITS, COMPRESS_TARGET_LIMITS, CoastSides, DEPOSITION,
+    EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, FOLDS_SKEW, FOLDS_UNEVEN,
+    HILL_BEND, HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED,
     INLET_WIDTH_KM, LAND_ROUGHNESS_LIMITS, LAND_SHELF_NOISE_LIMITS, NOISE_GRAIN,
     OPACITY as BRUSH_OPACITY, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM,
     RIDGE_SPREAD_MM, RIVER_BENDS, RIVER_SIZE, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH,
@@ -122,6 +124,20 @@ pub const INLET_KINDS: [(InletKind, &str); 3] = [
     (InletKind::Ria, "Rias"),
     (InletKind::Fjord, "Fjords"),
 ];
+/// The profile of the coastline mode, its sides, and its presets.
+pub const PROFILE: &str = "Profile";
+pub const COAST_SIDES: [(CoastSides, &str); 3] = [
+    (CoastSides::Both, "Both"),
+    (CoastSides::Land, "Land"),
+    (CoastSides::Sea, "Sea"),
+];
+pub const COAST_PRESETS: [(CoastPreset, &str); 3] = [
+    (CoastPreset::Beach, "Beach"),
+    (CoastPreset::Cliffs, "Cliffs"),
+    (CoastPreset::Shelf, "Shelf"),
+];
+/// The settings of the land and of the sea of the profile.
+pub const COAST_SIZES: [&str; 4] = ["Land width", "Land height", "Sea width", "Sea depth"];
 /// The hint of the scarp mode.
 pub const SCARP_HINT: &str = "The ground on the right of the stroke drops.";
 /// The label of the switch of the slide scars of the scarp mode.
@@ -527,6 +543,52 @@ fn taper_menu(ui: &mut egui::Ui, brush: &mut BrushSettings) {
         let reset = egui::Button::new(taper::RESETS[active]);
         if ui.add_enabled(brush.taper_changed(active), reset).clicked() {
             brush.reset_taper(active);
+        }
+    });
+}
+
+/// The menu of the profile of the Coastline mode: the switch, the sides, the
+/// presets, the graph, and the sizes. It stays open while the user works in
+/// it.
+fn profile_menu(ui: &mut egui::Ui, brush: &mut BrushSettings, units: vale_store::Units) {
+    let stay = egui::containers::menu::MenuConfig::new()
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    let menu = egui::containers::menu::MenuButton::new(PROFILE).config(stay);
+    menu.ui(ui, |ui| {
+        ui.checkbox(&mut brush.coast_profile, PROFILE);
+        if !brush.coast_profile {
+            return;
+        }
+        ui.horizontal(|ui| {
+            for (sides, name) in COAST_SIDES {
+                ui.selectable_value(&mut brush.coast_sides, sides, name);
+            }
+        });
+        ui.horizontal(|ui| {
+            for (preset, name) in COAST_PRESETS {
+                let on = brush.has_coast_preset(preset);
+                if ui.selectable_label(on, name).clicked() {
+                    brush.set_coast_preset(preset);
+                }
+            }
+        });
+        let sides = brush.coast_sides;
+        let curves = [&mut brush.coast_land.curve, &mut brush.coast_sea.curve];
+        taper::coast_editor(ui, None, &taper::DESKTOP, sides, curves);
+        let limits = [brush.coast_height_limits(), brush.coast_depth_limits()];
+        let grounds = [&mut brush.coast_land, &mut brush.coast_sea];
+        let shown = [sides.land(), sides.sea()];
+        for (i, (ground, limits)) in grounds.into_iter().zip(limits).enumerate() {
+            if !shown[i] {
+                continue;
+            }
+            let name = COAST_SIZES[2 * i];
+            distance_slider(ui, name, &mut ground.width_km, COAST_WIDTH_KM, units);
+            number::slider(COAST_SIZES[2 * i + 1], &mut ground.height_m, limits)
+                .log()
+                .decimals(0)
+                .suffix(" m")
+                .show(ui);
         }
     });
 }
@@ -1785,12 +1847,13 @@ fn distance_slider(
     let (unit_km, symbol) = world::large_unit(units);
     number::slider(name, km, range)
         .log()
+        .smallest(0.5)
         .factor(1.0 / unit_km)
         .suffix(format!(" {symbol}"))
         .show(ui)
 }
 
-/// The scale, the grain, and the inlets of the coastline mode.
+/// The scale, the grain, the profile, and the inlets of the coastline mode.
 /// `radius_km` is the brush radius on the ground.
 fn coastline_rows(
     ui: &mut egui::Ui,
@@ -1819,6 +1882,7 @@ fn coastline_rows(
     number::slider("Detail", &mut brush.coast_detail, detail)
         .percent()
         .show(ui);
+    profile_menu(ui, brush, units);
     ui.horizontal(|ui| {
         ui.label(INLETS);
         for (kind, name) in INLET_KINDS {
