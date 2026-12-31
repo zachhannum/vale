@@ -40,21 +40,21 @@ mod storage;
 pub(crate) use blur::Blur;
 pub use noise::{
     COAST_DETAIL, COAST_GAIN, COAST_OCTAVES, NOISE_OCTAVES, NOISE_RELIEF_M, SHAPE_BEND,
-    talus_levels,
+    talus_levels, uplift_shape,
 };
 use noise::{
     COVERAGE_BAND, COVERAGE_REACH, COVERAGE_SAMPLES, SMALL_BRUSH, SMALL_BRUSH_SAMPLES, lines_at,
     push_offset, texel_index, warp_offset,
 };
+pub(crate) use noise::{
+    UpliftRate, brush_rect, coast_gain, coast_noise, coast_step, coast_target, falloff, floor,
+    fractal, hash, inlet_curves, mode_octaves, noise_relief, noise3, noise3x, shape_level,
+    terrace_level,
+};
 #[cfg(test)]
 use noise::{WARP_MARGIN, noise_octaves};
-pub(crate) use noise::{
-    brush_rect, coast_gain, coast_noise, coast_step, coast_target, falloff, floor, fractal, hash,
-    inlet_curves, mode_octaves, noise_relief, noise3, noise3x, shape_level, terrace_level,
-    uplift_rate,
-};
 #[cfg(feature = "gpu")]
-pub(crate) use noise::{grain_axis, inlet_ring};
+pub(crate) use noise::{grain_axis, inlet_ring, irregularity_of};
 #[cfg(feature = "gpu")]
 pub(crate) use shore::ShoreTile;
 pub(crate) use shore::{Shore, ShoreField};
@@ -300,6 +300,9 @@ pub struct Stamp {
     /// `COAST_DETAIL`, or 0 for `COAST_GAIN`. In the uplift mode, the largest
     /// change of the rate of the uplift, as a part of the rate.
     pub relief: f64,
+    /// How far the outline of the uplift mode goes in from the brush circle,
+    /// from 0 to 1. At 0, the outline is the circle.
+    pub irregularity: f64,
     /// The grain of the noise mode. The features of the noise are `1 + grain`
     /// times longer along the great circle of `motion` than across it. With
     /// zero grain or zero motion, the noise has no direction.

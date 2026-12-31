@@ -226,6 +226,8 @@ pub const INLET_DEPTH_M: std::ops::RangeInclusive<f64> = 10.0..=2000.0;
 pub const INLET_REACH_M: std::ops::RangeInclusive<f64> = 0.0..=5000.0;
 /// The limits of the erosion setting of the uplift mode.
 pub const EROSION: std::ops::RangeInclusive<f64> = 0.0..=1.0;
+/// The limits of the irregularity setting of the uplift mode.
+pub const IRREGULARITY: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 /// The limits of the branching setting of the erode mode and the uplift mode.
 pub const BRANCHING: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 
@@ -526,6 +528,9 @@ pub struct BrushSettings {
     pub tilt_erosion: f64,
     /// The tilt mode erodes with particles of water.
     pub tilt_particles: bool,
+    /// How much the outline of the uplift mode differs from the circle, from
+    /// 0 to 1.
+    pub uplift_irregularity: f64,
     /// The uplift mode erodes with particles of water.
     pub uplift_particles: bool,
     /// The range mode erodes with particles of water.
@@ -708,6 +713,7 @@ impl Default for BrushSettings {
             tilt_height_m: TILT_HEIGHT_M,
             tilt_erosion: TILT_EROSION,
             tilt_particles: false,
+            uplift_irregularity: 0.5,
             uplift_particles: false,
             range_particles: false,
             lay_layers: true,
@@ -1942,6 +1948,10 @@ impl Tip<'_> {
             },
             channel: ChannelShape::default(),
             inlet: vale_terrain::Inlet::default(),
+            irregularity: match self.brush.mode {
+                Mode::Uplift => clamped(self.brush.uplift_irregularity, IRREGULARITY),
+                _ => 0.0,
+            },
             profile: None,
             limits: self.brush.limits(),
         }
@@ -3340,6 +3350,7 @@ mod tests {
         let stamp = stamp(0.5);
         assert_eq!(stamp.scale, UPLIFT_MASSIF * stamp.radius);
         assert_eq!((stamp.seed, stamp.ridged), (9, false));
+        assert_eq!(stamp.irregularity, 0.5);
     }
 
     #[test]
@@ -3582,6 +3593,7 @@ mod tests {
             channel: vale_terrain::ChannelShape::default(),
             invert: false,
             inlet: vale_terrain::Inlet::default(),
+            irregularity: 0.0,
             profile: None,
             limits: Limits::default(),
         })

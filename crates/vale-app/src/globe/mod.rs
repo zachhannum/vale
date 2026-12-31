@@ -68,6 +68,7 @@ pub mod symbol;
 mod sync;
 pub mod thumbnail;
 mod tick;
+mod uplift_outline;
 pub mod vector;
 pub mod vertex;
 pub mod vtiles;

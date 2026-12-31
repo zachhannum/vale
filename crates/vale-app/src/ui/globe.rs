@@ -2619,6 +2619,19 @@ pub(super) fn paint_canvas(
         // Ground below the floor or above the ceiling does not change.
         let lock = egui::Stroke::new(2.0, crate::ui::pad::theme::WARN);
         let locked = |at: egui::Pos2| globe.unproject(at).is_some_and(|dir| globe.locked(dir));
+        let faint = egui::Stroke::new(1.0, egui::Color32::from_white_alpha(70));
+        // An irregular uplift raises only the ground in its outline. Its
+        // erosion works in the full circle, which is faint.
+        let outline = globe.uplift_outline(pos);
+        let (stroke, lock) = match &outline {
+            Some(lines) => {
+                for line in lines {
+                    paint_ring(&painter, line, false, locked, stroke, lock);
+                }
+                (faint, faint)
+            }
+            None => (stroke, lock),
+        };
         match globe.world_view {
             WorldView::Globe => {
                 let r = (radius * globe_radius) as f32;
@@ -2632,7 +2645,6 @@ pub(super) fn paint_canvas(
                 // The ground of an island chain changes past the islands.
                 if globe.brush.mode == Mode::IslandChain {
                     let reach = (ISLANDS_REACH * radius * globe_radius) as f32;
-                    let faint = egui::Stroke::new(1.0, egui::Color32::from_white_alpha(70));
                     painter.circle_stroke(pos, reach, faint);
                 }
             }
@@ -2645,7 +2657,6 @@ pub(super) fn paint_canvas(
                     paint_ring(&painter, &line, false, locked, stroke, lock);
                 }
                 if globe.brush.mode == Mode::IslandChain {
-                    let faint = egui::Stroke::new(1.0, egui::Color32::from_white_alpha(70));
                     let lines = center.map(|dir| flat.outline(rect, dir, ISLANDS_REACH * radius));
                     for line in lines.unwrap_or_default() {
                         painter.line(line, faint);

@@ -733,11 +733,151 @@ pub(crate) fn noise_octaves(scale: f64, n: usize) -> u32 {
 /// features of several cells of the erosion, so the rivers follow it.
 pub const UPLIFT_OCTAVES: u32 = 4;
 
-/// The rate of the uplift of an uplift stamp at a unit direction, as a part
-/// of its strength. `Stamp::relief` sets how much the rate changes from place
-/// to place. The rate has a mean of about 1.
-pub(crate) fn uplift_rate(p: V3, stamp: &Stamp, octaves: u32) -> f64 {
-    1.0 + stamp.relief.clamp(0.0, 1.0) * fractal(p, stamp, octaves)
+/// The size of the largest spurs and bays of an irregular outline, in brush
+/// radii.
+const OUTLINE_SCALE: f64 = 1.1;
+
+/// The move of the outline for a noise of 1, and the limit that a large move
+/// comes near to, in brush radii.
+const OUTLINE_MOVE: f64 = 2.2;
+const OUTLINE_MOST: f64 = 0.9;
+
+/// The part of the radius that the outline goes in, so that most spurs stay
+/// in the brush circle.
+const OUTLINE_INWARD: f64 = 0.05;
+
+/// The distance from the center, in brush radii, where the spurs start to
+/// fade out before the brush circle. The fade is some stamps wide, so a stroke
+/// has no ripples.
+const OUTLINE_FADE: f64 = 0.65;
+
+const OUTLINE_SALT: u32 = 0x4d1f_83a7;
+
+/// Below this effect of the brush circle, an irregular stamp has no effect.
+const OUTLINE_LEAST: f64 = 1e-4;
+
+/// Above this irregularity, gaps cut the ground into pieces. The gaps are
+/// widest at an irregularity of 1.
+const OUTLINE_WHOLE: f64 = 0.5;
+
+/// The size of the largest pieces, in brush radii.
+const GAP_SCALE: f64 = 0.5;
+
+/// The noise where a gap starts, at `OUTLINE_WHOLE` and at an irregularity of
+/// 1, and how fast the gap gets deep.
+const GAP_FROM: [f64; 2] = [0.5, -0.08];
+const GAP_DEPTH: f64 = 12.0;
+
+const GAP_SALT: u32 = 0x2b7e_1516;
+
+/// The irregularity of a stamp in its limits.
+pub(crate) fn irregularity_of(irregularity: f64) -> f64 {
+    irregularity.clamp(0.0, 1.0)
+}
+
+/// The uplift at one place. It does not follow the center of the brush, so the
+/// stamps of a stroke agree on each massif, each spur, and each bay.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct UpliftRate {
+    /// The rate, as a part of the strength. Its mean is about 1.
+    rate: f64,
+    /// The move of the outline, in radians. It is square to the direction of
+    /// the place.
+    bend: V3,
+    /// How far a gap moves the place out of the brush, in brush radii.
+    gap: f64,
+}
+
+impl UpliftRate {
+    /// The uplift of `stamp` at a unit direction. `Stamp::relief` sets how much
+    /// the rate changes from place to place.
+    pub(crate) fn new(p: V3, stamp: &Stamp, octaves: u32) -> UpliftRate {
+        let mut found = UpliftRate {
+            rate: 1.0,
+            bend: [0.0; 3],
+            gap: 0.0,
+        };
+        if stamp.relief > 0.0 {
+            found.rate += stamp.relief.min(1.0) * fractal(p, stamp, octaves);
+        }
+        let amount = irregularity_of(stamp.irregularity);
+        if amount > 0.0 {
+            let (mut sum, mut total) = ([0.0; 3], 0.0);
+            let (mut size, mut weight) = (OUTLINE_SCALE * stamp.radius, 1.0);
+            for octave in 0..octaves {
+                let salt = OUTLINE_SALT ^ (octave + 1).wrapping_mul(0x6d2b_79f5);
+                let v = noise3(p.map(|c| c / size), stamp.seed ^ salt);
+                sum = add(sum, scale(v, weight));
+                total += weight;
+                size *= 0.5;
+                weight *= 0.5;
+            }
+            let across = add(sum, scale(p, -dot(sum, p)));
+            let far = OUTLINE_MOVE * length(across) / total / OUTLINE_MOST;
+            let by = OUTLINE_MOVE / total / (1.0 + far * far).sqrt();
+            found.bend = scale(across, by * amount * stamp.radius);
+        }
+        let broken = (amount - OUTLINE_WHOLE) / (1.0 - OUTLINE_WHOLE);
+        if broken > 0.0 {
+            let (mut sum, mut total) = (0.0, 0.0);
+            let (mut size, mut weight) = (GAP_SCALE * stamp.radius, 1.0);
+            for octave in 0..octaves {
+                let salt = GAP_SALT ^ (octave + 1).wrapping_mul(0x6d2b_79f5);
+                sum += weight * noise3x(p.map(|c| c / size), stamp.seed ^ salt);
+                total += weight;
+                size *= 0.5;
+                weight *= 0.5;
+            }
+            let from = GAP_FROM[0] + (GAP_FROM[1] - GAP_FROM[0]) * broken;
+            let over = (sum / total - from).max(0.0);
+            found.gap = GAP_DEPTH * over * over;
+        }
+        found
+    }
+
+    /// The rise at the unit direction `p` of this place, as a part of the
+    /// strength times the effect of the brush circle of `stamp`.
+    pub(crate) fn at(&self, p: V3, stamp: &Stamp) -> f64 {
+        let amount = irregularity_of(stamp.irregularity);
+        if amount <= 0.0 {
+            return self.rate;
+        }
+        let angle = dot(p, stamp.center).clamp(-1.0, 1.0).acos();
+        let k = angle / stamp.radius;
+        let hard = stamp.hardness.clamp(0.0, 0.999);
+        let circle = if k < 1.0 { falloff(k, hard) } else { 0.0 };
+        if circle < OUTLINE_LEAST {
+            return 0.0;
+        }
+        // The distance from the center to the moved place, from the cosine
+        // rule. A difference of two directions is not exact on the GPU.
+        let chord = 2.0 * (0.5 * angle).sin();
+        let bend = self.bend;
+        let square = chord * chord - 2.0 * dot(stamp.center, bend) + dot(bend, bend);
+        let inward = stamp.radius * (1.0 - OUTLINE_INWARD * amount);
+        let bent = square.max(0.0).sqrt() / inward + self.gap;
+        if bent >= 1.0 {
+            return 0.0;
+        }
+        let fade = 1.0 - smoothstep(k, OUTLINE_FADE, 1.0);
+        self.rate * falloff(bent, hard) * fade / circle
+    }
+}
+
+/// The part of its strength that an uplift stamp has at a unit direction, on
+/// a heightmap of `face_size`. The relief has no effect on it.
+pub fn uplift_shape(p: V3, stamp: &Stamp, face_size: usize) -> f64 {
+    let k = dot(p, stamp.center).clamp(-1.0, 1.0).acos() / stamp.radius;
+    if k >= 1.0 {
+        return 0.0;
+    }
+    let stamp = Stamp {
+        relief: 0.0,
+        ..*stamp
+    };
+    let octaves = mode_octaves(Mode::Uplift, stamp.scale, face_size);
+    let circle = falloff(k, stamp.hardness.clamp(0.0, 0.999));
+    circle * UpliftRate::new(p, &stamp, octaves).at(p, &stamp)
 }
 
 /// The number of octaves of a stamp of `mode`, as `noise_octaves` gives

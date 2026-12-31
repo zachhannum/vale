@@ -835,13 +835,91 @@ fn fs_land(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
     return texel(select(max(now, level), min(now, level), subtract));
 }
 
-// Uplift stamps with a relief above 0. The steps are those of `uplift_rate`.
+// The constants of the outline in `heightmap/noise.rs`, with the same names.
+const OUTLINE_SCALE = 1.1;
+const OUTLINE_MOVE = 2.2;
+const OUTLINE_MOST = 0.9;
+const OUTLINE_INWARD = 0.05;
+const OUTLINE_FADE = 0.65;
+const OUTLINE_SALT = 0x4d1f83a7u;
+const OUTLINE_LEAST = 1e-4;
+const OUTLINE_WHOLE = 0.5;
+const GAP_SCALE = 0.5;
+const GAP_FROM = vec2<f32>(0.5, -0.08);
+const GAP_DEPTH = 12.0;
+const GAP_SALT = 0x2b7e1516u;
+
+// The move of the outline of an uplift stamp at `p`, as in `UpliftRate::new`.
+fn outline_move(stamp: Stamp, p: vec3<f32>) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    var total = 0.0;
+    var size = OUTLINE_SCALE * stamp.radius;
+    var weight = 1.0;
+    for (var octave = 0u; octave < stamp.octaves; octave++) {
+        let salt = OUTLINE_SALT ^ ((octave + 1u) * 0x6d2b79f5u);
+        sum += weight * noise3(p / size, stamp.seed ^ salt);
+        total += weight;
+        size *= 0.5;
+        weight *= 0.5;
+    }
+    let across = sum - p * dot(sum, p);
+    let far = OUTLINE_MOVE * length(across) / total / OUTLINE_MOST;
+    let by = OUTLINE_MOVE / total / sqrt(1.0 + far * far);
+    return across * (by * stamp.irregularity * stamp.radius);
+}
+
+// The move of a gap at `p`, in brush radii, as in `UpliftRate::new`.
+fn outline_gap(stamp: Stamp, p: vec3<f32>) -> f32 {
+    let broken = (stamp.irregularity - OUTLINE_WHOLE) / (1.0 - OUTLINE_WHOLE);
+    if broken <= 0.0 {
+        return 0.0;
+    }
+    var sum = 0.0;
+    var total = 0.0;
+    var size = GAP_SCALE * stamp.radius;
+    var weight = 1.0;
+    for (var octave = 0u; octave < stamp.octaves; octave++) {
+        let salt = GAP_SALT ^ ((octave + 1u) * 0x6d2b79f5u);
+        sum += weight * noise3(p / size, stamp.seed ^ salt).x;
+        total += weight;
+        size *= 0.5;
+        weight *= 0.5;
+    }
+    let over = max(sum / total - mix(GAP_FROM.x, GAP_FROM.y, broken), 0.0);
+    return GAP_DEPTH * over * over;
+}
+
+// The effect of an irregular outline as a part of the effect of the brush
+// circle, as in `UpliftRate::at`.
+fn outline_part(stamp: Stamp, at: vec2<i32>, bend: vec3<f32>, gap: f32) -> f32 {
+    let angle = angle_at(stamp, at, vec2<f32>(0.0));
+    let circle = weight_at(stamp, angle);
+    if circle < OUTLINE_LEAST {
+        return 0.0;
+    }
+    let axis = group.face / 2u;
+    var center: vec3<f32>;
+    center[axis] = 1.0 - 2.0 * f32(group.face % 2u);
+    center[(axis + 1u) % 3u] = stamp.flat.x;
+    center[(axis + 2u) % 3u] = stamp.flat.y;
+    let chord = 2.0 * sin(0.5 * angle);
+    let square = chord * chord - 2.0 * dot(normalize(center), bend) + dot(bend, bend);
+    let inward = 1.0 - OUTLINE_INWARD * stamp.irregularity;
+    let bent = sqrt(max(square, 0.0)) / inward + gap * stamp.radius;
+    let fade = 1.0 - smoothstep(OUTLINE_FADE, 1.0, angle / stamp.radius);
+    return weight_at(stamp, bent) * fade / circle;
+}
+
+// Uplift stamps with a relief or an irregularity above 0. The steps are those
+// of `UpliftRate`.
 @fragment
 fn fs_uplift(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
     let at = texel_at(position);
     var value = level_at(at);
     // The stamps of a stroke with one radius share the noise.
     var rough = 0.0;
+    var bend = vec3<f32>(0.0);
+    var gap = 0.0;
     var rough_scale = 0.0;
     for (var i = 0u; i < group.count; i++) {
         let stamp = group.stamps[i];
@@ -850,10 +928,17 @@ fn fs_uplift(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
             continue;
         }
         if rough_scale != stamp.scale {
-            rough = fractal(normalize(texel_dir(group.face, at)), stamp);
+            let p = normalize(texel_dir(group.face, at));
+            rough = fractal(p, stamp);
+            bend = outline_move(stamp, p);
+            gap = outline_gap(stamp, p);
             rough_scale = stamp.scale;
         }
-        value = changed(value, amount * stamp.strength * (1.0 + stamp.relief * rough));
+        var rate = 1.0 + stamp.relief * rough;
+        if stamp.irregularity > 0.0 {
+            rate *= outline_part(stamp, at, bend, gap);
+        }
+        value = changed(value, amount * stamp.strength * rate);
     }
     return texel(value);
 }

@@ -464,9 +464,9 @@ fn uplift_raises_the_land_and_erodes_it_during_the_stroke() {
         // The uplift at this erosion is 1.15 times the rise of the raise
         // mode, and its rate is up to 2 times that. The erosion takes ground
         // away from the raised land only. Each stamp rounds its rise to a
-        // whole level.
+        // whole level, and a texel beside the land can round down by one.
         let most = old + (flat - old) / 10 * 23 + 60;
-        assert!(old <= new && new <= most, "{old} {new} {most}");
+        assert!(old <= new + 1 && new <= most, "{old} {new} {most}");
         up += usize::from(new > old + 1000);
         cut += usize::from(new + 80 < most);
         deep += usize::from(new + 1000 < most);
@@ -600,6 +600,7 @@ fn with_the_erosion_at_zero_uplift_gives_the_result_of_raise() {
     let brush = &mut h.state_mut().globe.brush;
     assert_eq!(brush.strength_m, 3000.0);
     brush.erosion = 0.0;
+    brush.uplift_irregularity = 0.0;
     brush.talus_deg = 0.02;
     assert!(pen_stroke_on_the_equator(&mut h) == raised);
     undo_stroke(&mut h, &before);
@@ -1293,6 +1294,41 @@ fn manual_times_of_an_uplift_and_a_range_with_particles() {
                 "{mode:?}, {name}: stroke {stroke:?}, after it {:?}",
                 up.elapsed()
             );
+        }
+    }
+}
+
+/// Saves pictures of a held tap of Uplift with the outline of the brush, at
+/// some places and settings.
+#[test]
+#[ignore = "gpu"]
+fn manual_pictures_of_the_uplift_outline() {
+    let _gpu = one_gpu_test();
+    for irregularity in [0.0, 0.5, 1.0] {
+        let places = [(0.0, 0.0, 0.0), (31.0, 12.0, 0.0), (-52.0, 20.0, 0.5)];
+        for (k, (lon, lat, erosion)) in places.into_iter().enumerate() {
+            let mut h = uplift_harness();
+            let globe = &mut h.state_mut().globe;
+            globe.view = GlobeView {
+                zoom: 7.0,
+                ..GlobeView::centered(lon, lat)
+            };
+            globe.brush.uplift_irregularity = irregularity;
+            globe.brush.erosion = erosion;
+            globe.brush.size_points = 110.0;
+            h.run_steps(2);
+            let at = h.state().globe.rect.center();
+            for _ in 0..25 {
+                button(&mut h, egui::PointerButton::Primary, at, true);
+                h.step();
+                button(&mut h, egui::PointerButton::Primary, at, false);
+                h.step();
+            }
+            settle(&mut h);
+            h.hover_at(at);
+            h.run_steps(3);
+            let name = format!("uplift-outline-{}-{k}", (irregularity * 100.0) as u32);
+            save(&canvas_with_pointer(&mut h), &name);
         }
     }
 }

@@ -118,8 +118,11 @@ Uplift raises the land and erodes it in the same stroke. Each stamp raises the g
 
 The rate of the uplift changes from place to place, from a seeded noise with features of 0.7 brush radii. The places that rise faster become massifs, and the low places between them become passes and basins. The noise follows the place and the seed of the world. The worker has at least 64 cells in the brush radius, if the texels are small enough. Erode has the same number.
 
+The outline comes from a second noise, with features of 1.1 brush radii and smaller. The noise moves each place sideways before the brush takes its distance from the center. It follows the place and the seed of the world, so all the stamps of a stroke agree on each spur and each bay. The spurs fade out at the brush circle, and no land rises outside it. The erosion works in the full circle.
+
 - Uplift takes the place of Strength and sets the rate of the uplift.
-- Erosion sets the rate of the erosion. At 0 percent, the result is that of Raise. Below 50 percent, the change of the uplift rate fades out.
+- Irregularity bends the outline of the brush into spurs and bays. At 0 percent, the outline is the circle. The default is 50 percent. Above 50 percent, gaps also open in the ground, and at 100 percent they cut it into separate pieces. The brush ring shows the outline at the place of the pen, before and during the stroke. A second, fainter ring shows the full circle, where the erosion works.
+- Erosion sets the rate of the erosion. At 0 percent, with an Irregularity of 0 percent, the result is that of Raise. Below 50 percent, the change of the uplift rate fades out.
 - Angle, Branching, Wind, and Rain shadow work as for Weather and Erode. Uplift has no Deposition, because the deposit buries the new land.
 - Particles erodes the new land with the particles of Erode. It is off by default. River size and Bends work as in Erode, and the modes share their values. Wind and Rain shadow have no effect with Particles, so the panel does not show them.
 
