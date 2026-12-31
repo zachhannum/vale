@@ -474,7 +474,7 @@ fn each_raster_format_ends_in_the_background_and_goes_to_the_share_sheet() {
         state.run_action(Action::ExportRaster(spec, path.clone()));
         background(&mut state);
         state.poll_export();
-        assert_eq!(state.share, [path.clone()], "{format:?}");
+        assert_eq!(state.share, std::slice::from_ref(&path), "{format:?}");
         assert!(path.is_file(), "{format:?}");
     }
 }
