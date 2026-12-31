@@ -5584,21 +5584,46 @@ impl AppState {
                     self.status = self.atlas_export_progress().unwrap_or_default();
                 }
             },
-            ExportStep::Done(Ok(path)) => {
-                self.end_export_frame();
-                self.export_form = None;
-                let files = job.files();
-                self.status = if files.len() > 1 {
-                    let folder = path.parent().unwrap_or(&path);
-                    format!("Exported {} pages to {}", files.len(), folder.display())
-                } else {
-                    format!("Exported {}", path.display())
-                };
-                if self.share_exports {
-                    self.share = files;
+            ExportStep::Done(result) => self.end_atlas_export(&job, result),
+        }
+    }
+
+    /// Runs one step of the exports while the app is in the background, where
+    /// the GPU does not draw. Returns `false` if no export can go on there.
+    /// An export that waits for the GPU goes on in the foreground.
+    pub fn export_in_background(&mut self) -> bool {
+        let mut more = false;
+        if let Some(mut job) = self.atlas_export.take() {
+            match job.step() {
+                ExportStep::More | ExportStep::Capture(_) => {
+                    more = !job.needs_gpu();
+                    self.atlas_export = Some(job);
                 }
+                ExportStep::Done(result) => self.end_atlas_export(&job, result),
             }
-            ExportStep::Done(Err(error)) => self.fail_export(format!("{error:#}")),
+        }
+        // A worker thread writes the file of a raster layer. In colors, it
+        // waits for the tiles of the GPU.
+        self.globe.pump_export(false);
+        more || (self.globe.exporting() && self.color_export.is_none())
+    }
+
+    fn end_atlas_export(&mut self, job: &PdfExport, result: anyhow::Result<PathBuf>) {
+        let path = match result {
+            Ok(path) => path,
+            Err(error) => return self.fail_export(format!("{error:#}")),
+        };
+        self.end_export_frame();
+        self.export_form = None;
+        let files = job.files();
+        self.status = if files.len() > 1 {
+            let folder = path.parent().unwrap_or(&path);
+            format!("Exported {} pages to {}", files.len(), folder.display())
+        } else {
+            format!("Exported {}", path.display())
+        };
+        if self.share_exports {
+            self.share = files;
         }
     }
 

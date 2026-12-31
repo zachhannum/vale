@@ -61,6 +61,9 @@ targets:
                 - gpkg
               public.mime-type:
                 - application/geopackage+sqlite3
+        # "Save Image" in the share sheet needs this text. Without it, iOS stops
+        # the app.
+        NSPhotoLibraryAddUsageDescription: Vale saves the images that you export to your photo library.
         UIApplicationSupportsIndirectInputEvents: true
         CADisableMinimumFrameDurationOnPhone: true
         UISupportedInterfaceOrientations~iphone:

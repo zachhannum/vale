@@ -410,6 +410,75 @@ fn the_end_of_the_hand_off_to_the_files_app_sets_the_note() {
     assert!(state.can_export());
 }
 
+/// Runs the steps of the background until no export can go on there.
+fn background(state: &mut AppState) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while state.export_in_background() {
+        assert!(std::time::Instant::now() < end, "the export did not end");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn an_export_of_pages_ends_in_the_background_and_goes_to_the_share_sheet() {
+    for format in [ExportFormat::Pdf, ExportFormat::Png] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = AppState::new(Document::sample()).unwrap();
+        state.share_exports = true;
+        vale_app::ui::atlas::add_page(&mut state);
+        let mut form = ExportForm::new(&state);
+        form.format = format;
+        let spec = form.spec();
+        let (path, count) = match spec.is_folder() {
+            true => (dir.path().to_path_buf(), 2),
+            false => (dir.path().join(spec.file_name()), 1),
+        };
+        state.run_action(Action::ExportPages(spec, path));
+        assert!(state.atlas_export.is_some() && state.share.is_empty());
+        background(&mut state);
+        assert!(state.atlas_export.is_none(), "{format:?}");
+        assert_eq!(state.share.len(), count, "{format:?}");
+        assert!(state.share.iter().all(|path| path.is_file()), "{format:?}");
+    }
+}
+
+#[test]
+fn a_page_that_needs_the_gpu_waits_for_the_foreground() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, _) = thumbs_without_gpu();
+    let state = h.state_mut();
+    state.headless = false;
+    state.run_action(Action::ExportAtlas(dir.path().join("atlas.pdf")));
+    for _ in 0..3 {
+        background(state);
+        assert!(state.atlas_export.as_ref().unwrap().needs_gpu());
+    }
+}
+
+#[test]
+fn each_raster_format_ends_in_the_background_and_goes_to_the_share_sheet() {
+    use RasterFormat::*;
+    for format in [GeoTiff16, GeoTiff32, Png16, Png8, Raw16] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Terra");
+        let mut state = state();
+        state.headless = false;
+        state.share_exports = true;
+        let id = state.doc.project.rasters()[0].id;
+        let export = RasterExport {
+            format,
+            ..state.raster_export(id)
+        };
+        let name = "Terra".to_string();
+        let spec = vale_app::ui::RasterExportSpec { id, export, name };
+        state.run_action(Action::ExportRaster(spec, path.clone()));
+        background(&mut state);
+        state.poll_export();
+        assert_eq!(state.share, [path.clone()], "{format:?}");
+        assert!(path.is_file(), "{format:?}");
+    }
+}
+
 fn desktop(mut state: AppState) -> egui_kittest::Harness<'static, AppState> {
     state.workspace = Workspace::Globe;
     let mut h = egui_kittest::Harness::builder()

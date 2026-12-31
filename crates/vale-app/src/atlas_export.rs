@@ -313,6 +313,11 @@ impl PdfExport {
         ((self.page + 1).min(self.pages.len()), self.pages.len())
     }
 
+    /// True: the next page of the export waits for a picture of the GPU.
+    pub fn needs_gpu(&self) -> bool {
+        self.pending.is_some()
+    }
+
     fn page_list(page: &PageRecord, transparent: bool) -> DisplayList {
         let size = Point::new(page.width_mm * PT_PER_MM, page.height_mm * PT_PER_MM);
         let mut list = DisplayList::new(size.x, size.y);
