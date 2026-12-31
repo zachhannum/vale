@@ -153,7 +153,10 @@ pub use ridge::{
     RidgePlan,
 };
 pub use rising::{RisingSpec, RisingStroke};
-pub use rock::{ROCK_CELLS, ROCK_LIFT_KM, RockMap, RockReader, RockRule};
+pub use rock::{
+    READY_ROCK_SETS, ROCK_CELLS, ROCK_LAYER_M, ROCK_LIFT_KM, ROCK_SET_LAYERS, ReadyRockSet,
+    RockLayer, RockMap, RockReader, RockRule, RockSet, RockTypesFull,
+};
 pub use route::{MAX_GRADE, RouteSpec, fit_route, is_water};
 pub use scarp::{
     SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE, Scarp,

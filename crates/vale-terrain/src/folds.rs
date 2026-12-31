@@ -15,7 +15,7 @@ use crate::heightmap::{
 use crate::math::{V3, add, angle, normalize, scale};
 use crate::par;
 use crate::rain::Rain;
-use crate::rock::{FoldPlace, LayerSet, ROCK_CELLS, RockMap, texel_at, texel_past};
+use crate::rock::{FoldPlace, LayerSet, ROCK_CELLS, RockMap, RockSet, texel_at, texel_past};
 
 mod axis;
 mod shape;
@@ -294,6 +294,8 @@ pub struct FoldsSpec {
     /// The strength of the erosion, from 0 to 1.
     pub erosion: f64,
     pub taper: Taper,
+    /// The layers that the stroke lays in plain rock.
+    pub rock: RockSet,
     pub seed: u32,
     pub limits: Limits,
     pub rain: Rain,
@@ -629,13 +631,16 @@ impl FoldsStroke {
         let mut own = ground.snapshot();
         own.take_dirty_parts();
         let rock = ground.rock().cloned();
-        let old_rock = rock.unwrap_or_else(|| RockMap::new(n, ROCK_CELLS[0]));
+        let mut old_rock = rock.unwrap_or_else(|| RockMap::new(n, ROCK_CELLS[0]));
+        if old_rock.make_room(&spec.rock).is_err() {
+            tracing::warn!("the list of the types of rock is full, so the stroke uses near types");
+        }
         // A small brush needs small cells.
         let cell = (ROCK_CELLS.into_iter().rev())
             .find(|&cell| cell as f64 <= CELL * unit_texels)
             .unwrap_or(ROCK_CELLS[0]);
         FoldsStroke {
-            rock: old_rock.for_layers(cell, &LayerSet::folds()),
+            rock: old_rock.for_layers(cell, &LayerSet::of(&spec.rock)),
             old_rock,
             spec,
             unit,
@@ -898,8 +903,9 @@ impl FoldsStroke {
     /// The rock layers after the last step. `None`: the ground has no rock
     /// layers.
     pub fn rock(&self) -> Option<RockMap> {
-        let old = self.before.rock()?;
-        let mut new = old.for_layers(old.cell_size(), &LayerSet::folds());
+        let before = self.before.rock()?;
+        let old = &self.old_rock;
+        let mut new = old.for_layers(old.cell_size(), &LayerSet::of(&self.spec.rock));
         let folded = self.blocks.iter().map(|block| tile_of(block.key));
         // The erosion reaches a short distance past the folds.
         let near = |(face, column, row): (usize, usize, usize)| {
@@ -917,12 +923,12 @@ impl FoldsStroke {
         keys.sort_unstable();
         keys.dedup();
         if keys.is_empty() {
-            return Some(old.clone());
+            return Some(before.clone());
         }
         let header = new.untouched();
         new.set_folds(
             old,
-            &LayerSet::folds(),
+            &LayerSet::of(&self.spec.rock),
             &keys,
             |key| {
                 let ground = |map: &Heightmap| map.rock_ground(&header, key);
@@ -1375,7 +1381,7 @@ impl FoldsStroke {
         let header = rock.untouched();
         rock.set_folds(
             &self.old_rock,
-            &LayerSet::folds(),
+            &LayerSet::of(&self.spec.rock),
             &keys,
             |key| (self.before.rock_ground(&header, key), None),
             |face, x, y| self.fold_place(face, x, y),

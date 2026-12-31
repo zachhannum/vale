@@ -1,6 +1,7 @@
 use super::*;
 use crate::cube::{Elevation, face_of};
 use crate::math::{cross, dot};
+use crate::rock::RockLayer;
 
 const N: usize = 1024;
 const RADIUS: f64 = 24.0;
@@ -17,6 +18,7 @@ fn spec() -> FoldsSpec {
         fold_m: FOLDS_FOLD_M,
         erosion: FOLDS_EROSION,
         taper: Taper::ROUND,
+        rock: RockSet::default(),
         seed: 5,
         limits: Limits::default(),
         rain: Rain::default(),
@@ -449,4 +451,78 @@ fn the_rock_fits_the_ground() {
         }
     }
     assert!(cells > 0);
+}
+
+/// Layers of 300 m.
+fn rock_set(hardness: &[f64]) -> RockSet {
+    let layer = |&hardness: &f64| RockLayer {
+        thickness_m: 300.0,
+        hardness,
+    };
+    RockSet::new(&hardness.iter().map(layer).collect::<Vec<_>>()).unwrap()
+}
+
+/// The hardnesses of the layers at the middle of a belt.
+fn hardness_at(map: &Heightmap, dir: V3) -> Vec<f64> {
+    let rock = rock_of(map);
+    let pieces = rock.pieces_at(dir);
+    pieces.iter().map(|p| rock.types()[&p.0]).collect()
+}
+
+#[test]
+fn two_strokes_with_different_sets_keep_their_own_layers() {
+    let mut map = plain();
+    let uncut = |rock| FoldsSpec {
+        rock,
+        erosion: 0.0,
+        ..spec()
+    };
+    let far = normalize([1.0, 0.0, 6.0 * RADIUS * TEXEL]);
+    paint(&mut map, uncut(rock_set(&[0.71])), &line(MIDDLE, 3.0), 3);
+    let first = rock_of(&map).clone();
+    paint(&mut map, uncut(rock_set(&[0.33])), &line(far, 3.0), 3);
+    // Cracks and the edge have weak types, so a few places can differ.
+    let shares = |map: &Heightmap, middle: V3, hardness: f64| {
+        let line = line(middle, 1.5);
+        let own = |&&p: &&V3| hardness_at(map, p) == [hardness];
+        2 * line.iter().filter(own).count() > line.len()
+    };
+    assert!(shares(&map, MIDDLE, 0.71) && shares(&map, far, 0.33));
+    for p in line(MIDDLE, 3.0) {
+        assert_eq!(rock_of(&map).pieces_at(p), first.pieces_at(p));
+    }
+}
+
+#[test]
+fn a_set_leaves_the_list_of_types_with_the_undo_of_its_stroke() {
+    let mut map = plain();
+    let has = |map: &Heightmap| rock_of(map).types().values().any(|&h| h == 0.71);
+    map.begin_stroke_with(crate::Mode::Folds.rock_rule(), 1, 0.0);
+    let spec = FoldsSpec {
+        rock: rock_set(&[0.71]),
+        ..spec()
+    };
+    paint(&mut map, spec, &line(MIDDLE, 3.0), 3);
+    assert!(map.end_stroke() && has(&map));
+    assert!(map.undo() && !has(&map));
+    assert!(map.redo() && has(&map));
+}
+
+#[test]
+fn a_set_of_one_layer_fits_the_ground_below_older_layers() {
+    let mut map = plain();
+    paint(&mut map, spec(), &line(MIDDLE, 3.0), 3);
+    let one = FoldsSpec {
+        rock: rock_set(&[0.71]),
+        seed: 8,
+        ..spec()
+    };
+    paint(&mut map, one, &line(MIDDLE, 3.0), 3);
+    for p in line(MIDDLE, 1.5) {
+        let pieces = rock_of(&map).pieces_at(p);
+        let sum: u32 = pieces.iter().map(|p| u32::from(p.1)).sum();
+        let (face, x, y) = texel_at(N, p);
+        let ground = map.elevation().meters(map.get(face, x as i64, y as i64));
+        assert_eq!(sum, ground as u32);
+    }
 }

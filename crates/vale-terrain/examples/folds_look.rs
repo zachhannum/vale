@@ -2,14 +2,15 @@
 //! after it, and the rock at the surface.
 //!
 //! ```sh
-//! cargo run --release -p vale-terrain --example folds_look -- [seed=1] [radius=130] [intensity=0.6] [length=0.7] [skew=0] [asymmetry=0.6] [height=900] [fold=600] [erosion=0.5] [taper=0] [width=0:0] [height=0:0] [long=1] [detail=1] [name=look] [second=cross] [layers=0] [worn] [then-erode] [edge] [live]
+//! cargo run --release -p vale-terrain --example folds_look -- [seed=1] [radius=130] [intensity=0.6] [length=0.7] [skew=0] [asymmetry=0.6] [height=900] [fold=600] [erosion=0.5] [taper=0] [width=0:0] [height=0:0] [long=1] [detail=1] [name=look] [rock=ridges] [second=cross] [layers=0] [worn] [then-erode] [edge] [live]
 //! ```
 //!
 //! The radius is in texels, and `height` and `fold` are in meters. `long`
 //! is the length of the stroke and of the picture, as a part of the usual
 //! length. `detail` is
 //! the side of a rock cell in texels, and 0 is a layer with no rock layers.
-//! With `layers`, the left half of the land has older layers of this thickness
+//! `rock` is the id of a ready set of layers, or the layers as thickness:hardness,
+//! for example `rock=300:0.1,1000:1`. With `layers`, the left half of the land has older layers of this thickness
 //! in meters below the plain rock. With `second=cross` or `second=beside`, another stroke follows. With `worn`,
 //! Erode goes over the first belt before the second stroke. With `then-erode`,
 //! Erode goes over all the land at the end. With `edge`, the stroke crosses the
@@ -24,7 +25,8 @@ use image::{Rgb, RgbImage};
 use vale_terrain::{
     CoarseHeights, Elevation, ErodeBrush, Erosion, FACES, FOLDS_ASYMMETRY, FOLDS_EROSION,
     FOLDS_FOLD_M, FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH, FoldsSpec, FoldsStroke, Heightmap,
-    Mode, RockReader, RockRule, Taper, TaperCurve, Window, WindowHeights, face_dir, unwarp,
+    Mode, READY_ROCK_SETS, RockLayer, RockReader, RockRule, RockSet, Taper, TaperCurve, Window,
+    WindowHeights, face_dir, unwarp,
 };
 
 const N: usize = 8192;
@@ -260,6 +262,22 @@ fn main() {
         };
         first_line.iter().map(turned).collect()
     });
+    let ready = text("rock").unwrap_or(READY_ROCK_SETS[0].id);
+    let rock = (READY_ROCK_SETS.iter().find(|r| r.id == ready)).map_or_else(
+        || {
+            let layers: Vec<RockLayer> = (ready.split(','))
+                .map(|layer| {
+                    let (thickness, hardness) = layer.split_once(':').expect("a set of layers");
+                    RockLayer {
+                        thickness_m: thickness.parse().unwrap(),
+                        hardness: hardness.parse().unwrap(),
+                    }
+                })
+                .collect();
+            RockSet::new(&layers).unwrap()
+        },
+        |r| r.set,
+    );
     let mut times = Vec::new();
     let mut ends = Vec::new();
     for (k, line) in std::iter::once(&first_line).chain(&second_line).enumerate() {
@@ -280,6 +298,7 @@ fn main() {
                 width: curve("width"),
                 height: curve("height"),
             },
+            rock,
             seed: seed as u32 + 100 * k as u32,
             limits: Default::default(),
             rain: Default::default(),

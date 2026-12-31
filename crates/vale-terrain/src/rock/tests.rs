@@ -12,6 +12,7 @@ mod detail;
 mod erode;
 mod lift;
 mod map;
+mod set;
 mod stroke;
 mod tile;
 mod times;

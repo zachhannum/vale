@@ -12,24 +12,25 @@ pub(crate) struct LayerSet {
     pub layers: Vec<(f64, f64)>,
 }
 
-/// The layers of a folds stroke. Hard layers and soft layers alternate.
-const FOLDS_LAYERS: [(f64, f64); 8] = [
-    (260.0, 0.05),
-    (600.0, 0.95),
-    (1150.0, 0.15),
-    (1480.0, 1.0),
-    (2150.0, 0.0),
-    (2500.0, 0.88),
-    (3300.0, 0.1),
-    (f64::MAX, 1.0),
-];
-
 impl LayerSet {
-    /// The set of the folds brush.
-    pub fn folds() -> LayerSet {
+    /// The layers of a set of the user or of the app.
+    pub fn of(set: &RockSet) -> LayerSet {
+        let mut depth = 0.0;
+        let last = set.layers().len() - 1;
+        let layers = set.layers().iter().enumerate().map(|(k, layer)| {
+            depth += layer.thickness_m;
+            (if k == last { f64::MAX } else { depth }, layer.hardness)
+        });
         LayerSet {
-            layers: FOLDS_LAYERS.to_vec(),
+            layers: layers.collect(),
         }
+    }
+
+    /// The hardness of each type that a stroke with the set can use.
+    pub fn hardnesses(&self) -> Vec<f64> {
+        (self.layers.iter().map(|layer| layer.1))
+            .chain([WEAK_SOFT, WEAK_HARD])
+            .collect()
     }
 
     /// The set of a stroke that lays no layers.
@@ -39,6 +40,7 @@ impl LayerSet {
 }
 
 /// The first layer of a set that comes in below layers from before the stroke.
+/// A set of one layer gives that layer.
 const BELOW: usize = 1;
 
 /// The hardness of hard rock in a crack, and near the edge of the belt.
@@ -186,7 +188,8 @@ impl RockMap {
                 // The new layers fill this rock below.
                 column.add_bottom(PLAIN, up as u16);
             } else if up >= 0.0 {
-                add_layers(column, set, &kinds.layers, BELOW, f64::from(up));
+                let first = BELOW.min(set.layers.len() - 1);
+                add_layers(column, set, &kinds.layers, first, f64::from(up));
             } else {
                 let top = column.pieces[0].0;
                 column.take_bottom(-up as u32);
@@ -285,7 +288,7 @@ mod tests {
     /// The column of a cell after a fold that lifts it by 1000 m. The ground
     /// is the sum of the pieces.
     fn folded(pieces: &[(u8, u16)]) -> (Vec<(u8, u16)>, Kinds) {
-        let set = LayerSet::folds();
+        let set = LayerSet::of(&RockSet::default());
         let mut map = RockMap::new(512, 1).for_layers(1, &set);
         let kinds = Kinds::add(&mut (*map.types).clone(), &set);
         Arc::make_mut(&mut map.types).insert(OLD, 0.5);
