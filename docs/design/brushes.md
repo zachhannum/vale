@@ -45,7 +45,26 @@ The modes below share these rules.
 - **Area brush.** The brush paints a band along the smoothed stroke, as the Polygon brush does. The Size slider is the radius of the band, and pen pressure makes it smaller. The area cell has Add and Subtract. The area can have several parts and holes.
 - **Held stroke.** After the pen goes up, the result is held. It shows on the GPU, and the CPU heightmap does not have it yet. The buttons "Discard" and "Apply" show at the bottom of the canvas, with the state "Updating…" or "Ready". A change of the settings lays the result again. "Apply" or the Return key puts the result into the heightmap as one undo step. "Discard", the Escape key, or an undo puts back the ground from before the stroke, with no undo step. Another mode, another tool, another layer, or an import applies the held result first. A held result does not go into the project file until it is applied.
 - **Worker erosion.** The modes that erode run the stream-power erosion of Erode on a worker thread, on a window of cells. Painting does not wait for the worker, and one undo step puts back the ground from before the stroke, with its erosion.
+- **Rock setting.** A mode that lays its own rock layers can have the Rock setting, which chooses a set of layers. "Rock setting" below describes it. Folds has it.
 - **Not procedural generation.** Wholesale procedural world generation is a non-goal. Each mode changes the ground only near the stroke or inside the painted area. The stroke or the paint sets the place, and the seed sets the pattern there only.
+
+#### Rock setting
+
+A rock set is a list of layers from the top to the bottom. Each layer has a thickness from 100 m to 5,000 m and a hardness from 0 (soft) to 1 (hard). A set has 1 to 12 layers. The bottom layer has no thickness, because it goes down as far as the rock does.
+
+The app has five ready sets. A ready set does not change.
+
+- Ridges has many hard and soft layers, which become long parallel ridges and valleys. It is the default.
+- Hard cap is one hard layer on soft rock.
+- Hard core is soft rock on a hard base.
+- Hard rock is hard at all depths.
+- Soft rock is soft at all depths.
+
+The Rock row shows the name of the chosen set, and it opens a page with all the sets. "New rock set" copies the chosen set to a set of the user, with a name that is free. The page of a set of the user has its name and its layers. A drag moves a layer, and the sliders set the thickness and the hardness of the selected layer. In the plain layout, a menu has the same controls.
+
+The sets of the user are in the project file. A change of a set is not an undo step. It affects only later strokes, because a stroke saves its layers as rock and not as a link to the set. If the open project does not have the chosen set, the brush lays Ridges.
+
+If the list of the types of rock in the layer has no room for the set, the stroke does not start, and a card shows the error. `heightmap.md` gives the limit.
 
 #### Carve
 
@@ -202,8 +221,9 @@ While you paint, the worker of Uplift erodes the belt, so the rivers run along t
 
 Folds makes a belt of folded mountains from one stroke. It is a line brush. The folds show up to the pen while you paint, and the erosion follows about one radius behind them. With Taper, it follows by the length of an end. The brush radius sets the size of the folds, and the belt has a half-width of 1.2 radii. A small brush makes fewer folds, because a fold is at least 8 pixels wide.
 
-The brush bends the rock layers that are there, and the ground bends with them. Where the rock is plain, the stroke first lays its own hard and soft layers. It also lays them in plain rock of 160 m or more above, between, or below older layers, and it keeps the older layers. Each fold is a long arch in the ground. A separate uplift raises the whole belt. Then Erode steps wear the folds down. Hard layers erode slowly and stay as long ridges, and soft layers become valleys between them. A worker thread does the work, and the card shows "Eroding" after the pen goes up until the stroke is done.
+The brush bends the rock layers that are there, and the ground bends with them. Where the rock is plain, the stroke first lays the layers of its rock set. It also lays them in plain rock of 160 m or more above, between, or below older layers, and it keeps the older layers. Each fold is a long arch in the ground. A separate uplift raises the whole belt. Then Erode steps wear the folds down. Hard layers erode slowly and stay as long ridges, and soft layers become valleys between them. A worker thread does the work, and the card shows "Eroding" after the pen goes up until the stroke is done.
 
+- Rock chooses the rock set of the stroke.
 - Uplift takes the place of Strength and sets the rise at the high side of the belt.
 - Fold height sets the height of a full fold in the ground. If Uplift and Fold height are both 0 m, only the rock changes.
 - Intensity goes from a few wide, gentle folds to many tight, steep folds.
@@ -218,7 +238,7 @@ The brush bends the rock layers that are there, and the ground bends with them. 
 - Wind and Rain shadow work as for Erode.
 - Seed.
 
-If the layer has rock layers, the stroke saves the bent rock. `heightmap.md` describes how it changes the rock. If the rock layers are off, the stroke makes the same ground from plain rock, and it saves no rock.
+If the layer has rock layers, the stroke saves the bent rock. `heightmap.md` describes how it changes the rock. If the rock layers are off, the stroke makes the same ground from the rock set, and it saves no rock.
 
 #### Push
 

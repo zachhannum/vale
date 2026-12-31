@@ -13,6 +13,7 @@ A project is one GeoPackage file. Features live in standard GeoPackage tables, a
 | Image tile | Image, level, column, row, and the RGBA pixels of one tile as a PNG |
 | Thumbnail | A small picture of the globe, for the list of projects |
 | Symbol | A point symbol that the user adds: a unique name and the text of an SVG file. The symbols are in the order of addition, and they are not in the undo log. |
+| Rock set | A set of rock layers that the user adds: a stable ID, a unique name, and the thickness and the hardness of each layer. The sets are JSON in the key `rock_sets` of the table `vale_meta`, in the order of addition, and they are not in the undo log. |
 | Layer | Name, type (raster, image, points, lines, or polygons), visibility, attribute schema (fields with a name, a type, and a default value), link to a source, to a raster, to an image, or to an in-app table |
 | Feature | Geometry in longitude and latitude, attributes, a stable ID |
 | Collection | A unique name and its layers in order, from the bottom to the top. The collections are in the order of creation, and World is first. The project also keeps the checked collections of the globe in their stacking order, and each map keeps its stack of collections. |
