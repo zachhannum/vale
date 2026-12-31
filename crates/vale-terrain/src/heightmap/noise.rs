@@ -733,68 +733,104 @@ pub(crate) fn noise_octaves(scale: f64, n: usize) -> u32 {
 /// features of several cells of the erosion, so the rivers follow it.
 pub const UPLIFT_OCTAVES: u32 = 4;
 
-/// The rate of the uplift of an uplift stamp at a unit direction, as a part
-/// of its strength. `Stamp::relief` sets how much the rate changes from place
-/// to place. The rate has a mean of about 1.
-pub(crate) fn uplift_rate(p: V3, stamp: &Stamp, octaves: u32) -> f64 {
-    let rate = 1.0 + stamp.relief.clamp(0.0, 1.0) * fractal(p, stamp, octaves);
-    rate * outline(p, stamp)
-}
-
 /// The size of the largest spurs and bays of an irregular outline, in brush
-/// radii, and their octaves.
+/// radii.
 const OUTLINE_SCALE: f64 = 1.1;
-const OUTLINE_OCTAVES: u32 = 4;
 
-/// The move of the ground under the brush for a noise of 1 and an
-/// irregularity of 1, and the largest move, in brush radii.
-const OUTLINE_MOVE: f64 = 1.3;
-const OUTLINE_MOST: f64 = 0.6;
+/// The move of the outline for a noise of 1, and the limit that a large move
+/// comes near to, in brush radii.
+const OUTLINE_MOVE: f64 = 2.2;
+const OUTLINE_MOST: f64 = 0.9;
 
-/// The part of the radius that an irregularity of 1 takes away, so that most
-/// spurs stay in the brush circle.
-const OUTLINE_INWARD: f64 = 0.15;
+/// The part of the radius that the outline goes in, so that most spurs stay
+/// in the brush circle.
+const OUTLINE_INWARD: f64 = 0.05;
 
 /// The distance from the center, in brush radii, where the spurs start to
-/// fade out before the brush circle.
-const OUTLINE_FADE: f64 = 0.8;
+/// fade out before the brush circle. The fade is some stamps wide, so a stroke
+/// has no ripples.
+const OUTLINE_FADE: f64 = 0.65;
 
-const OUTLINE_SALTS: [u32; 3] = [0x4d1f_83a7, 0x92c6_0be5, 0x3ba8_71d9];
+const OUTLINE_SALT: u32 = 0x4d1f_83a7;
 
-/// The effect of an irregular uplift stamp at `p`, as a part of the effect of
-/// the brush circle. A noise that is fixed to the world bends the circle, so
-/// the stamps of a stroke agree on each spur and each bay.
-fn outline(p: V3, stamp: &Stamp) -> f64 {
-    if stamp.irregularity <= 0.0 {
-        return 1.0;
-    }
-    let k = dot(p, stamp.center).clamp(-1.0, 1.0).acos() / stamp.radius;
-    let hard = stamp.hardness.clamp(0.0, 0.999);
-    let circle = if k < 1.0 { falloff(k, hard) } else { 0.0 };
-    if circle <= 0.0 {
-        return 0.0;
-    }
-    let irregularity = stamp.irregularity.min(1.0);
-    let noise = OUTLINE_SALTS.map(|salt| {
-        let noise = Stamp {
-            scale: OUTLINE_SCALE * stamp.radius,
-            seed: stamp.seed ^ salt,
-            ridged: false,
-            grain: 0.0,
-            ..*stamp
+/// Below this effect of the brush circle, an irregular stamp has no effect.
+const OUTLINE_LEAST: f64 = 1e-4;
+
+/// How much an irregularity setting bends the outline. A setting of 0.5 gives
+/// 0.5, and a setting of 1 gives 0.75, because a stronger bend cuts a tap
+/// into pieces.
+pub(crate) fn outline_bend(irregularity: f64) -> f64 {
+    let irregularity = irregularity.clamp(0.0, 1.0);
+    irregularity * (1.25 - 0.5 * irregularity)
+}
+
+/// The uplift at one place. It does not follow the center of the brush, so the
+/// stamps of a stroke agree on each massif, each spur, and each bay.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct UpliftRate {
+    /// The rate, as a part of the strength. Its mean is about 1.
+    rate: f64,
+    /// The move of the outline, in radians. It is square to the direction of
+    /// the place.
+    bend: V3,
+}
+
+impl UpliftRate {
+    /// The uplift of `stamp` at a unit direction. `Stamp::relief` sets how much
+    /// the rate changes from place to place.
+    pub(crate) fn new(p: V3, stamp: &Stamp, octaves: u32) -> UpliftRate {
+        let mut found = UpliftRate {
+            rate: 1.0,
+            bend: [0.0; 3],
         };
-        fractal(p, &noise, OUTLINE_OCTAVES)
-    });
-    let across = add(noise, scale(p, -dot(noise, p)));
-    let far = OUTLINE_MOVE * length(across);
-    let by = OUTLINE_MOVE * (OUTLINE_MOST / far.max(OUTLINE_MOST)) * irregularity * stamp.radius;
-    let from = add(add(p, scale(across, by)), scale(stamp.center, -1.0));
-    let bent = length(from) / stamp.radius / (1.0 - OUTLINE_INWARD * irregularity);
-    let bent = bent + (1.0 - bent).max(0.0) * smoothstep(k, OUTLINE_FADE, 1.0);
-    if bent < 1.0 {
-        falloff(bent, hard) / circle
-    } else {
-        0.0
+        if stamp.relief > 0.0 {
+            found.rate += stamp.relief.min(1.0) * fractal(p, stamp, octaves);
+        }
+        let amount = outline_bend(stamp.irregularity);
+        if amount > 0.0 {
+            let (mut sum, mut total) = ([0.0; 3], 0.0);
+            let (mut size, mut weight) = (OUTLINE_SCALE * stamp.radius, 1.0);
+            for octave in 0..octaves {
+                let salt = OUTLINE_SALT ^ (octave + 1).wrapping_mul(0x6d2b_79f5);
+                let v = noise3(p.map(|c| c / size), stamp.seed ^ salt);
+                sum = add(sum, scale(v, weight));
+                total += weight;
+                size *= 0.5;
+                weight *= 0.5;
+            }
+            let across = add(sum, scale(p, -dot(sum, p)));
+            let far = OUTLINE_MOVE * length(across) / total / OUTLINE_MOST;
+            let by = OUTLINE_MOVE / total / (1.0 + far * far).sqrt();
+            found.bend = scale(across, by * amount * stamp.radius);
+        }
+        found
+    }
+
+    /// The rise at the unit direction `p` of this place, as a part of the
+    /// strength times the effect of the brush circle of `stamp`.
+    pub(crate) fn at(&self, p: V3, stamp: &Stamp) -> f64 {
+        let amount = outline_bend(stamp.irregularity);
+        if amount <= 0.0 {
+            return self.rate;
+        }
+        let angle = dot(p, stamp.center).clamp(-1.0, 1.0).acos();
+        let k = angle / stamp.radius;
+        let hard = stamp.hardness.clamp(0.0, 0.999);
+        let circle = if k < 1.0 { falloff(k, hard) } else { 0.0 };
+        if circle < OUTLINE_LEAST {
+            return 0.0;
+        }
+        // The distance from the center to the moved place, from the cosine
+        // rule. A difference of two directions is not exact on the GPU.
+        let chord = 2.0 * (0.5 * angle).sin();
+        let bend = self.bend;
+        let square = chord * chord - 2.0 * dot(stamp.center, bend) + dot(bend, bend);
+        let bent = square.max(0.0).sqrt() / (stamp.radius * (1.0 - OUTLINE_INWARD * amount));
+        if bent >= 1.0 {
+            return 0.0;
+        }
+        let fade = 1.0 - smoothstep(k, OUTLINE_FADE, 1.0);
+        self.rate * falloff(bent, hard) * fade / circle
     }
 }
 

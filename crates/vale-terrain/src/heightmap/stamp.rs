@@ -306,7 +306,8 @@ impl Heightmap {
                         let old = f64::from(old_level);
                         let new = match stamp.mode {
                             Mode::Uplift if stamp.relief > 0.0 || stamp.irregularity > 0.0 => {
-                                let rate = uplift_rate(face_dir(face, fu, fv), stamp, octaves);
+                                let p = face_dir(face, fu, fv);
+                                let rate = UpliftRate::new(p, stamp, octaves).at(p, stamp);
                                 old + amount * stamp.strength * rate
                             }
                             Mode::Raise | Mode::Uplift => old + amount * stamp.strength,

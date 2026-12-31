@@ -23,8 +23,7 @@ use crate::flow::{
     index_corners, index_dir, route_noise, solid_angles,
 };
 use crate::heightmap::{
-    Limits, MAX_BRUSH_RADIUS, Mode, Stamp, TexelRect, brush_rect, falloff, mode_octaves,
-    uplift_rate,
+    Limits, MAX_BRUSH_RADIUS, Mode, Stamp, TexelRect, UpliftRate, brush_rect, falloff, mode_octaves,
 };
 use crate::margin::{reach_window, window_reach};
 use crate::math::{V3, add, dot, normalize};
@@ -1759,7 +1758,7 @@ impl Erosion {
     /// strength raise the texels. The effects of the brushes add up. The
     /// next step has no drop for a cell that only went up.
     pub fn raise(&mut self, brushes: &[ErodeBrush], strength: f64) {
-        self.raise_at(brushes, strength, |_| 1.0);
+        self.raise_at(brushes, strength, |_| (), |(), _, _| 1.0);
     }
 
     /// Raises the cells under the brushes, as uplift stamps with the
@@ -1770,33 +1769,54 @@ impl Erosion {
             return self.raise(brushes, stamp.strength);
         }
         let octaves = mode_octaves(Mode::Uplift, stamp.scale, self.face_size);
-        self.raise_at(brushes, stamp.strength, |p| uplift_rate(p, stamp, octaves));
+        let place = |p| UpliftRate::new(p, stamp, octaves);
+        self.raise_at(brushes, stamp.strength, place, |place, p, brush| {
+            let stamp = Stamp {
+                center: brush.center,
+                radius: brush.radius,
+                hardness: brush.hardness,
+                ..*stamp
+            };
+            place.at(p, &stamp)
+        });
     }
 
-    /// Raises the cells under the brushes by `strength` times `rate` of the
-    /// direction of the cell.
-    fn raise_at(&mut self, brushes: &[ErodeBrush], strength: f64, rate: impl Fn(V3) -> f64 + Sync) {
+    /// Raises the cells under the brushes by `strength` times `rate`, which
+    /// gets the `place` of the direction of the cell, that direction, and the
+    /// brush.
+    fn raise_at<T: Copy + Default + Send>(
+        &mut self,
+        brushes: &[ErodeBrush],
+        strength: f64,
+        place: impl Fn(V3) -> T + Sync,
+        rate: impl Fn(T, V3, &ErodeBrush) -> f64,
+    ) {
         if strength.is_nan() || strength <= 0.0 {
             return;
         }
         let side = self.side;
         let mut rises = Vec::new();
-        self.cells_under(brushes, |_, row, x, weight| {
-            rises.push((row * side + x, weight * strength));
+        self.cells_under(brushes, |brush, row, x, weight| {
+            rises.push((row * side + x, brush, weight * strength));
         });
         // The brushes of a stroke share most of their cells.
-        let mut under: Vec<usize> = rises.iter().map(|&(i, _)| i).collect();
+        let mut under: Vec<usize> = rises.iter().map(|&(i, ..)| i).collect();
         under.sort_unstable();
         under.dedup();
-        let found = par::cells(under.len(), |k| rate(self.cell_dir(under[k])));
-        let mut rates = vec![0.0; self.levels.len()];
-        for (&i, found) in under.iter().zip(found) {
-            rates[i] = found;
+        let found = par::cells(under.len(), |k| {
+            let p = self.cell_dir(under[k]);
+            (p, place(p))
+        });
+        let mut places = vec![0; self.levels.len()];
+        for (k, &i) in under.iter().enumerate() {
+            places[i] = k;
         }
         let limits = self.limits;
-        for (i, rise) in rises {
+        for (i, brush, rise) in rises {
             let old = f64::from(self.heights[i]);
-            let height = limits.apply(old, (old + rise * rates[i]).min(65535.0)) as f32;
+            let (p, place) = found[places[i]];
+            let rise = rise * rate(place, p, &brushes[brush]);
+            let height = limits.apply(old, (old + rise).min(65535.0)) as f32;
             self.heights[i] = height;
             let level = height.round() as u16;
             if level != self.levels[i] {
@@ -4153,6 +4173,56 @@ mod tests {
             flow: 1.0,
         };
         (Erosion::window_alone(&heights), brush)
+    }
+
+    #[test]
+    fn the_cells_rise_as_the_texels_under_irregular_uplift_stamps() {
+        let n = 1024;
+        let mut map = Heightmap::new(n, 20_000);
+        let window = Window::centered(lonlat_to_dir(0.0, 0.0), n, 1, 256);
+        let mut erosion = Erosion::window_alone(&WindowHeights::new(&map, window));
+        let stamp = Stamp {
+            center: lonlat_to_dir(0.0, 0.0),
+            radius: 0.1,
+            hardness: 0.3,
+            flow: 1.0,
+            mode: Mode::Uplift,
+            level: 0,
+            strength: 4000.0,
+            lower: 0.0,
+            talus: 0.0,
+            scale: 0.07,
+            seed: 3,
+            motion: [0.0; 3],
+            ridged: false,
+            invert: false,
+            relief: 1.0,
+            irregularity: 1.0,
+            grain: 0.0,
+            channel: Default::default(),
+            inlet: Default::default(),
+            profile: None,
+            limits: Limits::default(),
+        };
+        let stamps = [0.0, 1.0, 2.0].map(|lon| Stamp {
+            center: lonlat_to_dir(lon, 0.0),
+            ..stamp
+        });
+        let brushes = stamps.map(|stamp| ErodeBrush {
+            center: stamp.center,
+            radius: stamp.radius,
+            hardness: stamp.hardness,
+            flow: stamp.flow,
+        });
+        map.uplift_all(&stamps);
+        // One request has more than one brush and the first stamp.
+        erosion.uplift(&brushes, &stamps[0]);
+        let texels = WindowHeights::new(&map, window);
+        let texels = Erosion::window_alone(&texels).levels;
+        let far = erosion.levels.iter().zip(&texels);
+        let far = far.map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(texels.iter().any(|&level| level > 24_000));
+        assert!(far <= 2, "{far}");
     }
 
     #[test]

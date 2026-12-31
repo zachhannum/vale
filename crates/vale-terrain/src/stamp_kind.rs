@@ -167,7 +167,7 @@ impl StampKind {
     #[cfg(feature = "gpu")]
     pub(crate) fn of_stamp(stamp: &Stamp) -> Option<StampKind> {
         Some(match stamp.mode {
-            Mode::Uplift if stamp.relief > 0.0 => StampKind::Uplift,
+            Mode::Uplift if stamp.relief > 0.0 || stamp.irregularity > 0.0 => StampKind::Uplift,
             Mode::Raise | Mode::Uplift => StampKind::Raise,
             Mode::Lower => StampKind::Lower,
             Mode::Smooth => StampKind::Smooth,

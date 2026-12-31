@@ -204,7 +204,7 @@ fn draw(img: &mut RgbImage, (ox, oy): (u32, u32), half: f64, height: &dyn Fn(f64
         for i in 0..PX {
             let dx = (at(i + 2, j + 1) - at(i, j + 1)) / (2000.0 * px);
             let dy = (at(i + 1, j + 2) - at(i + 1, j)) / (2000.0 * px);
-            let shade = (1.0 - 6.0 * (dx + dy) * -1.0).clamp(0.4, 1.4);
+            let shade = (1.0 + 6.0 * (dx + dy)).clamp(0.4, 1.4);
             let c = tint(at(i + 1, j + 1)).map(|v| (v * shade).min(255.0) as u8);
             img.put_pixel(ox + i as u32, oy + j as u32, Rgb(c));
         }
