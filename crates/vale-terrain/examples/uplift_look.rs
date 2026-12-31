@@ -8,7 +8,8 @@
 //! METHOD is `raise` (no erosion), `stream` (the default erosion of Uplift),
 //! or `particles`. The picture of each seed (1, 2, and 3 if none is given) is
 //! `target/uplift-look/METHOD-SEED.png`. The columns have the circle, an
-//! irregularity of 50, 75, and 100 percent, and real land at the same scale. The top row has one tap that holds the brush in place.
+//! irregularity of 50, 75, and 100 percent, and real land at the same scale.
+//! The top row has one tap that holds the brush in place.
 //! The bottom row has one bent stroke. The radius is 90 km in both rows. The
 //! strokes run on the CPU, with no fine pass and no rock layers. The real
 //! heights are the Terrain Tiles of the AWS Open Data program, and `curl`
@@ -23,8 +24,8 @@ use std::process::Command;
 use image::{Rgb, RgbImage};
 use vale_terrain::math::{V3, lonlat_to_dir};
 use vale_terrain::{
-    ChannelShape, Elevation, ErodeBrush, Erosion, Heightmap, Inlet, Limits, Mode, ParticleSettings,
-    RisingSpec, RisingStroke, Stamp, Window, WindowHeights, talus_levels,
+    ChannelShape, Elevation, ErodeBrush, Erosion, Heightmap, Inlet, Irregularity, Limits, Mode,
+    ParticleSettings, RisingSpec, RisingStroke, Stamp, Window, WindowHeights, talus_levels,
 };
 
 const WORLD_KM: f64 = 6371.0;
@@ -117,7 +118,10 @@ fn paint(method: Method, places: &[V3], irregularity: f64, seed: u32) -> Heightm
         ridged: false,
         invert: false,
         relief: (erosion / 0.5).min(1.0),
-        irregularity,
+        irregularity: Irregularity {
+            amount: irregularity,
+            seed,
+        },
         grain: 0.0,
         channel: ChannelShape::default(),
         inlet: Inlet::default(),

@@ -714,7 +714,7 @@ fn coastline(seed: u32, mut map: Heightmap, kind: InletKind) -> Heightmap {
             ridged: false,
             invert: false,
             relief: detail,
-            irregularity: 0.0,
+            irregularity: Default::default(),
             grain: 0.0,
             channel: ChannelShape::default(),
             inlet,

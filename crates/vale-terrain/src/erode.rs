@@ -1765,7 +1765,7 @@ impl Erosion {
     /// strength and the noise of `stamp` raise the texels. The rest is as for
     /// `raise`.
     pub fn uplift(&mut self, brushes: &[ErodeBrush], stamp: &Stamp) {
-        if stamp.relief <= 0.0 && stamp.irregularity <= 0.0 {
+        if stamp.relief <= 0.0 && stamp.irregularity.amount <= 0.0 {
             return self.raise(brushes, stamp.strength);
         }
         let octaves = mode_octaves(Mode::Uplift, stamp.scale, self.face_size);
@@ -4122,7 +4122,7 @@ mod tests {
             channel: crate::channel::ChannelShape::default(),
             invert: false,
             inlet: crate::Inlet::default(),
-            irregularity: 0.0,
+            irregularity: Default::default(),
             profile: None,
             limits: Limits::default(),
         };
@@ -4197,7 +4197,10 @@ mod tests {
             ridged: false,
             invert: false,
             relief: 1.0,
-            irregularity: 1.0,
+            irregularity: crate::heightmap::Irregularity {
+                amount: 1.0,
+                seed: 5,
+            },
             grain: 0.0,
             channel: Default::default(),
             inlet: Default::default(),

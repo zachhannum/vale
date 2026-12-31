@@ -537,7 +537,7 @@ mod tests {
             grain: 0.0,
             channel: Default::default(),
             inlet: Default::default(),
-            irregularity: 0.0,
+            irregularity: Default::default(),
             profile: None,
             limits: Default::default(),
         };

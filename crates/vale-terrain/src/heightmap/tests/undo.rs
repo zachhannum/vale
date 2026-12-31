@@ -47,8 +47,10 @@ fn an_irregular_uplift_stays_in_the_brush_circle_and_is_equal_for_equal_input() 
         let stamp = Stamp {
             mode: Mode::Uplift,
             hardness: 0.3,
-            irregularity,
-            seed,
+            irregularity: Irregularity {
+                amount: irregularity,
+                seed,
+            },
             ..raise(center, 0.2)
         };
         assert!(stroke(&mut map, stamp));
