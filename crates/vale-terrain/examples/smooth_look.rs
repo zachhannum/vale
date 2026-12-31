@@ -183,6 +183,7 @@ fn main() {
                 grain: 0.0,
                 channel: Default::default(),
                 inlet: Default::default(),
+                irregularity: 0.0,
                 profile: None,
                 limits: Default::default(),
             });

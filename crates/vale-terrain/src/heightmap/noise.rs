@@ -737,7 +737,65 @@ pub const UPLIFT_OCTAVES: u32 = 4;
 /// of its strength. `Stamp::relief` sets how much the rate changes from place
 /// to place. The rate has a mean of about 1.
 pub(crate) fn uplift_rate(p: V3, stamp: &Stamp, octaves: u32) -> f64 {
-    1.0 + stamp.relief.clamp(0.0, 1.0) * fractal(p, stamp, octaves)
+    let rate = 1.0 + stamp.relief.clamp(0.0, 1.0) * fractal(p, stamp, octaves);
+    rate * outline(p, stamp)
+}
+
+/// The size of the largest spurs and bays of an irregular outline, in brush
+/// radii, and their octaves.
+const OUTLINE_SCALE: f64 = 1.1;
+const OUTLINE_OCTAVES: u32 = 4;
+
+/// The move of the ground under the brush for a noise of 1 and an
+/// irregularity of 1, and the largest move, in brush radii.
+const OUTLINE_MOVE: f64 = 1.3;
+const OUTLINE_MOST: f64 = 0.6;
+
+/// The part of the radius that an irregularity of 1 takes away, so that most
+/// spurs stay in the brush circle.
+const OUTLINE_INWARD: f64 = 0.15;
+
+/// The distance from the center, in brush radii, where the spurs start to
+/// fade out before the brush circle.
+const OUTLINE_FADE: f64 = 0.8;
+
+const OUTLINE_SALTS: [u32; 3] = [0x4d1f_83a7, 0x92c6_0be5, 0x3ba8_71d9];
+
+/// The effect of an irregular uplift stamp at `p`, as a part of the effect of
+/// the brush circle. A noise that is fixed to the world bends the circle, so
+/// the stamps of a stroke agree on each spur and each bay.
+fn outline(p: V3, stamp: &Stamp) -> f64 {
+    if stamp.irregularity <= 0.0 {
+        return 1.0;
+    }
+    let k = dot(p, stamp.center).clamp(-1.0, 1.0).acos() / stamp.radius;
+    let hard = stamp.hardness.clamp(0.0, 0.999);
+    let circle = if k < 1.0 { falloff(k, hard) } else { 0.0 };
+    if circle <= 0.0 {
+        return 0.0;
+    }
+    let irregularity = stamp.irregularity.min(1.0);
+    let noise = OUTLINE_SALTS.map(|salt| {
+        let noise = Stamp {
+            scale: OUTLINE_SCALE * stamp.radius,
+            seed: stamp.seed ^ salt,
+            ridged: false,
+            grain: 0.0,
+            ..*stamp
+        };
+        fractal(p, &noise, OUTLINE_OCTAVES)
+    });
+    let across = add(noise, scale(p, -dot(noise, p)));
+    let far = OUTLINE_MOVE * length(across);
+    let by = OUTLINE_MOVE * (OUTLINE_MOST / far.max(OUTLINE_MOST)) * irregularity * stamp.radius;
+    let from = add(add(p, scale(across, by)), scale(stamp.center, -1.0));
+    let bent = length(from) / stamp.radius / (1.0 - OUTLINE_INWARD * irregularity);
+    let bent = bent + (1.0 - bent).max(0.0) * smoothstep(k, OUTLINE_FADE, 1.0);
+    if bent < 1.0 {
+        falloff(bent, hard) / circle
+    } else {
+        0.0
+    }
 }
 
 /// The number of octaves of a stamp of `mode`, as `noise_octaves` gives

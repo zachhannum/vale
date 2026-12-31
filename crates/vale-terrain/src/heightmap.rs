@@ -300,6 +300,9 @@ pub struct Stamp {
     /// `COAST_DETAIL`, or 0 for `COAST_GAIN`. In the uplift mode, the largest
     /// change of the rate of the uplift, as a part of the rate.
     pub relief: f64,
+    /// How far the outline of the uplift mode goes in from the brush circle,
+    /// from 0 to 1. At 0, the outline is the circle.
+    pub irregularity: f64,
     /// The grain of the noise mode. The features of the noise are `1 + grain`
     /// times longer along the great circle of `motion` than across it. With
     /// zero grain or zero motion, the noise has no direction.

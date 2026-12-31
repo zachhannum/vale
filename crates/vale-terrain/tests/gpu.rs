@@ -294,6 +294,7 @@ fn stamp(center: V3, radius: f64, hardness: f64, mode: Mode) -> Stamp {
         channel: vale_terrain::ChannelShape::default(),
         invert: false,
         inlet: vale_terrain::Inlet::default(),
+        irregularity: 0.0,
         profile: None,
         limits: Limits::default(),
     }
@@ -2829,6 +2830,7 @@ fn gpu_coastline_profile_matches_cpu() {
             run(
                 &mut plain,
                 &[Stamp {
+                    irregularity: 0.0,
                     profile: None,
                     ..stamp
                 }; 6],
@@ -2972,6 +2974,7 @@ fn without_inlets(map: &Heightmap, stamp: &Stamp) -> Vec<u16> {
     let mut map = map.snapshot();
     map.stamp(&Stamp {
         inlet: Inlet::default(),
+        irregularity: 0.0,
         profile: None,
         ..*stamp
     });

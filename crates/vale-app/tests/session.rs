@@ -48,6 +48,7 @@ fn paint(map: &mut Heightmap, lon: f64, lat: f64, radius: f64) {
         channel: vale_terrain::ChannelShape::default(),
         invert: false,
         inlet: vale_terrain::Inlet::default(),
+        irregularity: 0.0,
         profile: None,
         limits: Limits::default(),
     });
@@ -292,6 +293,7 @@ fn a_stroke_that_did_not_end_is_not_in_the_file() {
         channel: vale_terrain::ChannelShape::default(),
         invert: false,
         inlet: vale_terrain::Inlet::default(),
+        irregularity: 0.0,
         profile: None,
         limits: Limits::default(),
     });
@@ -637,6 +639,7 @@ fn paint_line(map: &mut Heightmap, from: (f64, f64), to: (f64, f64), radius: f64
             channel: vale_terrain::ChannelShape::default(),
             invert: false,
             inlet: vale_terrain::Inlet::default(),
+            irregularity: 0.0,
             profile: None,
             limits: Limits::default(),
         });
