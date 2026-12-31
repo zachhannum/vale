@@ -14,11 +14,18 @@ use super::*;
 const SPLINE_BEFORE: i64 = 1;
 const SPLINE_AFTER: i64 = 2;
 
+/// The largest distance between two nodes that the GPU takes the mean of in one
+/// pass, in texels. For a larger distance, it first takes the means at this
+/// distance, and then the means of those. The weights of the two passes give
+/// the same mean. The same number as `FINE_STEP` in `stamp/main.wgsl`.
+const FINE_STEP: usize = 8;
+
 /// The width of the filter of a stamp, and its grid of nodes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Blur {
     /// The distance between two nodes, in texels. A node is on each texel
-    /// with a coordinate that is a multiple of it.
+    /// with a coordinate that is a multiple of it. Above `FINE_STEP`, it is a
+    /// multiple of `FINE_STEP`.
     pub step: usize,
     /// The variance of the filter on the nodes, in squared steps.
     pub variance: f64,
@@ -31,7 +38,13 @@ impl Blur {
     /// deviation is about 0.8 times the reach.
     pub fn new(reach: usize) -> Blur {
         let variance = reach.pow(2) as f64 * 2.0 / 3.0;
-        let step = (variance.sqrt() / 2.0).round().max(1.0);
+        let half = variance.sqrt() / 2.0;
+        let fine = FINE_STEP as f64;
+        let step = if half > fine {
+            (half / fine).round() * fine
+        } else {
+            half.round().max(1.0)
+        };
         let mean = (step * step - 1.0) / 6.0;
         let variance = (variance - mean) / (step * step) - 1.0 / 3.0;
         Blur {
@@ -48,6 +61,12 @@ impl Blur {
         let first = [rect.x0, rect.y0].map(|x| node(x) - SPLINE_BEFORE);
         let last = [rect.x1, rect.y1].map(|x| node(x - 1) + SPLINE_AFTER);
         (first, [0, 1].map(|i| (last[i] - first[i] + 1) as usize))
+    }
+
+    /// The number of fine nodes that `nodes` nodes in a row read.
+    #[cfg(feature = "gpu")]
+    pub fn fine_nodes(&self, nodes: usize) -> usize {
+        (nodes + 1) * self.step.div_ceil(FINE_STEP) - 1
     }
 }
 

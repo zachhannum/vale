@@ -10,7 +10,9 @@ pub enum StampKind {
     Raise,
     Lower,
     Smooth,
-    /// The means of the ground on the nodes of the filter of a smooth stamp.
+    /// The means of the ground on the fine nodes of a smooth stamp.
+    SmoothFine,
+    /// The means on the nodes of the filter of a smooth stamp.
     SmoothMean,
     /// The filter on those nodes.
     SmoothBlur,
@@ -44,10 +46,11 @@ pub enum StampKind {
 impl StampKind {
     /// Each kind one time, in the order in which a background queue compiles
     /// them. The kinds of the common brushes come first.
-    pub const ALL: [StampKind; 28] = [
+    pub const ALL: [StampKind; 29] = [
         StampKind::Raise,
         StampKind::Lower,
         StampKind::Smooth,
+        StampKind::SmoothFine,
         StampKind::SmoothMean,
         StampKind::SmoothBlur,
         StampKind::Erode,
@@ -81,6 +84,7 @@ impl StampKind {
             StampKind::Raise => "stamp raise",
             StampKind::Lower => "stamp lower",
             StampKind::Smooth => "stamp smooth",
+            StampKind::SmoothFine => "stamp smooth fine",
             StampKind::SmoothMean => "stamp smooth mean",
             StampKind::SmoothBlur => "stamp smooth blur",
             StampKind::Flatten => "stamp flatten",
@@ -116,7 +120,7 @@ impl StampKind {
         match mode {
             Mode::Raise => &[Raise],
             Mode::Lower => &[Lower],
-            Mode::Smooth => &[SmoothMean, SmoothBlur, Smooth],
+            Mode::Smooth => &[SmoothFine, SmoothMean, SmoothBlur, Smooth],
             Mode::Flatten => &[Flatten],
             Mode::Paint => &[Paint],
             Mode::Terrace => &[Terrace],
@@ -198,6 +202,7 @@ impl StampKind {
             StampKind::Raise => "fs_raise",
             StampKind::Lower => "fs_lower",
             StampKind::Smooth => "fs_smooth",
+            StampKind::SmoothFine => "fs_smooth_fine",
             StampKind::SmoothMean => "fs_smooth_mean",
             StampKind::SmoothBlur => "fs_smooth_blur",
             StampKind::Flatten => "fs_flatten",
@@ -235,8 +240,8 @@ mod tests {
 
     #[test]
     fn all_holds_each_kind_once() {
-        // The kinds are the numbers from 0, so 28 different kinds are all
-        // kinds when the last one has the number 27.
+        // The kinds are the numbers from 0, so 29 different kinds are all
+        // kinds when the last one has the number 28.
         let kinds: HashSet<_> = StampKind::ALL.into_iter().collect();
         assert_eq!(kinds.len(), StampKind::ALL.len());
         assert_eq!(StampKind::Uplift as usize + 1, StampKind::ALL.len());

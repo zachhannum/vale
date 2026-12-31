@@ -535,21 +535,28 @@ struct Scratch {
     size: [usize; 2],
 }
 
-/// The nodes of a smooth stamp: the means of the ground, then the filtered
-/// means.
+/// The nodes of a smooth stamp: the fine means of the ground, the means, and
+/// the filtered means.
 struct Nodes {
-    views: [wgpu::TextureView; 2],
-    groups: [wgpu::BindGroup; 2],
+    /// The number of fine nodes along one side.
+    fine: u32,
+    views: [wgpu::TextureView; 3],
+    groups: [wgpu::BindGroup; 3],
 }
 
 impl Nodes {
-    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> Nodes {
-        let views = ["smooth means", "smooth levels"].map(|label| {
+    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, fine: u32) -> Nodes {
+        let views = [
+            ("smooth fine means", fine),
+            ("smooth means", MAX_NODES),
+            ("smooth levels", MAX_NODES),
+        ]
+        .map(|(label, side)| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d {
-                    width: MAX_NODES,
-                    height: MAX_NODES,
+                    width: side,
+                    height: side,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
@@ -562,7 +569,7 @@ impl Nodes {
             });
             texture.create_view(&wgpu::TextureViewDescriptor::default())
         });
-        let groups = [0, 1].map(|i| {
+        let groups = [0, 1, 2].map(|i| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("smooth nodes"),
                 layout,
@@ -572,7 +579,15 @@ impl Nodes {
                 }],
             })
         });
-        Nodes { views, groups }
+        Nodes {
+            fine,
+            views,
+            groups,
+        }
+    }
+
+    fn memory_bytes(&self) -> usize {
+        (self.fine.pow(2) + 2 * MAX_NODES.pow(2)) as usize * size_of::<u32>()
     }
 }
 
@@ -1046,8 +1061,7 @@ impl GpuHeightmap {
         let scratch = state.scratch.iter().flatten();
         let scratch: usize = scratch.map(|s| s.size[0] * s.size[1]).sum();
         let staging = state.staging.as_ref().map_or(0, |_| self.tile * self.tile);
-        let nodes = 2 * MAX_NODES.pow(2) as usize * size_of::<u32>();
-        let nodes = state.nodes.as_ref().map_or(0, |_| nodes);
+        let nodes = state.nodes.as_ref().map_or(0, Nodes::memory_bytes);
         state.pool.memory_bytes() + (scratch + staging) * size_of::<u16>() + nodes
     }
 
@@ -1679,7 +1693,7 @@ impl GpuHeightmap {
         pass.set_bind_group(1, state.pool.bind_group(), &[]);
         if kind == StampKind::Smooth {
             let nodes = state.nodes.as_ref().expect("the nodes come first");
-            pass.set_bind_group(2, &nodes.groups[1], &[]);
+            pass.set_bind_group(2, &nodes.groups[2], &[]);
         }
         let skip = self.skip_draws.load(Ordering::Relaxed);
         let width = if skip { 0 } else { size.width };
@@ -1687,7 +1701,7 @@ impl GpuHeightmap {
         pass.draw(0..3, 0..1);
     }
 
-    /// Adds the two passes to `enc` that make the nodes of a smooth stamp for
+    /// Adds the passes to `enc` that make the nodes of a smooth stamp for
     /// a rectangle of one face. `offset` is the place of the uniforms.
     fn draw_nodes(
         &self,
@@ -1697,14 +1711,27 @@ impl GpuHeightmap {
         blur: &Blur,
         offset: u32,
     ) {
-        let nodes = (state.nodes)
-            .get_or_insert_with(|| Nodes::new(&self.device, self.pipelines.nodes_layout()));
-        let size = blur.nodes(rect).1.map(|size| size as u32);
-        let means = size.map(|size| size + 2 * blur.taps as u32);
-        assert!(means.iter().all(|&size| size <= MAX_NODES), "{means:?}");
+        let size = blur.nodes(rect).1;
+        let means = size.map(|size| size + 2 * blur.taps);
+        assert!(
+            means.iter().all(|&size| size <= MAX_NODES as usize),
+            "{means:?}"
+        );
+        let fine = means.map(|means| blur.fine_nodes(means));
+        let side = (fine[0].max(fine[1]) as u32).next_multiple_of(MAX_NODES);
+        // Pressure changes the radius in a stroke, so the texture only grows.
+        if state.nodes.as_ref().is_none_or(|nodes| nodes.fine < side) {
+            let layout = self.pipelines.nodes_layout();
+            state.nodes = Some(Nodes::new(&self.device, layout, side));
+        }
+        let nodes = state.nodes.as_ref().expect("the nodes are set");
         let group = self.bind().group.clone();
-        let kinds = [StampKind::SmoothMean, StampKind::SmoothBlur];
-        for (i, (kind, size)) in kinds.into_iter().zip([means, size]).enumerate() {
+        let kinds = [
+            (StampKind::SmoothFine, fine),
+            (StampKind::SmoothMean, means),
+            (StampKind::SmoothBlur, size),
+        ];
+        for (i, (kind, size)) in kinds.into_iter().enumerate() {
             let name = pass_name(kind);
             let time = vale_gpu_time::pass(&self.device, name);
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1726,10 +1753,10 @@ impl GpuHeightmap {
             pass.set_pipeline(self.pipelines.get(kind));
             pass.set_bind_group(0, &group, &[offset, 0, 0]);
             pass.set_bind_group(1, state.pool.bind_group(), &[]);
-            if kind == StampKind::SmoothBlur {
-                pass.set_bind_group(2, &nodes.groups[0], &[]);
+            if i > 0 {
+                pass.set_bind_group(2, &nodes.groups[i - 1], &[]);
             }
-            pass.set_scissor_rect(0, 0, size[0], size[1]);
+            pass.set_scissor_rect(0, 0, size[0] as u32, size[1] as u32);
             pass.draw(0..3, 0..1);
         }
     }

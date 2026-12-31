@@ -159,8 +159,8 @@ const WARP_MARGIN = 3.0;
 // The same levels on the cells of the window.
 @group(0) @binding(6) var window_fills: texture_2d<u32>;
 
-// The nodes that a pass of a smooth stamp reads: the means, or the filtered
-// means. Each texel has the bits of a 32-bit float.
+// The nodes that a pass of a smooth stamp reads: the fine means, the means,
+// or the filtered means. Each texel has the bits of a 32-bit float.
 @group(2) @binding(0) var smooth_levels: texture_2d<u32>;
 
 // The curve of one river node, as in `ChannelLines::to_gpu`.

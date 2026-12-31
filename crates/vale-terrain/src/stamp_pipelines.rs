@@ -164,11 +164,13 @@ impl StampPipelines {
 impl Shared {
     fn make_pipeline(&self, shader: &wgpu::ShaderModule, kind: StampKind) -> wgpu::RenderPipeline {
         let layout = match kind {
-            StampKind::Smooth | StampKind::SmoothBlur => &self.nodes_pipeline_layout,
+            StampKind::Smooth | StampKind::SmoothMean | StampKind::SmoothBlur => {
+                &self.nodes_pipeline_layout
+            }
             _ => &self.pipeline_layout,
         };
         let format = match kind {
-            StampKind::SmoothMean | StampKind::SmoothBlur => NODE_FORMAT,
+            StampKind::SmoothFine | StampKind::SmoothMean | StampKind::SmoothBlur => NODE_FORMAT,
             _ => FORMAT,
         };
         (self.make)(
@@ -324,10 +326,17 @@ mod tests {
         ("fill_at", &[StampKind::Deposit]),
         ("fractal", &[StampKind::Noise, StampKind::Uplift]),
         ("smooth_change", &[StampKind::Smooth]),
-        ("node", &[StampKind::Smooth, StampKind::SmoothBlur]),
+        (
+            "node",
+            &[
+                StampKind::Smooth,
+                StampKind::SmoothMean,
+                StampKind::SmoothBlur,
+            ],
+        ),
         ("terrace_change", &[StampKind::Terrace]),
         ("shape_change", &[StampKind::Shape]),
-        ("level_before", &[StampKind::SmoothMean, StampKind::Shape]),
+        ("level_before", &[StampKind::SmoothFine, StampKind::Shape]),
         ("ridge_level", &[StampKind::OceanRidge]),
         ("ridge_noise", &[StampKind::OceanRidge]),
         ("range_level", &[StampKind::Range]),

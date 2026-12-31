@@ -129,12 +129,22 @@ fn node_bits(value: f32) -> vec4<u32> {
     return vec4<u32>(bitcast<u32>(value), 0u, 0u, 0u);
 }
 
-// The mean of the texels around a node. The sum holds only the differences
-// from the level of the node, so it keeps its digits.
+// The same number as `FINE_STEP` in `heightmap/blur.rs`.
+const FINE_STEP = 8;
+
+// The number of fine nodes from one node to the next.
+fn fine_count() -> i32 {
+    return max(i32(group.smooth_step) / FINE_STEP, 1);
+}
+
+// The mean of the texels around a fine node. The sum holds only the
+// differences from the level of the node, so it keeps its digits.
 @fragment
-fn fs_smooth_mean(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
-    let step = i32(group.smooth_step);
-    let at = (node_at(position) + group.smooth_nodes - group.smooth_taps) * step;
+fn fs_smooth_fine(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let count = fine_count();
+    let step = i32(group.smooth_step) / count;
+    let first = (group.smooth_nodes - group.smooth_taps) * count - (count - 1);
+    let at = (first + node_at(position)) * step;
     let middle = level_before(at);
     var sum = 0.0;
     for (var j = 1 - step; j < step; j++) {
@@ -142,9 +152,26 @@ fn fs_smooth_mean(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u
         for (var i = 1 - step; i < step; i++) {
             row += f32(step - abs(i)) * (level_before(at + vec2<i32>(i, j)) - middle);
         }
-        sum += f32(step - abs(j)) * (row / f32(step * step));
+        sum += f32(step - abs(j)) * row;
     }
-    return node_bits(middle + sum / f32(step * step));
+    return node_bits(middle + sum / f32(step * step * step * step));
+}
+
+// The mean of the fine nodes around a node.
+@fragment
+fn fs_smooth_mean(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let count = fine_count();
+    let at = node_at(position) * count + count - 1;
+    let middle = node(at);
+    var sum = 0.0;
+    for (var j = 1 - count; j < count; j++) {
+        var row = 0.0;
+        for (var i = 1 - count; i < count; i++) {
+            row += f32(count - abs(i)) * (node(at + vec2<i32>(i, j)) - middle);
+        }
+        sum += f32(count - abs(j)) * (row / f32(count * count));
+    }
+    return node_bits(middle + sum / f32(count * count));
 }
 
 // The filter on the means.
