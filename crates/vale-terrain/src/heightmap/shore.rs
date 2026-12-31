@@ -50,8 +50,10 @@ pub struct ShoreTile {
 #[derive(Clone, Debug)]
 pub struct ShoreField {
     /// The number of texels along one side of a tile.
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
     pub(crate) tile: usize,
     /// The number of tiles along one side of a face.
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
     pub(crate) per_side: usize,
     /// The largest distance of the field, in radians.
     pub(crate) limit: f64,

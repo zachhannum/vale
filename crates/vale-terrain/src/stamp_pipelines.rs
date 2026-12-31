@@ -322,6 +322,7 @@ mod tests {
         ("inlet_cut", &[StampKind::Coastline]),
         ("land_level", &[StampKind::Land]),
         ("coast_level", &[StampKind::Coastline]),
+        ("coast_step", &[StampKind::Coastline]),
         ("shore_at", &[StampKind::Coastline]),
         ("drop_at", &[StampKind::Erode]),
         ("channel_drop", &[StampKind::Erode]),

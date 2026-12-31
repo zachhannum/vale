@@ -93,9 +93,13 @@
 //! of 1,200 m,
 //! next to western Norway, and `fjordbase` is that coast before the stroke.
 //! The coasts have the rivers of the app: a channel map and a window of
-//! small rivers. The variables `SEA_LOOK_BAND` and `SEA_LOOK_FEATURE` set
-//! the largest change in meters and the largest feature in kilometers. The
-//! variables `SEA_LOOK_INLET_WIDTH`, `SEA_LOOK_INLET_DEPTH`, and
+//! small rivers. The variable `SEA_LOOK_MOVE` sets the largest move of the
+//! shore, 30 km if it is not set, and `SEA_LOOK_RADIUS` sets the brush
+//! radius, both in kilometers. The variable `SEA_LOOK_FEATURE` sets the
+//! largest feature in kilometers. If it is not set, the feature follows the
+//! brush radius, as in the app. The variable `SEA_LOOK_SLOPE` sets the slope
+//! of the coast in meters per kilometer, and `SEA_LOOK_FLOW` sets the flow of
+//! each stamp, 0.3 if it is not set, as for a mouse in the app. The variables `SEA_LOOK_INLET_WIDTH`, `SEA_LOOK_INLET_DEPTH`, and
 //! `SEA_LOOK_INLET_REACH` set the width of the inlets in kilometers, and
 //! their depth and reach in meters. The variable `SEA_LOOK_DETAIL` sets the
 //! weight of each octave of the noise as a part of the octave before it.
@@ -165,6 +169,8 @@ const CHAIN_CELL_M: f64 = 6020.0;
 const SIZE: usize = 512;
 const HARDNESS: f64 = 0.3;
 const FLOW: f64 = 1.0;
+/// The flow of a stamp of the Coastline mode that a mouse paints in the app.
+const COAST_FLOW: f64 = 0.3;
 /// The erosion setting of the app.
 const EROSION: f64 = 0.5;
 /// The spacing of the stamps of the stamp modes, as a part of the radius.
@@ -643,16 +649,16 @@ fn slope_coast_map(shape: &CoastShape) -> Heightmap {
 }
 
 /// One stroke of the Coastline mode along the coast of `slope_coast_map`,
-/// with inlets of a kind. The variables `SEA_LOOK_BAND` and
-/// `SEA_LOOK_FEATURE` set the largest change in meters, 300 if not set, and
-/// the largest feature in kilometers, 80 if not set. The variables
+/// with inlets of a kind. The variables `SEA_LOOK_MOVE`,
+/// `SEA_LOOK_RADIUS`, and `SEA_LOOK_FEATURE` set the largest move of the
+/// shore, the brush radius, and the largest feature in kilometers. The variables
 /// `SEA_LOOK_INLET_WIDTH`, `SEA_LOOK_INLET_DEPTH`, and `SEA_LOOK_INLET_REACH`
 /// set the width of the inlets in kilometers and their depth and reach in
 /// meters, with the defaults of the kind if not set.
 fn coastline(seed: u32, mut map: Heightmap, kind: InletKind) -> Heightmap {
     let var =
         |name: &str, default: f64| std::env::var(name).map_or(default, |v| v.parse().unwrap());
-    let move_km = var("SEA_LOOK_MOVE", 20.0);
+    let move_km = var("SEA_LOOK_MOVE", 30.0);
     let brush_km = var("SEA_LOOK_RADIUS", BRUSH_KM);
     let feature_km = var("SEA_LOOK_FEATURE", (0.4 * brush_km).max(move_km));
     let detail = var("SEA_LOOK_DETAIL", 0.0);
@@ -681,7 +687,7 @@ fn coastline(seed: u32, mut map: Heightmap, kind: InletKind) -> Heightmap {
             center,
             radius,
             hardness: HARDNESS,
-            flow: FLOW,
+            flow: env_or("SEA_LOOK_FLOW", COAST_FLOW),
             mode: Mode::Coastline,
             level: 0,
             strength: move_km / KM,

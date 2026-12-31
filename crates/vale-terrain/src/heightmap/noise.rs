@@ -263,6 +263,27 @@ pub(crate) fn coast_level(start: f64, sea: f64, shore: Option<Shore>, shift: f64
     }
 }
 
+/// The largest ratio between the slopes of the land and of the sea floor in
+/// `coast_step`.
+const COAST_RATIO: f64 = 100.0;
+
+/// The level of a texel at `old` after a stamp takes `part` of the way to
+/// `target`. The way is in distances from the shore, from the mean slopes of
+/// `shore`. So a part of the way moves the shore by that part, also where a
+/// deep sea floor is next to low land.
+pub(crate) fn coast_step(old: f64, target: f64, sea: f64, shore: Option<Shore>, part: f64) -> f64 {
+    let ratio = match shore {
+        Some(shore) if shore.land > 0.0 && shore.sea > 0.0 => {
+            (shore.land / shore.sea).clamp(1.0 / COAST_RATIO, COAST_RATIO)
+        }
+        _ => 1.0,
+    };
+    let way = |level: f64| (level - sea) * if level < sea { ratio } else { 1.0 };
+    let (from, to) = (way(old), way(target));
+    let at = from + (to - from) * part;
+    sea + if at < 0.0 { at / ratio } else { at }
+}
+
 /// The curves of `lines` that can have an inlet at a texel in `bin`: those
 /// near the bins of the `inlet_ring` around it. `texel` is the angle of one
 /// texel step.

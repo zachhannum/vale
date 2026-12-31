@@ -647,6 +647,24 @@ fn coast_level(start: f32, shore: vec4<f32>, shift: f32) -> f32 {
     return sea + select(min(level, -1.0), max(level, 0.0), new_distance > 0.0);
 }
 
+// The largest ratio between the slopes of the land and of the sea floor in
+// `coast_step`.
+const COAST_RATIO = 100.0;
+
+// The level of a texel at `old` after a stamp takes `part` of the way to
+// `goal`, as in `coast_step`.
+fn coast_step(old: f32, goal: f32, shore: vec4<f32>, part: f32) -> f32 {
+    let sea = f32(group.sea);
+    var ratio = 1.0;
+    if shore.y > 0.0 && shore.z > 0.0 {
+        ratio = clamp(shore.y / shore.z, 1.0 / COAST_RATIO, COAST_RATIO);
+    }
+    let first = (old - sea) * select(1.0, ratio, old < sea);
+    let last = (goal - sea) * select(1.0, ratio, goal < sea);
+    let at = first + (last - first) * part;
+    return sea + select(at, at / ratio, at < 0.0);
+}
+
 // The change of a coastline stamp. The target is that of `coast_target`, from
 // the level at the start of the stroke. `lines` is the result of `lines_at`,
 // `shore` is that of `shore_at`, and `p` is the direction of the texel.
@@ -674,7 +692,7 @@ fn coastline_change(
     } else {
         goal = coast_level(start, shore, size * part);
     }
-    return (goal - old) * min(amount, 1.0);
+    return coast_step(old, goal, shore, min(amount, 1.0)) - old;
 }
 
 @fragment

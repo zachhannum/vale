@@ -94,6 +94,46 @@ fn a_coastline_stamp_moves_the_shore_by_a_distance_at_any_slope() {
 }
 
 #[test]
+fn a_light_stroke_moves_the_shore_as_far_beside_a_deep_sea_floor() {
+    let n = 256;
+    let e = Elevation::default();
+    let sea = e.sea_level() as u16;
+    let place = (10.0, 10.0);
+    let stamp = Stamp {
+        flow: 0.3,
+        ..coast_stamp(n, lonlat_to_dir(place.0, place.1))
+    };
+    let shores = [1.0, 40.0].map(|deep| {
+        let mut map = sloped_coast(n, place, 4.0);
+        let plan = map.stamp_plan(&stamp);
+        for (face, x, y) in plan_texels(&plan) {
+            let level = map.texel(face, x, y);
+            if level < sea {
+                let depth = f64::from(sea - level) * deep;
+                map.set(face, x, y, (f64::from(sea) - depth).max(0.0) as u16);
+            }
+        }
+        map.begin_stroke();
+        for _ in 0..4 {
+            map.stamp(&stamp);
+        }
+        let texels = plan_texels(&plan).into_iter();
+        let shore: Vec<bool> = texels.map(|(f, x, y)| map.texel(f, x, y) >= sea).collect();
+        shore
+    });
+    let count = shores[0]
+        .iter()
+        .zip(&shores[1])
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(
+        count * 50 < shores[0].len(),
+        "{count} of {}",
+        shores[0].len()
+    );
+}
+
+#[test]
 fn the_shore_field_has_the_distance_to_the_nearest_shore_across_a_face_edge() {
     let n = 128;
     let step = FRAC_PI_2 / n as f64;
@@ -250,7 +290,8 @@ fn a_coastline_stamp_with_inlets_moves_each_texel_to_its_target() {
         for (i, target) in targets {
             let amount = falloff.texel(i % n, i / n, &map.flat).unwrap_or(0.0);
             let old = f64::from(before[i]);
-            let expected = (old + (target - old) * amount.min(1.0)).round();
+            let shore = shore_of(&map, &plan, 0, i % n, i / n);
+            let expected = coast_step(old, target, sea, shore, amount.min(1.0)).round();
             assert_eq!(f64::from(after[i]), expected, "{kind:?} {i}");
             cut += usize::from(old > sea && f64::from(after[i]) < sea);
         }

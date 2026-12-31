@@ -391,7 +391,7 @@ impl Heightmap {
                                 let target = coast_target(
                                     start, sea, value, shore, stamp, lines, p, cut.texel,
                                 );
-                                old + (target - old) * amount.min(1.0)
+                                coast_step(old, target, sea, shore, amount.min(1.0))
                             }
                             Mode::Carve => {
                                 let rate = amount * stamp.strength;
