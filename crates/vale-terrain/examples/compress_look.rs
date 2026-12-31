@@ -11,8 +11,17 @@
 //! the area: gray before and red after. The area is a disk of 220 km radius.
 //! The variables set the settings: `TARGET` in meters (1500), `FEATHER` in
 //! km (50), and `SEED` for the ground (1). `OUT` sets the path.
+//!
+//! With the variable `SEA` set, the ground is the real sea floor of three
+//! GEBCO regions, with a target below sea level for each: the Mid-Atlantic
+//! Ridge, the seamounts near the East Pacific Rise, and the Manihiki
+//! Plateau. The picture is `target/compress-look/sea.png`, with one row for
+//! each region and curve (50 if none is given). The GEBCO regions go to
+//! `target/gebco/look`, and `curl` fetches each region that is not there
+//! yet.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use image::{Rgb, RgbImage};
 use vale_terrain::math::{V3, dir_to_lonlat, lonlat_to_dir};
@@ -24,6 +33,22 @@ const N: usize = 4096;
 const HALF_KM: f64 = 330.0;
 const RADIUS_KM: f64 = 220.0;
 const PX: usize = 440;
+/// The GEBCO regions: the name, the center as a longitude and a latitude,
+/// and the target in meters.
+const REGIONS: [(&str, f64, f64, f64); 3] = [
+    ("mar", -45.0, 26.5, -3000.0),
+    ("epr", -105.35, 11.6, -2500.0),
+    ("manihiki", -161.0, -11.0, -4000.0),
+];
+
+/// The ground of a picture, its target, and the heights at the top and the
+/// bottom of its profile, in meters.
+struct Scene {
+    map: Heightmap,
+    target_m: f64,
+    top: f64,
+    floor: f64,
+}
 
 fn var(key: &str, default: f64) -> f64 {
     std::env::var(key)
@@ -95,7 +120,11 @@ fn at(map: &Heightmap, e: &Elevation, x: f64, y: f64) -> f64 {
     e.meters(map.get(face, tx as i64, ty as i64))
 }
 
-fn tint(m: f64) -> [f64; 3] {
+fn tint(m: f64, sea: bool) -> [f64; 3] {
+    if m < 0.0 && sea {
+        let t = ((m + 6000.0) / 6000.0).clamp(0.0, 1.0);
+        return [30.0 + 140.0 * t, 60.0 + 140.0 * t, 130.0 + 100.0 * t];
+    }
     if m < 0.0 {
         return [170.0, 200.0, 230.0];
     }
@@ -117,7 +146,7 @@ fn tint(m: f64) -> [f64; 3] {
 }
 
 /// Draws the ground with a tint and a hillshade from the northwest.
-fn draw(img: &mut RgbImage, map: &Heightmap, e: &Elevation, ox: u32, oy: u32) {
+fn draw(img: &mut RgbImage, map: &Heightmap, e: &Elevation, (ox, oy): (u32, u32), sea: bool) {
     let px_km = 2.0 * HALF_KM / PX as f64;
     let h = |i: usize, j: usize| {
         at(
@@ -135,7 +164,7 @@ fn draw(img: &mut RgbImage, map: &Heightmap, e: &Elevation, ox: u32, oy: u32) {
             let dy =
                 (h(i, (j + 1).min(PX - 1)) - h(i, j.saturating_sub(1))) / (2.0 * px_km * 1000.0);
             let shade = (1.0 - 6.0 * (dx - dy)).clamp(0.3, 1.5);
-            let mut c = tint(m).map(|v| (v * shade).min(255.0));
+            let mut c = tint(m, sea).map(|v| (v * shade).min(255.0));
             let (x, y) = (-HALF_KM + i as f64 * px_km, HALF_KM - j as f64 * px_km);
             if (x.hypot(y) - RADIUS_KM).abs() < px_km * 0.7 {
                 c = [0.0; 3];
@@ -146,34 +175,26 @@ fn draw(img: &mut RgbImage, map: &Heightmap, e: &Elevation, ox: u32, oy: u32) {
 }
 
 /// Draws the profile across the middle, from west to east.
-fn profile(
-    img: &mut RgbImage,
-    before: &Heightmap,
-    after: &Heightmap,
-    e: &Elevation,
-    o: (u32, u32),
-) {
-    let top = 4500.0;
-    let floor = -500.0;
+fn profile(img: &mut RgbImage, scene: &Scene, after: &Heightmap, e: &Elevation, o: (u32, u32)) {
+    let (top, floor) = (scene.top, scene.floor);
     let y_of = |m: f64| ((top - m) / (top - floor) * (PX - 1) as f64).clamp(0.0, (PX - 1) as f64);
     for j in 0..PX {
         for i in 0..PX {
             img.put_pixel(o.0 + i as u32, o.1 + j as u32, Rgb([255, 255, 255]));
         }
     }
-    for m in [0.0, 1000.0, 2000.0, 3000.0, 4000.0] {
-        let j = y_of(m) as u32;
+    for k in (floor / 1000.0).ceil() as i32..=(top / 1000.0).floor() as i32 {
+        let j = y_of(1000.0 * f64::from(k)) as u32;
         for i in 0..PX as u32 {
             img.put_pixel(o.0 + i, o.1 + j, Rgb([220, 220, 220]));
         }
     }
-    let target = var("TARGET", 1500.0);
-    let j = y_of(target) as u32;
+    let j = y_of(scene.target_m) as u32;
     for i in (0..PX as u32).step_by(4) {
         img.put_pixel(o.0 + i, o.1 + j, Rgb([40, 120, 220]));
     }
     let px_km = 2.0 * HALF_KM / PX as f64;
-    for (map, c) in [(before, [120, 120, 120]), (after, [220, 30, 30])] {
+    for (map, c) in [(&scene.map, [120, 120, 120]), (after, [220, 30, 30])] {
         for i in 0..PX {
             let x = -HALF_KM + (i as f64 + 0.5) * px_km;
             let j = y_of(at(map, e, x, 30.0)) as u32;
@@ -184,32 +205,115 @@ fn profile(
     }
 }
 
-/// The heightmap of the ground of `ground_m`.
-fn ground(e: &Elevation, seed: u32) -> Heightmap {
+/// The heightmap of the ground of `ground_m`, a function of a place in km.
+fn ground(e: &Elevation, ground_m: impl Fn(f64, f64) -> f64) -> Heightmap {
     let mut map = Heightmap::new(N, e.level(0.0));
     let half = (deg(HALF_KM * 1.2).to_radians() * N as f64 * 0.75) as usize;
     for y in N / 2 - half..N / 2 + half {
         for x in N / 2 - half..N / 2 + half {
             let (kx, ky) = km(map.texel_dir(0, x, y));
-            map.set(0, x, y, e.level(ground_m(kx, ky, seed)));
+            map.set(0, x, y, e.level(ground_m(kx, ky)));
         }
     }
     map
 }
 
+/// The sea floor of a GEBCO region around a center, with its center at the
+/// middle of face 0.
+fn sea_floor(e: &Elevation, name: &str, lon: f64, lat: f64) -> Heightmap {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/gebco/look")
+        .join(format!("{name}.asc"));
+    let stretch = lat.to_radians().cos();
+    if !path.exists() {
+        fetch(&path, lon, lat, stretch);
+    }
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut lines = text.lines();
+    let head: std::collections::HashMap<String, f64> = (lines.by_ref().take(6))
+        .map(|line| {
+            let (key, value) = line.split_once(char::is_whitespace).unwrap();
+            (key.to_lowercase(), value.trim().parse().unwrap())
+        })
+        .collect();
+    let rows: Vec<Vec<f64>> = lines
+        .map(|l| l.split_whitespace().map(|v| v.parse().unwrap()).collect())
+        .collect();
+    let (nc, nr) = (rows[0].len(), rows.len());
+    // The rows of the file run from north to south, with square cells.
+    let cell = head["cellsize"];
+    ground(e, |x, y| {
+        let i = nc as f64 / 2.0 + deg(x) / stretch / cell;
+        let j = nr as f64 / 2.0 - deg(y) / cell;
+        let (i, j) = (i.clamp(0.0, nc as f64 - 1.0), j.clamp(0.0, nr as f64 - 1.0));
+        let (i0, j0) = (i as usize, j as usize);
+        let (i1, j1) = ((i0 + 1).min(nc - 1), (j0 + 1).min(nr - 1));
+        let (u, v) = (i.fract(), j.fract());
+        let north = rows[j0][i0] * (1.0 - u) + rows[j0][i1] * u;
+        let south = rows[j1][i0] * (1.0 - u) + rows[j1][i1] * u;
+        north * (1.0 - v) + south * v
+    })
+}
+
+/// Fetches the GEBCO 2020 grid around a center to `path`, with the cells
+/// and the size that the example `sea_look` uses.
+fn fetch(path: &Path, lon: f64, lat: f64, stretch: f64) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let half = 4.25;
+    let half_lon = 0.51 * 512.0 * 0.0125 / stretch;
+    let url = format!(
+        "https://coastwatch.pfeg.noaa.gov/erddap/griddap/GEBCO_2020.esriAscii?\
+         elevation%5B({:.3}):3:({:.3})%5D%5B({:.3}):3:({:.3})%5D",
+        lat - half,
+        lat + half,
+        lon - half_lon,
+        lon + half_lon
+    );
+    eprintln!("fetching {url}");
+    let part = path.with_extension("part");
+    let status = Command::new("curl")
+        .args(["-sSf", "--connect-timeout", "30", "-m", "600", "-o"])
+        .arg(&part)
+        .arg(&url)
+        .status()
+        .expect("curl");
+    assert!(status.success(), "the fetch failed");
+    std::fs::rename(&part, path).unwrap();
+}
+
 fn main() {
-    let curves: Vec<f64> = std::env::args()
+    let sea = std::env::var("SEA").is_ok();
+    let mut curves: Vec<f64> = std::env::args()
         .skip(1)
         .filter_map(|a| a.parse().ok())
         .collect();
-    let curves = if curves.is_empty() {
-        vec![0.0, 50.0, 100.0]
-    } else {
-        curves
-    };
-    let seed = var("SEED", 1.0) as u32;
+    if curves.is_empty() {
+        curves = if sea {
+            vec![50.0]
+        } else {
+            vec![0.0, 50.0, 100.0]
+        };
+    }
     let e = Elevation::default();
-    let map = ground(&e, seed);
+    let scenes: Vec<Scene> = if sea {
+        REGIONS
+            .iter()
+            .map(|&(name, lon, lat, target_m)| Scene {
+                map: sea_floor(&e, name, lon, lat),
+                target_m: var("TARGET", target_m),
+                top: 0.0,
+                floor: -6000.0,
+            })
+            .collect()
+    } else {
+        let seed = var("SEED", 1.0) as u32;
+        vec![Scene {
+            map: ground(&e, |x, y| ground_m(x, y, seed)),
+            target_m: var("TARGET", 1500.0),
+            top: 4500.0,
+            floor: -500.0,
+        }]
+    };
     let ring: Vec<V3> = (0..96)
         .map(|k| {
             let a = std::f64::consts::TAU * k as f64 / 96.0;
@@ -217,37 +321,42 @@ fn main() {
         })
         .collect();
     let gap = 8u32;
+    let px = PX as u32;
     let mut img = RgbImage::from_pixel(
-        4 * gap + 3 * PX as u32,
-        gap + curves.len() as u32 * (PX as u32 + gap),
+        4 * gap + 3 * px,
+        gap + (scenes.len() * curves.len()) as u32 * (px + gap),
         Rgb([60, 60, 60]),
     );
-    for (row, &curve) in curves.iter().enumerate() {
+    let rows = scenes
+        .iter()
+        .flat_map(|s| curves.iter().map(move |c| (s, c)));
+    for (row, (scene, &curve)) in rows.enumerate() {
         let c = Compress::new(
             CompressArea {
                 rings: vec![ring.clone()],
                 anchor: dir(0.0, 0.0),
-                target_m: var("TARGET", 1500.0),
+                target_m: scene.target_m,
                 world_km: WORLD_KM,
                 limits: Limits::default(),
                 curve: curve / 100.0,
                 feather_km: var("FEATHER", 50.0),
             },
-            &map,
+            &scene.map,
         );
-        let mut after = ground(&e, seed);
+        let mut after = scene.map.snapshot();
         after.begin_stroke();
         after.compress(&c, None);
         after.end_stroke();
-        let oy = gap + row as u32 * (PX as u32 + gap);
-        draw(&mut img, &map, &e, gap, oy);
-        draw(&mut img, &after, &e, 2 * gap + PX as u32, oy);
-        profile(&mut img, &map, &after, &e, (3 * gap + 2 * PX as u32, oy));
+        let oy = gap + row as u32 * (px + gap);
+        draw(&mut img, &scene.map, &e, (gap, oy), sea);
+        draw(&mut img, &after, &e, (2 * gap + px, oy), sea);
+        profile(&mut img, scene, &after, &e, (3 * gap + 2 * px, oy));
     }
     let out = std::env::var("OUT").map_or_else(
         |_| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target/compress-look/compress.png")
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/compress-look")
+                .join(if sea { "sea.png" } else { "compress.png" })
         },
         PathBuf::from,
     );
