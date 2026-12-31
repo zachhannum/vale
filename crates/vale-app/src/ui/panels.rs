@@ -20,6 +20,7 @@ use super::{
 };
 use vale_terrain::{
     CoastPreset, FOLDS_TAPER_LENGTH, FarSide, InletKind, Mode, TRENCH_DIP_DEG, TrenchMargin,
+    UpliftShape,
 };
 
 use crate::globe::brush::{
@@ -116,6 +117,14 @@ pub const TILT_DIRECTION: &str = "Direction";
 pub const LAND: &str = "Land";
 pub const ROUGHNESS: &str = "Roughness";
 pub const SHELF_NOISE: &str = "Shelf noise";
+/// The shapes of the uplift mode, with their names.
+pub const UPLIFT_SHAPES: [(UpliftShape, &str); 5] = [
+    (UpliftShape::Round, "Round"),
+    (UpliftShape::Range, "Range"),
+    (UpliftShape::Plateau, "Plateau"),
+    (UpliftShape::Swell, "Swell"),
+    (UpliftShape::Hills, "Hills"),
+];
 /// The name of the coastline mode of the brush, and of its inlets.
 pub const COASTLINE: &str = "Coastline";
 pub const INLETS: &str = "Inlets";
@@ -2527,6 +2536,12 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
     }
     let globe = &mut state.globe;
     if globe.brush.mode == Mode::Uplift {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Shape");
+            for (shape, name) in UPLIFT_SHAPES {
+                ui.selectable_value(&mut globe.brush.uplift_shape, shape, name);
+            }
+        });
         let irregularity = &mut globe.brush.uplift_irregularity;
         number::slider("Irregularity", irregularity, IRREGULARITY)
             .percent()

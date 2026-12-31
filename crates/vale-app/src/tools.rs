@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use vale_terrain::{FarSide, InletKind, Mode, TaperCurve, TrenchMargin, TrenchSide};
+use vale_terrain::{FarSide, InletKind, Mode, TaperCurve, TrenchMargin, TrenchSide, UpliftShape};
 
 use crate::globe::Tool;
 use crate::globe::brush::{
@@ -57,6 +57,15 @@ const MODES: [(Mode, &str); 34] = [
     (Mode::Tilt, "tilt"),
     (Mode::Land, "land"),
     (Mode::Coastline, "coastline"),
+];
+
+/// The shapes of the uplift mode, with their names in the file.
+const UPLIFT_SHAPES: [(UpliftShape, &str); 5] = [
+    (UpliftShape::Round, "round"),
+    (UpliftShape::Range, "range"),
+    (UpliftShape::Plateau, "plateau"),
+    (UpliftShape::Swell, "swell"),
+    (UpliftShape::Hills, "hills"),
 ];
 
 /// The kinds of the inlets of the coastline mode, with their names in the
@@ -567,6 +576,9 @@ impl Tools {
             lines.push(format!("trench_far_side {far_side}"));
         }
         lines.push(format!("scarp_steps {}", brush.scarp_steps));
+        if let Some(shape) = name(&UPLIFT_SHAPES, brush.uplift_shape) {
+            lines.push(format!("uplift_shape {shape}"));
+        }
         if let Some(kind) = name(&INLET_KINDS, brush.inlet_kind) {
             lines.push(format!("inlet_kind {kind}"));
         }
@@ -680,6 +692,10 @@ impl Tools {
             brush.scarp_steps = steps;
         }
         // The file keeps the width, the depth, and the reach of the kind.
+        let shape = value("uplift_shape").and_then(|n| UPLIFT_SHAPES.iter().find(|k| k.1 == n));
+        if let Some(&(shape, _)) = shape {
+            brush.uplift_shape = shape;
+        }
         let kind = value("inlet_kind").and_then(|n| INLET_KINDS.iter().find(|k| k.1 == n));
         if let Some(&(kind, _)) = kind {
             brush.inlet_kind = kind;

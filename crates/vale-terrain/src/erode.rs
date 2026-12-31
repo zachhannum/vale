@@ -23,7 +23,8 @@ use crate::flow::{
     index_corners, index_dir, route_noise, solid_angles,
 };
 use crate::heightmap::{
-    Limits, MAX_BRUSH_RADIUS, Mode, Stamp, TexelRect, UpliftRate, brush_rect, falloff, mode_octaves,
+    Limits, MAX_BRUSH_RADIUS, Mode, Stamp, TexelRect, UpliftRate, brush_rect, falloff,
+    mode_octaves, uplift_is_plain,
 };
 use crate::margin::{reach_window, window_reach};
 use crate::math::{V3, add, dot, normalize};
@@ -1765,7 +1766,7 @@ impl Erosion {
     /// strength and the noise of `stamp` raise the texels. The rest is as for
     /// `raise`.
     pub fn uplift(&mut self, brushes: &[ErodeBrush], stamp: &Stamp) {
-        if stamp.relief <= 0.0 && stamp.irregularity <= 0.0 && stamp.grain <= 0.0 {
+        if uplift_is_plain(stamp) {
             return self.raise(brushes, stamp.strength);
         }
         let octaves = mode_octaves(Mode::Uplift, stamp.scale, self.face_size);
@@ -4123,6 +4124,7 @@ mod tests {
             invert: false,
             inlet: crate::Inlet::default(),
             irregularity: 0.0,
+            shape: Default::default(),
             profile: None,
             limits: Limits::default(),
         };
@@ -4198,6 +4200,7 @@ mod tests {
             invert: false,
             relief: 1.0,
             irregularity: 1.0,
+            shape: Default::default(),
             grain: 0.0,
             channel: Default::default(),
             inlet: Default::default(),

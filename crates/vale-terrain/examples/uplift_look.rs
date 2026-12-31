@@ -2,11 +2,11 @@
 //! and saves them beside real uplifted land for a comparison by eye.
 //!
 //! ```sh
-//! cargo run --release -p vale-terrain --example uplift_look -- [METHOD] [grain=0] [SEED...]
+//! cargo run --release -p vale-terrain --example uplift_look -- [METHOD] [shape=round] [SEED...]
 //! ```
 //!
 //! METHOD is `raise` (no erosion), `stream` (the default erosion of Uplift),
-//! or `particles`. `grain` makes the brush `1 + grain` times longer than wide.
+//! or `particles`. `shape` is `round`, `range`, `plateau`, `swell`, or `hills`.
 //! The picture of each seed (1, 2, and 3 if none is given) is
 //! `target/uplift-look/METHOD-SEED.png`. The columns have the circle, an
 //! irregularity of 50, 75, and 100 percent, and real land at the same scale. The top row has one tap that holds the brush in place.
@@ -25,7 +25,7 @@ use image::{Rgb, RgbImage};
 use vale_terrain::math::{V3, arc_motion, lonlat_to_dir};
 use vale_terrain::{
     ChannelShape, Elevation, ErodeBrush, Erosion, Heightmap, Inlet, Limits, Mode, ParticleSettings,
-    RisingSpec, RisingStroke, Stamp, Window, WindowHeights, talus_levels,
+    RisingSpec, RisingStroke, Stamp, UpliftShape, Window, WindowHeights, talus_levels,
 };
 
 const WORLD_KM: f64 = 6371.0;
@@ -93,10 +93,17 @@ fn stroke(seed: u32) -> Vec<V3> {
         .collect()
 }
 
-fn paint(method: Method, places: &[V3], irregularity: f64, grain: f64, seed: u32) -> Heightmap {
+fn paint(
+    method: Method,
+    places: &[V3],
+    irregularity: f64,
+    shape: UpliftShape,
+    seed: u32,
+) -> Heightmap {
     let e = Elevation::default();
     let mut map = Heightmap::new(N, e.level(150.0));
     let radius = RADIUS_KM / WORLD_KM;
+    let carve = EROSION * shape.erosion();
     let erosion = if method == Method::Raise {
         0.0
     } else {
@@ -122,7 +129,8 @@ fn paint(method: Method, places: &[V3], irregularity: f64, grain: f64, seed: u32
         invert: false,
         relief: (erosion / 0.5).min(1.0),
         irregularity,
-        grain,
+        shape,
+        grain: 0.0,
         channel: ChannelShape::default(),
         inlet: Inlet::default(),
         profile: None,
@@ -141,7 +149,7 @@ fn paint(method: Method, places: &[V3], irregularity: f64, grain: f64, seed: u32
             let mut worker = Erosion::window_alone(&WindowHeights::new(&map, window));
             worker.set_branching(seed, BRANCHING);
             let cells = radius / (FRAC_PI_2 / N as f64);
-            let rate = EROSION * ERODE_RATE * (cells / 16.0).sqrt();
+            let rate = carve * ERODE_RATE * (cells / 16.0).sqrt();
             for (k, stamp) in stamps.iter().enumerate() {
                 map.stamp(stamp);
                 let brush = [ErodeBrush {
@@ -155,7 +163,7 @@ fn paint(method: Method, places: &[V3], irregularity: f64, grain: f64, seed: u32
                 if k % WEATHER_EVERY == 0 {
                     map.stamp(&Stamp {
                         mode: Mode::Weather,
-                        flow: EROSION,
+                        flow: carve,
                         ..*stamp
                     });
                 }
@@ -165,7 +173,7 @@ fn paint(method: Method, places: &[V3], irregularity: f64, grain: f64, seed: u32
         Method::Particles => {
             let spec = RisingSpec {
                 settings: ParticleSettings::default(),
-                erosion: EROSION,
+                erosion: carve,
                 branching: (seed, BRANCHING),
                 limits: Limits::default(),
                 world_km: WORLD_KM,
@@ -270,8 +278,14 @@ fn main() {
         _ => ("stream", Method::Stream),
     };
     let args: Vec<String> = args.collect();
-    let grain = args.iter().find_map(|a| a.strip_prefix("grain="));
-    let grain = grain.map_or(0.0, |g| g.parse().unwrap());
+    let shape = args.iter().find_map(|a| a.strip_prefix("shape="));
+    let shape = match shape {
+        Some("range") => UpliftShape::Range,
+        Some("plateau") => UpliftShape::Plateau,
+        Some("swell") => UpliftShape::Swell,
+        Some("hills") => UpliftShape::Hills,
+        _ => UpliftShape::Round,
+    };
     let seeds: Vec<u32> = args.iter().filter_map(|a| a.parse().ok()).collect();
     let seeds = if seeds.is_empty() {
         vec![1, 2, 3]
@@ -290,7 +304,7 @@ fn main() {
         for (row, places) in [tap(), stroke(seed)].iter().enumerate() {
             let (half, y) = (HALF_KM[row], 8 + row as u32 * step);
             for (column, irregularity) in IRREGULARITY.into_iter().enumerate() {
-                let map = paint(method, places, irregularity, grain, seed);
+                let map = paint(method, places, irregularity, shape, seed);
                 let origin = (8 + column as u32 * step, y);
                 draw(&mut img, origin, half, &|x, y| {
                     map.meters_between(dir(x, y))
@@ -301,7 +315,7 @@ fn main() {
                 real.height(place, x, y)
             });
         }
-        let path = out.join(format!("{name}-{seed}.png"));
+        let path = out.join(format!("{shape:?}-{name}-{seed}.png").to_lowercase());
         img.save(&path).unwrap();
         println!("{}", path.display());
     }

@@ -107,7 +107,7 @@ pub use heightmap::{
     FJORD_REACH_M, FJORD_WIDTH_KM, Heightmap, INLET_LEAST_WIDTH, INLET_REFERENCE_KM2, Inlet,
     InletKind, Limits, MAX_BRUSH_RADIUS, Mode, NOISE_OCTAVES, NOISE_RELIEF_M, PresetSide,
     RIA_DEPTH_M, RIA_REACH_M, RIA_WIDTH_KM, RangeMode, Stamp, StampPlan, TILE_SIZE, TexelRect,
-    UNDO_MEMORY_LIMIT, range_levels, talus_levels, uplift_shape,
+    UNDO_MEMORY_LIMIT, UpliftShape, range_levels, talus_levels, uplift_shape,
 };
 pub use hotspot::{
     HOTSPOT_CHAIN_AGE_MYR, HOTSPOT_CHAIN_AGE_RANGE, HOTSPOT_ERODE_RATE, HOTSPOT_ERODE_STEPS,

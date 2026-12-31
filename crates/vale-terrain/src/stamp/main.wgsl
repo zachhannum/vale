@@ -843,11 +843,14 @@ const OUTLINE_INWARD = 0.05;
 const OUTLINE_FADE = 0.65;
 const OUTLINE_SALT = 0x4d1f83a7u;
 const OUTLINE_LEAST = 1e-4;
-const OUTLINE_WHOLE = 0.5;
-const GAP_SCALE = 0.5;
 const GAP_FROM = vec2<f32>(0.5, -0.08);
-const GAP_DEPTH = 12.0;
 const GAP_SALT = 0x2b7e1516u;
+const LONG_POINT = 1.0;
+const FLAT_INWARD = 1.25;
+const FLAT_MOST = 3.0;
+const WIDTH_SCALE = 1.7;
+const WIDTH_CHANGE = 0.9;
+const WIDTH_SALT = 0x71c933b5u;
 
 // The move of the outline of an uplift stamp at `p`, as in `UpliftRate::new`.
 fn outline_move(stamp: Stamp, p: vec3<f32>) -> vec3<f32> {
@@ -865,18 +868,18 @@ fn outline_move(stamp: Stamp, p: vec3<f32>) -> vec3<f32> {
     let across = sum - p * dot(sum, p);
     let far = OUTLINE_MOVE * length(across) / total / OUTLINE_MOST;
     let by = OUTLINE_MOVE / total / sqrt(1.0 + far * far);
-    return across * (by * stamp.irregularity * stamp.radius);
+    return across * (by * stamp.irregularity * stamp.uplift_bend * stamp.radius);
 }
 
-// The move of a gap at `p`, in brush radii, as in `UpliftRate::new`.
-fn outline_gap(stamp: Stamp, p: vec3<f32>) -> f32 {
-    let broken = (stamp.irregularity - OUTLINE_WHOLE) / (1.0 - OUTLINE_WHOLE);
+// The part of the uplift that a gap leaves at `p`, as in `UpliftRate::new`.
+fn outline_low(stamp: Stamp, p: vec3<f32>) -> f32 {
+    let broken = stamp.uplift_open;
     if broken <= 0.0 {
-        return 0.0;
+        return 1.0;
     }
     var sum = 0.0;
     var total = 0.0;
-    var size = GAP_SCALE * stamp.radius;
+    var size = stamp.uplift_piece * stamp.radius;
     var weight = 1.0;
     for (var octave = 0u; octave < stamp.octaves; octave++) {
         let salt = GAP_SALT ^ ((octave + 1u) * 0x6d2b79f5u);
@@ -886,12 +889,22 @@ fn outline_gap(stamp: Stamp, p: vec3<f32>) -> f32 {
         weight *= 0.5;
     }
     let over = max(sum / total - mix(GAP_FROM.x, GAP_FROM.y, broken), 0.0);
-    return GAP_DEPTH * over * over;
+    return 1.0 - (1.0 - stamp.uplift_floor) * smoothstep(0.0, 1.0, stamp.uplift_depth * over * over);
+}
+
+// The length of a long brush at `p` as a part of its width, as in
+// `UpliftRate::new`.
+fn outline_long(stamp: Stamp, p: vec3<f32>) -> f32 {
+    if stamp.uplift_long <= 0.0 {
+        return 1.0;
+    }
+    let wide = noise3(p / (WIDTH_SCALE * stamp.radius), stamp.seed ^ WIDTH_SALT).x;
+    return max((1.0 + stamp.uplift_long) * exp(WIDTH_CHANGE * wide), 1.0);
 }
 
 // The effect of an irregular outline as a part of the effect of the brush
 // circle, as in `UpliftRate::at`.
-fn outline_part(stamp: Stamp, at: vec2<i32>, bend: vec3<f32>, gap: f32) -> f32 {
+fn outline_part(stamp: Stamp, at: vec2<i32>, bend: vec3<f32>, long: f32) -> f32 {
     let angle = angle_at(stamp, at, vec2<f32>(0.0));
     let circle = weight_at(stamp, angle);
     if circle < OUTLINE_LEAST {
@@ -905,9 +918,32 @@ fn outline_part(stamp: Stamp, at: vec2<i32>, bend: vec3<f32>, gap: f32) -> f32 {
     let chord = 2.0 * sin(0.5 * angle);
     let square = chord * chord - 2.0 * dot(normalize(center), bend) + dot(bend, bend);
     let inward = 1.0 - OUTLINE_INWARD * stamp.irregularity;
-    let bent = sqrt(max(square, 0.0)) / inward + gap * stamp.radius;
+    let size = 1.0 / (inward * stamp.radius);
+    let far = max(square, 0.0) * size * size;
+    var bent = sqrt(far);
+    var even = 1.0;
+    if stamp.uplift_long > 0.0 || stamp.uplift_flat > 0.0 {
+        let p = normalize(texel_dir(group.face, at));
+        let side = dot(p + bend, stamp.grain_axis) * size;
+        let across = side * side;
+        if stamp.uplift_long > 0.0 {
+            let along = max(far - across, 0.0);
+            let wide = long * (1.0 + LONG_POINT * along);
+            bent = sqrt(along + across * wide * wide);
+        }
+        if stamp.uplift_flat > 0.0 {
+            even = 1.0 / sqrt(max(1.0 - across, 1.0 / (FLAT_MOST * FLAT_MOST)));
+        }
+    }
+    if stamp.uplift_level != 0u {
+        bent *= FLAT_INWARD;
+    }
+    if stamp.uplift_edge != 1.0 {
+        bent = pow(bent, stamp.uplift_edge);
+    }
+    bent *= stamp.radius;
     let fade = 1.0 - smoothstep(OUTLINE_FADE, 1.0, angle / stamp.radius);
-    return weight_at(stamp, bent) * fade / circle;
+    return weight_at(stamp, bent) * even * fade / circle;
 }
 
 // Uplift stamps with a relief or an irregularity above 0. The steps are those
@@ -919,7 +955,8 @@ fn fs_uplift(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
     // The stamps of a stroke with one radius share the noise.
     var rough = 0.0;
     var bend = vec3<f32>(0.0);
-    var gap = 0.0;
+    var low = 1.0;
+    var long = 1.0;
     var rough_scale = 0.0;
     for (var i = 0u; i < group.count; i++) {
         let stamp = group.stamps[i];
@@ -930,13 +967,14 @@ fn fs_uplift(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
         if rough_scale != stamp.scale {
             let p = normalize(texel_dir(group.face, at));
             rough = fractal(p, stamp);
+            long = outline_long(stamp, p);
             bend = outline_move(stamp, p);
-            gap = outline_gap(stamp, p);
+            low = outline_low(stamp, p);
             rough_scale = stamp.scale;
         }
-        var rate = 1.0 + stamp.relief * rough;
-        if stamp.irregularity > 0.0 {
-            rate *= outline_part(stamp, at, bend, gap);
+        var rate = stamp.uplift_rise * (1.0 + stamp.relief * rough);
+        if stamp.uplift_plain == 0u {
+            rate *= low * outline_part(stamp, at, bend, long);
         }
         value = changed(value, amount * stamp.strength * rate);
     }

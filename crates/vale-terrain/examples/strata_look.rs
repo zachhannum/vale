@@ -3,7 +3,7 @@
 //! and a cross section below them.
 //!
 //! ```sh
-//! cargo run --release -p vale-terrain --example strata_look -- [brush=uplift] [rock=lay] [seed=1] [radius=110] [height=1500] [erosion=0.5] [long=0.5] [irregularity=0] [grain=0] [spacing=30] [uniformity=0] [detail=1] [zoom=1] [over=folds] [ground=hills] [particles] [then-erode] [name=look] [real=<png>]
+//! cargo run --release -p vale-terrain --example strata_look -- [brush=uplift] [rock=lay] [seed=1] [radius=110] [height=1500] [erosion=0.5] [long=0.5] [irregularity=0] [shape=round] [spacing=30] [uniformity=0] [detail=1] [zoom=1] [over=folds] [ground=hills] [particles] [then-erode] [name=look] [real=<png>]
 //! ```
 //!
 //! `brush` is `uplift` or `range`. With `rock=lay`, the stroke lays a set of
@@ -29,8 +29,8 @@ use vale_terrain::{
     BELT_BRANCHING, BELT_ERODE_GAIN, CoarseHeights, Elevation, ErodeBrush, Erosion,
     FOLDS_ASYMMETRY, FOLDS_EROSION, FOLDS_FOLD_M, FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH,
     FoldsSpec, FoldsStroke, Heightmap, Mode, ParticleSettings, ROCK_LIFT_KM, RangeLine, RangeSpec,
-    RisingSpec, RisingStroke, RockReader, RockRule, Stamp, Strata, StrataShape, TexelRect, Window,
-    WindowHeights, erode_range, face_dir, talus_levels, unwarp,
+    RisingSpec, RisingStroke, RockReader, RockRule, Stamp, Strata, StrataShape, TexelRect,
+    UpliftShape, Window, WindowHeights, erode_range, face_dir, talus_levels, unwarp,
 };
 
 const N: usize = 8192;
@@ -162,6 +162,13 @@ fn main() {
     }
 
     let seed = value("seed", 1.0) as u64;
+    let form = match text("shape") {
+        Some("range") => UpliftShape::Range,
+        Some("plateau") => UpliftShape::Plateau,
+        Some("swell") => UpliftShape::Swell,
+        Some("hills") => UpliftShape::Hills,
+        _ => UpliftShape::Round,
+    };
     let first = [(N - WIDE) / 2, (N - HIGH) / 2];
     // The rows of face 0 go north, and those of the pictures go south.
     let dir = |x: f64, y: f64| {
@@ -230,7 +237,7 @@ fn main() {
     let shape = if range {
         StrataShape::Belt
     } else {
-        StrataShape::Dome(height)
+        StrataShape::Dome(height * form.rise())
     };
     let strata = (!matches!(choice, "random" | "none"))
         .then(|| {
@@ -281,14 +288,8 @@ fn main() {
             &before,
             strata,
             (&centers, center),
-            [
-                radius,
-                height,
-                erosion,
-                value("irregularity", 0.0),
-                value("grain", 0.0),
-            ],
-            seed as u32,
+            [radius, height, erosion, value("irregularity", 0.0)],
+            (seed as u32, form),
             rising,
         )
     };
@@ -419,8 +420,8 @@ fn paint_uplift(
     before: &Heightmap,
     mut strata: Option<Strata>,
     (centers, middle): (&[[f64; 3]], [f64; 3]),
-    [radius, height, amount, irregularity, grain]: [f64; 5],
-    seed: u32,
+    [radius, height, amount, irregularity]: [f64; 4],
+    (seed, shape): (u32, UpliftShape),
     rising: Option<RisingStroke>,
 ) -> Option<vale_terrain::RockMap> {
     let e = before.elevation();
@@ -445,10 +446,11 @@ fn paint_uplift(
         ridged: false,
         invert: false,
         relief: (2.0 * amount).min(1.0),
-        grain,
+        grain: 0.0,
         channel: Default::default(),
         inlet: Default::default(),
         irregularity,
+        shape,
         profile: None,
         limits: Default::default(),
     };

@@ -20,7 +20,8 @@ use crate::erode::{ErodeGrid, ErodeStep};
 use crate::flow::{ChannelMap, ChannelWindow, CoarseHeights, WINDOW_CELLS, Window};
 use crate::heightmap::{
     Blur, Inlet, InletKind, Limits, Mode, ShoreField, ShoreTile, Stamp, StampPlan, TILE_SIZE,
-    TexelRect, grain_axis, inlet_curves, inlet_ring, irregularity_of, mode_octaves, noise_relief,
+    TexelRect, UpliftShape, grain_axis, inlet_curves, inlet_ring, irregularity_of, mode_octaves,
+    noise_relief, openness, uplift_side,
 };
 use crate::hotspot::HotspotPlan;
 use crate::land::{LAND_FIELD_FLOATS, LandPlan};
@@ -168,6 +169,21 @@ struct FaceStamp {
     relief_base: f32,
     /// The irregularity of the uplift mode, from 0 to 1.
     irregularity: f32,
+    /// The numbers of the shape of the uplift mode, as in `UpliftForm`.
+    /// `uplift_flat` is 1 for a flat brush that has a side.
+    uplift_long: f32,
+    uplift_bend: f32,
+    uplift_edge: f32,
+    uplift_rise: f32,
+    uplift_flat: f32,
+    uplift_floor: f32,
+    uplift_piece: f32,
+    uplift_depth: f32,
+    uplift_open: f32,
+    uplift_plain: u32,
+    /// Whether the shape is flat, with a side or not.
+    uplift_level: u32,
+    pad: u32,
 }
 
 impl FaceStamp {
@@ -180,6 +196,15 @@ impl FaceStamp {
     ) -> FaceStamp {
         let stamp = &plan.stamp;
         let texel = FRAC_PI_2 / f64::from(size);
+        let form = stamp.shape.form();
+        let relief = match stamp.mode {
+            Mode::Uplift => form.relief,
+            _ => 1.0,
+        };
+        let side = match stamp.mode {
+            Mode::Uplift => uplift_side(stamp),
+            _ => grain_axis(stamp),
+        };
         let rings = scales.map(|(largest, bin)| inlet_ring(stamp, largest, bin, texel) as u32);
         let axis = face / 2;
         let sign = if face.is_multiple_of(2) { 1.0 } else { -1.0 };
@@ -206,12 +231,12 @@ impl FaceStamp {
             seed: stamp.seed,
             motion: stamp.motion.map(|m| m as f32),
             ridged: u32::from(stamp.ridged) * (1 + u32::from(stamp.invert)),
-            relief: stamp.relief.clamp(0.0, 1.0) as f32,
+            relief: (relief * stamp.relief.clamp(0.0, 1.0)) as f32,
             relief_span: noise_relief(plan.elevation).1 as f32,
             octaves: mode_octaves(stamp.mode, stamp.scale, size as usize),
             lower: stamp.lower as f32,
-            grain_axis: grain_axis(stamp).map_or([0.0; 3], |a| a.map(|c| c as f32)),
-            grain: if grain_axis(stamp).is_some() {
+            grain_axis: side.map_or([0.0; 3], |a| a.map(|c| c as f32)),
+            grain: if stamp.mode != Mode::Uplift && side.is_some() {
                 stamp.grain as f32
             } else {
                 0.0
@@ -227,6 +252,18 @@ impl FaceStamp {
             inlet_rings: rings,
             relief_base: noise_relief(plan.elevation).0 as f32,
             irregularity: irregularity_of(stamp.irregularity) as f32,
+            uplift_long: form.long as f32,
+            uplift_bend: form.bend as f32,
+            uplift_edge: form.edge as f32,
+            uplift_rise: form.rise as f32,
+            uplift_flat: f32::from(u8::from(form.flat && side.is_some())),
+            uplift_floor: form.floor as f32,
+            uplift_piece: form.piece as f32,
+            uplift_depth: form.depth as f32,
+            uplift_open: openness(stamp) as f32,
+            uplift_plain: u32::from(stamp.shape == UpliftShape::Round && stamp.irregularity <= 0.0),
+            uplift_level: u32::from(form.flat),
+            pad: 0,
         }
     }
 }

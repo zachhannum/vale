@@ -1942,6 +1942,16 @@ fn the_brush_panel_has_the_irregularity_of_the_uplift_mode() {
         slide_to_end(&mut h, "Brush irregularity", right);
         assert_eq!(h.state().globe.brush.uplift_irregularity, value);
     }
+    assert_eq!(
+        h.state().globe.brush.uplift_shape,
+        vale_terrain::UpliftShape::Round
+    );
+    tap(&mut h, "Plateau");
+    assert_eq!(
+        h.state().globe.brush.uplift_shape,
+        vale_terrain::UpliftShape::Plateau
+    );
+    screenshot::save(&mut h, "uplift-shape-pad");
     check_controls(&h, "the Uplift mode");
 }
 

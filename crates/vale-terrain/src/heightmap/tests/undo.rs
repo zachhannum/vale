@@ -48,6 +48,7 @@ fn an_irregular_uplift_stays_in_the_brush_circle_and_is_equal_for_equal_input() 
             mode: Mode::Uplift,
             hardness: 0.3,
             irregularity,
+            shape: Default::default(),
             seed,
             ..raise(center, 0.2)
         };

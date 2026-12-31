@@ -1063,6 +1063,7 @@ mod tests {
             strength,
             relief: 0.0,
             irregularity: 0.0,
+            shape: Default::default(),
             ..out[0]
         }))
     }

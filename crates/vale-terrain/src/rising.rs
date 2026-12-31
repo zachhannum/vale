@@ -538,6 +538,7 @@ mod tests {
             channel: Default::default(),
             inlet: Default::default(),
             irregularity: 0.0,
+            shape: Default::default(),
             profile: None,
             limits: Default::default(),
         };

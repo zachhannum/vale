@@ -3853,6 +3853,12 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
     if mode == Mode::Uplift {
+        let shapes = panels::UPLIFT_SHAPES;
+        let shape = &mut state.globe.brush.uplift_shape;
+        let active = shapes.iter().position(|s| s.0 == *shape);
+        if let Some(i) = widgets::choice_row(ui, controls, "Shape", &shapes.map(|s| s.1), active) {
+            *shape = shapes[i].0;
+        }
         row(ui, controls, state, Slider::Irregularity);
     }
     let brush = &mut state.globe.brush;

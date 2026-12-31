@@ -46,6 +46,7 @@ pub(super) fn raise(center: V3, radius: f64) -> Stamp {
         invert: false,
         inlet: Inlet::default(),
         irregularity: 0.0,
+        shape: Default::default(),
         profile: None,
         limits: Limits::default(),
     }
