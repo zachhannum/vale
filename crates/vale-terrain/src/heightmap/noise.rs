@@ -227,9 +227,11 @@ pub(crate) fn coast_noise(p: V3, stamp: &Stamp, octaves: u32) -> f64 {
 
 /// The part of the largest move of the shore, from -1 to 1, for the fractal
 /// noise `value`.
+/// It has no flat ends, because long stretches at the largest move give a
+/// coast straight steps.
 fn coast_curve(value: f64) -> f64 {
-    let v = (COAST_SPAN * value).clamp(-1.0, 1.0);
-    v * (1.5 - 0.5 * v * v)
+    let v = COAST_SPAN * value;
+    v / (1.0 + (v * v * v).abs()).cbrt()
 }
 
 /// The level of a texel at `start` after the shore moves by `shift` radians.

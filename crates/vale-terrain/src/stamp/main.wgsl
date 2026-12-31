@@ -708,8 +708,9 @@ fn coastline_change(
     amount: f32,
 ) -> f32 {
     let start = start_at(at);
-    let v = clamp(COAST_SPAN * coast_noise(p, stamp), -1.0, 1.0);
-    var part = v * (1.5 - 0.5 * v * v);
+    let noise = COAST_SPAN * coast_noise(p, stamp);
+    let v = clamp(noise, -1.0, 1.0);
+    var part = noise * pow(1.0 + abs(noise * noise * noise), -1.0 / 3.0);
     let size = select(stamp.lower, stamp.strength, part > 0.0);
     var goal: f32;
     if stamp.inlet != 0u && lines.z > 0u {
