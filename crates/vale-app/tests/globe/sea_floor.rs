@@ -118,16 +118,19 @@ fn settle_all(h: &mut Harness<'static, AppState>) {
 #[test]
 #[ignore = "gpu"]
 fn a_coastline_stroke_fills_the_inland_holes_in_one_undo_step() {
+    use std::f64::consts::FRAC_PI_2;
     let _gpu = one_gpu_test();
     let mut h = gpu_harness();
     let globe = &mut h.state_mut().globe;
     globe.view = GlobeView::centered(30.0, 0.0);
     globe.preview.graticule = false;
-    // A low plain 20 m above the sea, with the only sea far from the
-    // stroke, so no new water joins the old water.
+    // A low plain 20 m above the sea, with a coast along the stroke. Bays of
+    // 14 by 14 texels open to the sea through a creek of 1 texel. New land
+    // closes some of the creeks.
     let map = &mut globe.map;
     let n = map.face_size();
-    let sea_center = lonlat_to_dir(-90.0, 0.0);
+    let texel = FRAC_PI_2 / n as f64;
+    let sea_center = lonlat_to_dir(-60.0, 0.0);
     let (plain, deep) = (
         Elevation::default().level(20.0),
         Elevation::default().level(-500.0),
@@ -135,14 +138,19 @@ fn a_coastline_stroke_fills_the_inland_holes_in_one_undo_step() {
     for face in 0..6 {
         for y in 0..n {
             for x in 0..n {
-                let far = angle(map.texel_dir(face, x, y), sea_center) > 0.5;
-                map.set(face, x, y, if far { plain } else { deep });
+                let from_coast = (angle(map.texel_dir(face, x, y), sea_center) - FRAC_PI_2) / texel;
+                let bay = (3.0..17.0).contains(&from_coast) && y % 20 < 14;
+                let creek = from_coast < 4.0 && y % 20 == 7;
+                let land = from_coast > 0.0 && !bay && !creek;
+                map.set(face, x, y, if land { plain } else { deep });
             }
         }
     }
     globe.tool = Tool::Brush;
     globe.brush.mode = Mode::Coastline;
-    globe.brush.coast_sea_m = 1000.0;
+    // The new land closes a creek, but it does not reach the middle of a bay.
+    globe.brush.coast_land_km = 100.0;
+    globe.brush.coast_sea_km = 0.5;
     settle_all(&mut h);
     let before = (all_levels(&h), canvas_image(&mut h));
     let samples = (0..=20)
@@ -158,11 +166,9 @@ fn a_coastline_stroke_fills_the_inland_holes_in_one_undo_step() {
     let sea = Elevation::default().sea_level() as u16;
     let pairs = || before.0.iter().zip(&after);
     assert!(pairs().any(|(b, a)| a > b), "the land does not grow");
-    // Each texel that was land is still land: the new water joins no old
-    // water, so the fill lifts it to the lowest level of land.
-    let lifted = pairs().filter(|&(&b, &a)| b >= sea && a == sea).count();
-    assert!(lifted > 100, "{lifted}");
-    assert!(pairs().all(|(&b, &a)| b < sea || a >= sea));
+    // The fill lifts the old water of a closed bay to the lowest level of land.
+    let lifted = pairs().filter(|&(&b, &a)| b < sea && a == sea).count();
+    assert!(lifted > 20, "{lifted}");
     // The GPU has the texels of the CPU: a new harness with the CPU map
     // draws the same picture.
     let shown = canvas_image(&mut h);

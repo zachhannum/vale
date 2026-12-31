@@ -19,14 +19,15 @@ use super::world_form::{self, WorldForm};
 use super::{Action, AppState, Note, SaveMark, Workspace, globe, is_height, panels};
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, BASIN_AGE, BASIN_DENSITY, BASIN_DEPOSITION, BASIN_LAKES, BASIN_RIVER_CUT,
-    BRANCHING, CHANNEL_KM, COMPRESS_CURVE_LIMITS, COMPRESS_FEATHER_LIMITS, COMPRESS_TARGET_LIMITS,
-    DEPOSITION, EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, FOLDS_SKEW,
-    FOLDS_UNEVEN, HILL_BEND, HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS,
-    HOTSPOT_SPEED, INLET_WIDTH_KM, LAND_ROUGHNESS_LIMITS, LAND_SHELF_NOISE_LIMITS, NOISE_GRAIN,
-    RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, RIVER_SIZE,
-    SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG,
-    TERRACE_STEP_M, TILT_ANGLES, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height,
-    range_spacing_limits, shape_text,
+    BRANCHING, CHANNEL_KM, COAST_KM, COMPRESS_CURVE_LIMITS, COMPRESS_FEATHER_LIMITS,
+    COMPRESS_TARGET_LIMITS, DEPOSITION, EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR,
+    FLOW, FOLDS_SKEW, FOLDS_UNEVEN, HILL_BEND, HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE,
+    HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM, LAND_ROUGHNESS_LIMITS,
+    LAND_SHELF_NOISE_LIMITS, NOISE_GRAIN, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM,
+    RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, RIVER_SIZE, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT,
+    SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TILT_ANGLES,
+    TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height, range_spacing_limits,
+    shape_text,
 };
 use crate::globe::brush::{AreaPaint, BrushSettings, brush_radius};
 use crate::globe::combine::PolygonMode;
@@ -3610,6 +3611,14 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
             ];
             for slider in sliders {
                 row(ui, controls, state, slider);
+                if slider == Slider::Scale {
+                    let brush = &mut state.globe.brush;
+                    let mut lock = brush.coast_scale_lock;
+                    let name = panels::LOCK_SCALE;
+                    if widgets::switch_row(ui, controls, name, name, &mut lock) {
+                        brush.set_coast_scale_lock(lock, radius_km);
+                    }
+                }
             }
             inlet_rows(ui, controls, &mut state.globe.brush);
             seed_stepper(ui, controls, &mut state.doc.project.world.seed);
@@ -4101,7 +4110,14 @@ pub(super) fn brush_slider(
         let defaults = BrushSettings::default();
         let spacing_limits =
             range_spacing_limits(state.globe.map.face_size(), state.globe.world_km);
+        let globe_radius = state.globe.radius();
+        let (world_km, units) = {
+            let world = &state.doc.project.world;
+            (world.radius_km, world.units)
+        };
         let brush = &mut state.globe.brush;
+        let radius_km = brush.radius_km(globe_radius, world_km);
+        let (unit_km, symbol) = world::large_unit(units);
         let project = &mut state.doc.project;
         // A height in meters as a value of the layer.
         let factor = brush.meters_value(1.0);
@@ -4114,6 +4130,12 @@ pub(super) fn brush_slider(
                 .text(layer_text)
         };
         let km = |value, range| Number::new(name, value, range).label(label).unit("km");
+        let distance = |value, range| {
+            Number::new(name, value, range)
+                .label(label)
+                .shown(1.0 / unit_km, symbol)
+                .text(move |km| world::distance(km, units))
+        };
         let fraction = |value, range| Number::new(name, value, range).label(label).percent();
         let mut set =
             |number: Number<'_>, value: &mut f64| apply(show(number, ui, controls), value);
@@ -4242,10 +4264,12 @@ pub(super) fn brush_slider(
                 set(number, value);
             }
             Slider::Scale if mode == Mode::Coastline => {
-                let number = km(brush.coast_scale_km, SCALE_KM)
+                let number = distance(brush.coast_scale(radius_km), SCALE_KM)
                     .log()
-                    .default(defaults.coast_scale_km);
-                set(number, &mut brush.coast_scale_km);
+                    .default(brush.follow_coast_scale(radius_km));
+                if let Some(km) = show(number, ui, controls) {
+                    brush.set_coast_scale(km, radius_km);
+                }
             }
             Slider::Scale => {
                 let number = km(brush.scale_km, SCALE_KM)
@@ -4278,12 +4302,11 @@ pub(super) fn brush_slider(
                 }
             }
             Slider::Raise | Slider::Lower if mode == Mode::Coastline => {
-                let limits = brush.coast_limits();
                 let (value, default) = match slider {
-                    Slider::Raise => (&mut brush.coast_land_m, defaults.coast_land_m),
-                    _ => (&mut brush.coast_sea_m, defaults.coast_sea_m),
+                    Slider::Raise => (&mut brush.coast_land_km, defaults.coast_land_km),
+                    _ => (&mut brush.coast_sea_km, defaults.coast_sea_km),
                 };
-                let number = meters(*value, limits).log().default(default);
+                let number = distance(*value, COAST_KM).log().default(default);
                 set(number, value);
             }
             Slider::Grain if mode == Mode::Coastline => {

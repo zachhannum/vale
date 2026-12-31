@@ -2810,6 +2810,7 @@ fn the_terrain_cell_has_the_coastline_mode_and_its_settings() {
         "Brush raise",
         "Brush lower",
         "Brush scale",
+        "Lock scale",
         "Brush grain",
         "Brush detail",
         "Brush seed",
@@ -2831,12 +2832,20 @@ fn the_terrain_cell_has_the_coastline_mode_and_its_settings() {
         (label(Slider::Raise), label(Slider::Lower)),
         ("Land", "Sea")
     );
-    // The land goes from 10 to 2,000 m, and the noise of the Noise mode
-    // does not change.
+    // The land goes to 100 km, and the noise of the Noise mode does not
+    // change.
     slide_to_end(&mut h, "Brush raise", true);
-    assert!((h.state().globe.brush.coast_land_m - 2000.0).abs() < 1e-6);
+    assert!((h.state().globe.brush.coast_land_km - 100.0).abs() < 1e-6);
     let defaults = BrushSettings::default();
     assert_eq!(h.state().globe.brush.noise_raise_m, defaults.noise_raise_m);
+    // A new scale locks the scale, and the switch opens the lock.
+    assert!(!h.state().globe.brush.coast_scale_lock);
+    slide_to_end(&mut h, "Brush scale", true);
+    let brush = h.state().globe.brush;
+    assert!(brush.coast_scale_lock);
+    assert!((brush.coast_scale(1.0) - 2000.0).abs() < 1e-6);
+    tap(&mut h, panels::LOCK_SCALE);
+    assert!(!h.state().globe.brush.coast_scale_lock);
     // Fjords give the inlets the defaults of fjords.
     tap(&mut h, INLET_KIND_NAMES[2]);
     let brush = h.state().globe.brush;

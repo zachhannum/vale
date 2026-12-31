@@ -127,8 +127,8 @@ const FLOATS: [Field<f64>; 94] = [
     ("scale_km", |b| &mut b.scale_km),
     ("noise_relief", |b| &mut b.noise_relief),
     ("noise_grain", |b| &mut b.noise_grain),
-    ("coast_land_m", |b| &mut b.coast_land_m),
-    ("coast_sea_m", |b| &mut b.coast_sea_m),
+    ("coast_land_km", |b| &mut b.coast_land_km),
+    ("coast_sea_km", |b| &mut b.coast_sea_km),
     ("coast_scale_km", |b| &mut b.coast_scale_km),
     ("coast_grain", |b| &mut b.coast_grain),
     ("coast_detail", |b| &mut b.coast_detail),
@@ -216,7 +216,8 @@ const CURVES: [Field<TaperCurve>; 2] = [
     ("folds_taper_height", |b| &mut b.folds_taper_height),
 ];
 
-const BOOLS: [Field<bool>; 19] = [
+const BOOLS: [Field<bool>; 20] = [
+    ("coast_scale_lock", |b| &mut b.coast_scale_lock),
     ("folds_taper", |b| &mut b.folds_taper),
     ("erode_particles", |b| &mut b.erode_particles),
     ("tilt_particles", |b| &mut b.tilt_particles),
@@ -426,8 +427,8 @@ impl Tools {
     /// Switches the tool, for a double tap or a squeeze of the pen. The
     /// switch goes to the last tool. With `PenSwitch::Eraser`, it goes to
     /// the opposite mode where one exists: Raise and Lower switch with each
-    /// other, and the Noise mode and the Coastline mode swap their rise and
-    /// their drop. A tool that
+    /// other, and the Noise mode swaps its rise and its drop, and the Coastline
+    /// mode its land and its sea. A tool that
     /// `available` refuses does not change. Returns true if a setting
     /// changed.
     pub fn switch(
@@ -447,7 +448,7 @@ impl Tools {
                 return true;
             }
             (PenSwitch::Eraser, Choice::Brush(Mode::Coastline)) => {
-                std::mem::swap(&mut brush.coast_land_m, &mut brush.coast_sea_m);
+                std::mem::swap(&mut brush.coast_land_km, &mut brush.coast_sea_km);
                 return true;
             }
             (
@@ -907,12 +908,12 @@ mod tests {
         assert_eq!(globe.brush.noise_lower_m, 1000.0);
 
         globe.choose(Choice::Brush(Mode::Coastline));
-        globe.brush.coast_land_m = 400.0;
-        globe.brush.coast_sea_m = 100.0;
+        globe.brush.coast_land_km = 40.0;
+        globe.brush.coast_sea_km = 10.0;
         globe.switch(PenSwitch::Eraser);
         assert_eq!(globe.choice(), Choice::Brush(Mode::Coastline));
-        assert_eq!(globe.brush.coast_land_m, 100.0);
-        assert_eq!(globe.brush.coast_sea_m, 400.0);
+        assert_eq!(globe.brush.coast_land_km, 10.0);
+        assert_eq!(globe.brush.coast_sea_km, 40.0);
 
         // The modes that paint an area go between Add and Subtract, and
         // River goes to Subtract.
@@ -1185,9 +1186,10 @@ mod tests {
         let mut globe = Globe::new();
         globe.choose(Choice::Brush(Mode::Coastline));
         globe.brush.size_points = 60.0;
-        globe.brush.coast_land_m = 450.0;
-        globe.brush.coast_sea_m = 120.0;
+        globe.brush.coast_land_km = 45.0;
+        globe.brush.coast_sea_km = 12.0;
         globe.brush.coast_scale_km = 140.0;
+        globe.brush.coast_scale_lock = true;
         globe.brush.coast_grain = 2.5;
         globe.brush.coast_detail = 0.8;
         globe.brush.set_inlet_kind(InletKind::Fjord);

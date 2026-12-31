@@ -200,9 +200,12 @@ const UPLIFT_FULL_EROSION: f64 = 0.5;
 
 /// The size of the massifs of an uplift, in brush radii.
 const UPLIFT_MASSIF: f64 = 0.7;
-/// The limits of the largest rise and drop of the coastline mode, in
-/// meters.
-pub const COAST_M: std::ops::RangeInclusive<f64> = 10.0..=2000.0;
+/// The limits of the distance that the shore moves in the coastline mode, in
+/// kilometers.
+pub const COAST_KM: std::ops::RangeInclusive<f64> = 0.5..=100.0;
+/// The scale of the coastline mode that follows the brush size, in brush
+/// radii.
+const COAST_SCALE_RADII: f64 = 0.4;
 /// The limits of the detail of the coastline mode.
 pub const COAST_DETAIL: std::ops::RangeInclusive<f64> =
     vale_terrain::COAST_DETAIL[0]..=vale_terrain::COAST_DETAIL[1];
@@ -322,13 +325,16 @@ pub struct BrushSettings {
     /// The grain of the noise mode, as `NOISE_GRAIN`. Zero: the noise has no
     /// direction.
     pub noise_grain: f64,
-    /// The largest rise and the largest drop of the coastline mode, in
-    /// meters.
-    pub coast_land_m: f64,
-    pub coast_sea_m: f64,
+    /// The largest distance that the shore moves toward the sea and toward
+    /// the land in the coastline mode, in kilometers.
+    pub coast_land_km: f64,
+    pub coast_sea_km: f64,
     /// The size of the largest features of the coastline mode, in
-    /// kilometers.
+    /// kilometers, while `coast_scale_lock` is on. `coast_scale` gives the
+    /// size that a stroke uses.
     pub coast_scale_km: f64,
+    /// Keeps the scale of the coastline mode while the brush size changes.
+    pub coast_scale_lock: bool,
     /// The grain of the coastline mode, as `noise_grain`.
     pub coast_grain: f64,
     /// The weight of each octave of the noise of the coastline mode, as a
@@ -600,9 +606,10 @@ impl Default for BrushSettings {
             noise_inverted: false,
             noise_relief: 0.5,
             noise_grain: 0.0,
-            coast_land_m: 300.0,
-            coast_sea_m: 300.0,
+            coast_land_km: 30.0,
+            coast_sea_km: 30.0,
             coast_scale_km: 80.0,
+            coast_scale_lock: false,
             coast_grain: 0.0,
             coast_detail: vale_terrain::COAST_GAIN,
             inlet_kind: InletKind::None,
@@ -855,13 +862,7 @@ impl BrushSettings {
         clamp(&mut self.noise_raise_m, noise.clone());
         clamp(&mut self.noise_lower_m, noise);
         clamp(&mut self.ridge_crest_m, crest);
-        let (coast, depth, reach) = (
-            self.coast_limits(),
-            self.in_span(INLET_DEPTH_M),
-            self.in_span(INLET_REACH_M),
-        );
-        clamp(&mut self.coast_land_m, coast.clone());
-        clamp(&mut self.coast_sea_m, coast);
+        let (depth, reach) = (self.in_span(INLET_DEPTH_M), self.in_span(INLET_REACH_M));
         clamp(&mut self.inlet_depth_m, depth);
         clamp(&mut self.inlet_reach_m, reach);
         let (seamount, shelf, hotspot, islands, plateau, mountains) = (
@@ -904,9 +905,36 @@ impl BrushSettings {
         0.0..=self.span_m()
     }
 
-    /// The limits of the rise and the drop of the coastline mode, in meters.
-    pub fn coast_limits(&self) -> std::ops::RangeInclusive<f64> {
-        self.in_span(COAST_M)
+    /// The scale of the coastline mode that follows a brush radius, in
+    /// kilometers. The features are not smaller than the move of the shore.
+    pub fn follow_coast_scale(&self, radius_km: f64) -> f64 {
+        let reach = clamped(self.coast_land_km.max(self.coast_sea_km), COAST_KM);
+        clamped((COAST_SCALE_RADII * radius_km).max(reach), SCALE_KM)
+    }
+
+    /// The scale of the coastline mode at a brush radius, in kilometers.
+    pub fn coast_scale(&self, radius_km: f64) -> f64 {
+        if self.coast_scale_lock {
+            clamped(self.coast_scale_km, SCALE_KM)
+        } else {
+            self.follow_coast_scale(radius_km)
+        }
+    }
+
+    /// Sets the scale of the coastline mode and locks it. The scale that
+    /// follows the brush radius opens the lock.
+    pub fn set_coast_scale(&mut self, km: f64, radius_km: f64) {
+        self.coast_scale_km = km;
+        self.coast_scale_lock = km != self.follow_coast_scale(radius_km);
+    }
+
+    /// Locks the scale of the coastline mode at its value, or lets it follow
+    /// the brush radius again.
+    pub fn set_coast_scale_lock(&mut self, lock: bool, radius_km: f64) {
+        if lock && !self.coast_scale_lock {
+            self.coast_scale_km = self.follow_coast_scale(radius_km);
+        }
+        self.coast_scale_lock = lock;
     }
 
     /// The limits of the depth of the inlets, in meters.
@@ -1710,7 +1738,6 @@ impl Tip<'_> {
             self.brush.noise_raise_m.clamp(*noise.start(), *noise.end()),
             self.brush.noise_lower_m.clamp(*noise.start(), *noise.end()),
         );
-        let coast = self.brush.coast_limits();
         let coastline = self.brush.mode == Mode::Coastline;
         Stamp {
             center,
@@ -1750,7 +1777,9 @@ impl Tip<'_> {
                 }
                 // These modes move toward a target, so each stamp does less.
                 Mode::Flatten => flow * self.brush.flatten_rate,
-                Mode::Smooth | Mode::Terrace | Mode::Deposit | Mode::Coastline => flow * 0.3,
+                Mode::Smooth | Mode::Terrace | Mode::Deposit => flow * 0.3,
+                // One pass of a mouse takes the shore almost to its target.
+                Mode::Coastline => flow * 0.6,
                 // The curve of the shape mode moves with the ground, so the
                 // stamps of one stroke apply it about once.
                 Mode::Shape => flow * STAMP_SPACING,
@@ -1770,18 +1799,13 @@ impl Tip<'_> {
                         * (1.0 + UPLIFT_GAIN * self.brush.erosion.clamp(0.0, 1.0))
                 }
                 Mode::Noise => STAMP_SPACING / span * raise,
-                // A coastline stroke moves toward the noise, so the rise is
-                // that of the whole stroke.
-                Mode::Coastline => clamped(self.brush.coast_land_m, coast.clone()) / span,
                 Mode::Paint => self.brush.opacity.clamp(0.0, 1.0),
                 _ => STAMP_SPACING / span * strength,
             },
-            lower: match self.brush.mode {
-                Mode::Coastline => clamped(self.brush.coast_sea_m, coast) / span,
-                _ => lower * STAMP_SPACING / span,
-            },
-            // `set_world` sets the slope, the warp strength, the scale, the
-            // seed, and the channel, which follow the world.
+            lower: lower * STAMP_SPACING / span,
+            // `set_world` sets the slope, the warp strength, the distances of
+            // the coastline mode, the scale, the seed, and the channel, which
+            // follow the world.
             talus: 0.0,
             scale: 0.0,
             seed: 0,
@@ -1807,8 +1831,8 @@ impl Tip<'_> {
 }
 
 /// Sets the parts of a stamp that follow the world: the slope limit, the
-/// size of the noise as an angle, the channel shape, the inlets, and in the
-/// warp mode the offset as an angle.
+/// size of the noise as an angle, the channel shape, the inlets, and as angles
+/// the offset of the warp mode and the distances of the coastline mode.
 /// `world_km` is the radius of the world.
 pub fn set_world(
     stamp: &mut Stamp,
@@ -1827,7 +1851,9 @@ pub fn set_world(
     stamp.seed = seed;
     stamp.channel = brush.channel_shape(world_km);
     if stamp.mode == Mode::Coastline {
-        stamp.scale = clamped(brush.coast_scale_km, SCALE_KM) / world_km;
+        stamp.strength = clamped(brush.coast_land_km, COAST_KM) / world_km;
+        stamp.lower = clamped(brush.coast_sea_km, COAST_KM) / world_km;
+        stamp.scale = brush.coast_scale(stamp.radius * world_km) / world_km;
         stamp.inlet = brush.inlet(world_km);
     }
     if stamp.mode == Mode::Warp {
@@ -3228,9 +3254,10 @@ mod tests {
     fn a_coastline_stamp_has_the_settings_of_the_coastline_mode() {
         let mut brush = BrushSettings {
             mode: Mode::Coastline,
-            coast_land_m: 400.0,
-            coast_sea_m: 100.0,
+            coast_land_km: 40.0,
+            coast_sea_km: 10.0,
             coast_scale_km: 50.0,
+            coast_scale_lock: true,
             noise_ridged: true,
             noise_relief: 1.0,
             ..BrushSettings::default()
@@ -3241,11 +3268,10 @@ mod tests {
             stamp
         };
         let stamp = first(&brush);
-        let level = brush.elevation.meters_per_level();
         assert_eq!(stamp.mode, Mode::Coastline);
-        // The rise and the drop are those of the whole stroke.
-        assert!((stamp.strength - 400.0 / level).abs() < 1e-9);
-        assert!((stamp.lower - 100.0 / level).abs() < 1e-9);
+        // The distances are angles on the sphere.
+        assert!((stamp.strength - 0.04).abs() < 1e-12);
+        assert!((stamp.lower - 0.01).abs() < 1e-12);
         assert!((stamp.scale - 0.05).abs() < 1e-12);
         assert_eq!(stamp.seed, 9);
         assert!(!stamp.ridged);
@@ -3260,6 +3286,31 @@ mod tests {
         let stamp = first(&brush);
         let fjord = Inlet::defaults(InletKind::Fjord, 1000.0, brush.elevation);
         assert_eq!(stamp.inlet, fjord);
+    }
+
+    #[test]
+    fn the_scale_of_the_coastline_mode_follows_the_brush_size_until_the_lock() {
+        let mut brush = BrushSettings {
+            coast_land_km: 20.0,
+            coast_sea_km: 10.0,
+            ..BrushSettings::default()
+        };
+        assert_eq!(brush.coast_scale(200.0), 80.0);
+        assert_eq!(brush.coast_scale(300.0), 120.0);
+        // The features are not smaller than the move of the shore.
+        assert_eq!(brush.coast_scale(10.0), 20.0);
+        // A new value locks the scale.
+        brush.set_coast_scale(50.0, 200.0);
+        assert!(brush.coast_scale_lock);
+        assert_eq!(brush.coast_scale(300.0), 50.0);
+        // The lock keeps the scale of the brush size.
+        brush.set_coast_scale_lock(false, 200.0);
+        assert_eq!(brush.coast_scale(300.0), 120.0);
+        brush.set_coast_scale_lock(true, 200.0);
+        assert_eq!(brush.coast_scale(300.0), 80.0);
+        // The value of the brush size opens the lock.
+        brush.set_coast_scale(brush.follow_coast_scale(300.0), 300.0);
+        assert!(!brush.coast_scale_lock);
     }
 
     #[test]
@@ -3441,7 +3492,7 @@ mod tests {
         assert!(texels > FRAME_TEXELS / 5 && texels < FRAME_TEXELS / 3);
         let mut backlog = Backlog::default();
         for _ in 0..8 {
-            backlog.push(large, Instant::now());
+            backlog.push(large.clone(), Instant::now());
         }
         let frame = backlog.take_frame();
         assert_eq!(frame.len() as u64, FRAME_TEXELS / texels);
@@ -3452,7 +3503,7 @@ mod tests {
         let huge = plan(&map, MAX_BRUSH_RADIUS);
         assert!(plan_texels(&huge) > FRAME_TEXELS);
         let mut backlog = Backlog::default();
-        backlog.push(huge, Instant::now());
+        backlog.push(huge.clone(), Instant::now());
         backlog.push(huge, Instant::now());
         assert_eq!(backlog.take_frame().len(), 1);
         assert_eq!(backlog.len(), 1);
