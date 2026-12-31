@@ -4,10 +4,12 @@
 //! shader compiles on worker threads, the screenshots without a window, the
 //! files of a sync service and of iCloud Drive, the memory that the system
 //! gives the app, the working copy of a project, the state of the next
-//! start, the regions of the screen that the system reserves, and the iOS
-//! life cycle.
+//! start, the regions of the screen that the system reserves, the iOS life
+//! cycle, and the work in the background of iOS.
 
 pub mod backdrop;
+#[cfg(target_os = "ios")]
+pub mod background;
 #[cfg(target_os = "ios")]
 pub mod cloud;
 pub mod compact;

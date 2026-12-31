@@ -342,7 +342,7 @@ impl Globe {
     }
 
     /// Moves the result of the worker to `export_result`.
-    pub(super) fn pump_export(&mut self, block: bool) {
+    pub(crate) fn pump_export(&mut self, block: bool) {
         let result = self.export.as_mut().and_then(|job| job.result(block));
         if result.is_some() {
             self.export = None;

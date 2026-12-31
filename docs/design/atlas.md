@@ -154,4 +154,8 @@ The Export form sets the pages (All, This page, or a range such as "1–4, 7"), 
 
 In a PDF, the frame lines and label masks are vector, and a brush line is a raster image. Export uses RGB color.
 
+On iPad and iPhone, each export form has two buttons. "Export…" opens the Files app, which moves the files to the folder that the user picks. The share icon opens the share sheet, with AirDrop, "Save to Files", and the other apps. The system does not tell when another app finishes the read of a shared file. Thus a shared export stays in the temporary folder for at least one hour, or until the next start of the app.
+
+An export on iPad and iPhone continues for a short time in the background, for as long as iOS allows. The GPU does not draw there, so a page or an image that needs the GPU waits until the app comes back.
+
 The atlas has no place-name index.

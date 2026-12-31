@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 use std::time::SystemTime;
 
 use eframe::egui;
@@ -10,7 +10,7 @@ use eframe::egui;
 #[cfg(any(target_os = "ios", target_os = "android"))]
 use crate::files::FileKind;
 use crate::files::{ExportQueue, PickQueue};
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 use crate::files::{export_dir, new_folder};
 use crate::gpu_info::GpuInfo;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -97,6 +97,8 @@ struct ValeApp {
     share_sheet: Option<crate::share_sheet::ShareSheet>,
     #[cfg(target_os = "ios")]
     _lifecycle: Option<crate::lifecycle::Observer>,
+    #[cfg(target_os = "ios")]
+    _background: Option<vale_shell::background::Worker>,
     #[cfg(target_os = "ios")]
     _keyboard: Option<crate::keyboard::uikit::Observer>,
     /// The reader of the camera region and the folding region.
@@ -223,10 +225,20 @@ impl eframe::App for ValeApp {
         {
             if self.sharing.is_none() && !state.share.is_empty() {
                 let paths = std::mem::take(&mut state.share);
-                match &self.picker {
-                    Some(picker) if picker.export_file(&paths) => self.sharing = Some(paths),
-                    // Another picker shows. A later frame asks again.
-                    Some(_) => {
+                let shown = if state.to_share_sheet {
+                    let sheet = self.share_sheet.as_ref();
+                    sheet.map(|sheet| sheet.share(&paths, None))
+                } else {
+                    let picker = self.picker.as_ref();
+                    picker.map(|picker| picker.export_file(&paths))
+                };
+                match shown {
+                    // Another app can read a shared file after the sheet
+                    // closes, so the app does not wait for the sheet.
+                    Some(true) if state.to_share_sheet => {}
+                    Some(true) => self.sharing = Some(paths),
+                    // Another sheet shows. A later frame asks again.
+                    Some(false) => {
                         state.share = paths;
                         let wait = std::time::Duration::from_millis(500);
                         ui.ctx().request_repaint_after(wait);
@@ -271,7 +283,7 @@ impl eframe::App for ValeApp {
                     let files = crate::log_file::files_to_share();
                     crate::log_file::write("share log");
                     if let Some(sheet) = &self.share_sheet {
-                        sheet.share(&files, from);
+                        sheet.share(&files, Some(from));
                     }
                 }
                 #[cfg(target_os = "android")]
@@ -301,25 +313,9 @@ impl eframe::App for ValeApp {
                 Action::ImportRampDialog(id) => {
                     pick(&self.picker, &mut self.pick_for, PickFor::Ramp(id));
                 }
-                // The export goes to a temporary file. The Files app moves it
+                // The export goes to a temporary file. The system takes it
                 // after the export is complete.
-                #[cfg(target_os = "ios")]
-                Action::ExportRasterDialog(spec) if self.sharing.is_none() => {
-                    crate::files::clear_exports();
-                    let path = crate::files::export_dir().join(&spec.name);
-                    state.run_action(Action::ExportRaster(spec, path));
-                }
-                #[cfg(target_os = "ios")]
-                Action::ExportDialog(spec) if self.sharing.is_none() => {
-                    crate::files::clear_exports();
-                    let dir = crate::files::export_dir();
-                    let path = match spec.is_folder() {
-                        true => dir,
-                        false => dir.join(spec.file_name()),
-                    };
-                    state.run_action(Action::ExportPages(spec, path));
-                }
-                #[cfg(target_os = "android")]
+                #[cfg(any(target_os = "ios", target_os = "android"))]
                 Action::ExportRasterDialog(spec) => {
                     match new_folder(&export_dir(), SystemTime::now()) {
                         Ok(dir) => {
@@ -329,7 +325,7 @@ impl eframe::App for ValeApp {
                         Err(e) => state.status = format!("Could not export: {e}"),
                     }
                 }
-                #[cfg(target_os = "android")]
+                #[cfg(any(target_os = "ios", target_os = "android"))]
                 Action::ExportDialog(spec) => match new_folder(&export_dir(), SystemTime::now()) {
                     Ok(dir) => {
                         let path = match spec.is_folder() {
@@ -546,6 +542,8 @@ pub fn run_window(
         #[cfg(target_os = "ios")]
         _lifecycle: None,
         #[cfg(target_os = "ios")]
+        _background: None,
+        #[cfg(target_os = "ios")]
         _keyboard: None,
         #[cfg(target_os = "ios")]
         reserved: None,
@@ -655,6 +653,17 @@ pub fn run_window(
                     }
                 });
                 app._lifecycle = crate::lifecycle::Observer::new(save);
+                let (shared, ctx) = (app.state.clone(), cc.egui_ctx.clone());
+                let step = Box::new(move || {
+                    let more = (shared.try_borrow_mut())
+                        .is_ok_and(|mut state| state.export_in_background());
+                    if !more {
+                        // The first frame of the foreground goes on.
+                        ctx.request_repaint();
+                    }
+                    more
+                });
+                app._background = vale_shell::background::Worker::new(step);
             }
             Ok(Box::new(app))
         }),

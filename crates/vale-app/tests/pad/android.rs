@@ -381,7 +381,6 @@ fn a_banner_shows_the_copy_of_a_picked_file_and_its_error() {
     assert_eq!(h.state().file_note, None);
 }
 
-/// The iPad has only "Export…", which opens the Files app.
 #[test]
 fn an_export_form_has_a_button_that_saves_and_a_button_that_shares() {
     use vale_app::ui::export_form::{self, CANCEL, EXPORT, ExportForm, SHARE};

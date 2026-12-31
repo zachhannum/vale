@@ -38,7 +38,7 @@ pub fn import_dir() -> PathBuf {
     temp_dir().join("vale-import")
 }
 
-/// Android does not tell when another app is done with a shared file, so
+/// The system does not tell when another app is done with a shared file, so
 /// the file stays for this time.
 const SHARE_TIME: Duration = Duration::from_secs(3600);
 
@@ -64,9 +64,9 @@ pub fn new_folder(dir: &Path, now: SystemTime) -> io::Result<PathBuf> {
     }
 }
 
-/// Removes the export files that did not go to the Files app.
+/// Removes the export files of the last run.
 pub fn clear_exports() {
-    clear_dir(&export_dir());
+    let _ = std::fs::remove_dir_all(export_dir());
 }
 
 /// Removes the files of a folder. The folder stays.
