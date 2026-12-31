@@ -124,12 +124,13 @@ const POLYGON_MODES: [(PolygonMode, &str); 3] = [
 type Field<T> = (&'static str, fn(&mut BrushSettings) -> &mut T);
 
 /// The brush settings that one mode uses and all modes share.
-const FLOATS: [Field<f64>; 99] = [
+const FLOATS: [Field<f64>; 100] = [
     ("noise_raise_m", |b| &mut b.noise_raise_m),
     ("noise_lower_m", |b| &mut b.noise_lower_m),
     ("talus_deg", |b| &mut b.talus_deg),
     ("erosion", |b| &mut b.erosion),
     ("branching", |b| &mut b.branching),
+    ("uplift_irregularity", |b| &mut b.uplift_irregularity),
     ("deposition", |b| &mut b.deposition),
     ("river_size", |b| &mut b.river_size),
     ("river_bends", |b| &mut b.river_bends),
@@ -1060,6 +1061,7 @@ mod tests {
         globe.brush.tilt_erosion = 0.8;
         globe.brush.tilt_particles = true;
         globe.brush.basin_particles = true;
+        globe.brush.uplift_irregularity = 0.85;
         globe.brush.uplift_particles = true;
         globe.brush.range_particles = true;
         globe.brush.mountains_particles = true;

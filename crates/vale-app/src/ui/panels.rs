@@ -28,7 +28,7 @@ use crate::globe::brush::{
     COMPRESS_CURVE_LIMITS, COMPRESS_FEATHER_LIMITS, COMPRESS_TARGET_LIMITS, CoastSides, DEPOSITION,
     EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, FOLDS_SKEW, FOLDS_UNEVEN,
     HILL_BEND, HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED,
-    INLET_WIDTH_KM, LAND_ROUGHNESS_LIMITS, LAND_SHELF_NOISE_LIMITS, NOISE_GRAIN,
+    INLET_WIDTH_KM, IRREGULARITY, LAND_ROUGHNESS_LIMITS, LAND_SHELF_NOISE_LIMITS, NOISE_GRAIN,
     OPACITY as BRUSH_OPACITY, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM,
     RIDGE_SPREAD_MM, RIVER_BENDS, RIVER_SIZE, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH,
     SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TILT_ANGLES, TRENCH_BEND,
@@ -2526,6 +2526,12 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         seed(ui, state);
     }
     let globe = &mut state.globe;
+    if globe.brush.mode == Mode::Uplift {
+        let irregularity = &mut globe.brush.uplift_irregularity;
+        number::slider("Irregularity", irregularity, IRREGULARITY)
+            .percent()
+            .show(ui);
+    }
     let particles = globe.brush.has_particles();
     if let Some(on) = globe.brush.particles_mut() {
         ui.checkbox(on, "Particles");

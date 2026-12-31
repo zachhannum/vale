@@ -23,10 +23,10 @@ use crate::globe::brush::{
     COMPRESS_FEATHER_LIMITS, COMPRESS_TARGET_LIMITS, DEPOSITION, EROSION, FLATTEN_RATE,
     FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, FOLDS_SKEW, FOLDS_UNEVEN, HILL_BEND, HILL_LENGTH,
     HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM,
-    LAND_ROUGHNESS_LIMITS, LAND_SHELF_NOISE_LIMITS, NOISE_GRAIN, RIDGE_HILLS, RIDGE_MAGMA,
-    RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, RIVER_SIZE, SCALE_KM, SCARP_DROP,
-    SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M,
-    TILT_ANGLES, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height,
+    IRREGULARITY, LAND_ROUGHNESS_LIMITS, LAND_SHELF_NOISE_LIMITS, NOISE_GRAIN, RIDGE_HILLS,
+    RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, RIVER_SIZE, SCALE_KM,
+    SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG,
+    TERRACE_STEP_M, TILT_ANGLES, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, needs_height,
     range_spacing_limits, shape_text,
 };
 use crate::globe::brush::{AreaPaint, BrushSettings, brush_radius};
@@ -3852,6 +3852,9 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         widgets::switch_row(ui, controls, BASIN_UPLIFT, "Uplift", uplift);
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
+    if mode == Mode::Uplift {
+        row(ui, controls, state, Slider::Irregularity);
+    }
     let brush = &mut state.globe.brush;
     let particles = brush.has_particles();
     if let Some(on) = brush.particles_mut() {
@@ -4056,6 +4059,7 @@ pub fn slider_name(slider: Slider) -> &'static str {
         Slider::Asymmetry => "Brush asymmetry",
         Slider::Angle => "Brush angle",
         Slider::Roughness => "Brush roughness",
+        Slider::Irregularity => "Brush irregularity",
     }
 }
 
@@ -4099,6 +4103,7 @@ pub fn slider_label(mode: Mode, slider: Slider) -> &'static str {
         Slider::Asymmetry => "Asymmetry",
         Slider::Angle => "Angle",
         Slider::Roughness => panels::ROUGHNESS,
+        Slider::Irregularity => "Irregularity",
     }
 }
 
@@ -4481,6 +4486,11 @@ pub(super) fn brush_slider(
             Slider::Branching => {
                 let number = fraction(brush.branching, BRANCHING).default(defaults.branching);
                 set(number, &mut brush.branching);
+            }
+            Slider::Irregularity => {
+                let number = fraction(brush.uplift_irregularity, IRREGULARITY)
+                    .default(defaults.uplift_irregularity);
+                set(number, &mut brush.uplift_irregularity);
             }
             Slider::RainShadow => {
                 let mut shadow = project.world.rain_shadow;

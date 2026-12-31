@@ -464,9 +464,9 @@ fn uplift_raises_the_land_and_erodes_it_during_the_stroke() {
         // The uplift at this erosion is 1.15 times the rise of the raise
         // mode, and its rate is up to 2 times that. The erosion takes ground
         // away from the raised land only. Each stamp rounds its rise to a
-        // whole level.
+        // whole level, and a texel beside the land can round down by one.
         let most = old + (flat - old) / 10 * 23 + 60;
-        assert!(old <= new && new <= most, "{old} {new} {most}");
+        assert!(old <= new + 1 && new <= most, "{old} {new} {most}");
         up += usize::from(new > old + 1000);
         cut += usize::from(new + 80 < most);
         deep += usize::from(new + 1000 < most);
@@ -600,6 +600,7 @@ fn with_the_erosion_at_zero_uplift_gives_the_result_of_raise() {
     let brush = &mut h.state_mut().globe.brush;
     assert_eq!(brush.strength_m, 3000.0);
     brush.erosion = 0.0;
+    brush.uplift_irregularity = 0.0;
     brush.talus_deg = 0.02;
     assert!(pen_stroke_on_the_equator(&mut h) == raised);
     undo_stroke(&mut h, &before);

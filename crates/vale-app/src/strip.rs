@@ -44,10 +44,11 @@ pub enum Slider {
     Asymmetry,
     Angle,
     Roughness,
+    Irregularity,
 }
 
 /// The sliders, with their names in the file of the tools.
-pub const NAMES: [(Slider, &str); 35] = [
+pub const NAMES: [(Slider, &str); 36] = [
     (Slider::Size, "size"),
     (Slider::Hardness, "hardness"),
     (Slider::Flow, "flow"),
@@ -83,6 +84,7 @@ pub const NAMES: [(Slider, &str); 35] = [
     (Slider::Asymmetry, "asymmetry"),
     (Slider::Angle, "angle"),
     (Slider::Roughness, "roughness"),
+    (Slider::Irregularity, "irregularity"),
 ];
 
 /// The most sliders that the strip shows.
@@ -178,6 +180,7 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
         Mode::Plateau => out.push(Age),
         Mode::Scarp => out.push(Width),
         Mode::Land => out.push(Roughness),
+        Mode::Uplift => out.push(Irregularity),
         _ => {}
     }
     if matches!(

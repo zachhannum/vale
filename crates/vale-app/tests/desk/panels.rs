@@ -168,6 +168,7 @@ fn the_tool_panel_of_the_uplift_and_range_brushes_has_the_particles_switch() {
                 ("Brush particles", true),
                 ("Brush erosion", true),
                 ("Brush branching", uplift),
+                ("Brush irregularity", uplift),
                 ("Brush river size value", on),
                 ("Brush bends value", on),
                 ("Brush wind", !on),
