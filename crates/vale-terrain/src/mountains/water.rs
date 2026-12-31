@@ -1,14 +1,13 @@
 //! The particles of water of the Mountains mode.
 //!
-//! The network of rivers gives the plan of the range: its height, its main
-//! rivers, and the outlets of its basins. The land rises to a broad shape
-//! without valleys, and the particles cut the valleys while it rises.
+//! The particles start on the ground of the network, raised to a larger height,
+//! and they wear it down to the slopes that it had. Then the peaks of each part
+//! of the range get the height that the network gave them.
 
 use std::sync::Arc;
 
 use super::*;
-use crate::islands::gradient;
-use crate::particles::{ParticleSettings, Particles, RunWater, Stream, blur};
+use crate::particles::{ParticleSettings, Particles, RunWater, Stream};
 use crate::rock::rate;
 
 /// The particles of the Mountains mode.
@@ -25,72 +24,29 @@ pub struct MountainWater {
 const CELLS: usize = 768;
 const DRAFT_CELLS: usize = 256;
 
-/// The number of steps, and the number of the first ones in which the land
-/// rises.
-const STEPS: usize = 60;
-const RISING: usize = 36;
+/// The number of steps.
+const STEPS: usize = 40;
 
-/// The settings of the particles. The small valleys are steep, and the large
-/// ones are almost flat, so the main valleys are deep.
-const CUT: f32 = 3200.0;
-const RISE_KM: f32 = 26.0;
-const DEEP: f32 = 0.6;
-const HOLD: f32 = 0.7;
+/// How many times as high as the network ground the ground is at the start. The
+/// valleys stop cutting at the slopes of the network ground, so the particles
+/// wear down only the extra height.
+const RAISE: f32 = 2.0;
+/// The height at which the outlets inside the range stay, as a factor. It is
+/// about the height that the ground around them has at the end.
+const RAISE_SINK: f32 = 1.45;
+/// The settings of the particles.
+const CUT: f32 = 2400.0;
+const HOLD: f32 = 0.3;
 /// The power of the rate of the rock.
 const ROCK: f64 = 0.35;
-
-/// The part of the rise that the land has at the start, and the part of the
-/// valleys of the plan. They lead the first water.
-const START: f32 = 0.15;
-const HINT: f32 = 0.4;
-/// The distance over which the plan has no valleys, in kilometers.
-const BROAD_KM: f64 = 12.0;
-
-/// The part of the height at the foot, and the rise of it to the core. The
-/// core starts at this part of the half-width.
-const EDGE: f64 = 0.58;
-const CORE: f64 = 0.665;
-const CORE_AT: f64 = 0.7;
-/// How far the core wanders from the middle, as a part of the half-width.
-const WANDER: f64 = 0.35;
-const WANDER_KM: f64 = 160.0;
-/// How much the massifs differ in height, and their size.
-const MASSIFS: f64 = 0.525;
-const MASSIFS_KM: f64 = 110.0;
-/// The largest part of the rise that a block loses at a variance of 1, and the
-/// size of the blocks. The rivers find their way through the low blocks.
-const UNEVEN: f64 = 0.5;
-const UNEVEN_KM: f64 = 45.0;
-/// The width of the front, in `SIZE_KM`.
-const FRONT: f64 = 0.25;
-
-/// The drained area of a main river, in square kilometers. A river with
-/// `FULL_MAIN` times this area has the full effect.
-const MAIN_KM2: f64 = 400.0;
-const FULL_MAIN: f64 = 8.0;
-/// The part of the rise that the main valleys lose, and their width at a
-/// valleys setting of 0 and of 1.
-const MAIN: f64 = 0.9;
-const MAIN_KM: (f64, f64) = (2.0, 7.0);
 
 /// The ground with less than this part of the height of the peaks is the floor
 /// of a basin.
 const BASIN: f64 = 0.06;
 /// The distance over which the peaks count together, in kilometers.
 const PEAK_KM: f64 = 24.0;
-/// The limits of the factor that gives the peaks the height of the plan.
-const GAIN: (f64, f64) = (0.6, 2.5);
-/// The height of the highest summit, as a part of the height setting. Most of
-/// the high peaks are near the setting.
-const SUMMIT: f64 = 1.35;
-/// The largest bend of the heights that come down to the highest summit. A
-/// larger bend makes the tops flat.
-const BEND: f32 = 0.25;
-
-const SALT_RISE: u32 = 0x72_6973;
-const SALT_WANDER: u32 = 0x77_6e64;
-const SALT_MASSIFS: u32 = 0x6d_6173;
-const SALT_MAIN: u32 = 0x6d_6169;
+/// The limits of the factor that gives the peaks their height.
+const GAIN: (f64, f64) = (0.3, 1.2);
 
 /// The square cells of the particles on the plane.
 #[derive(Clone, Copy, Debug)]
@@ -127,16 +83,16 @@ impl Cells {
     }
 }
 
-/// The ground that the particles leave.
+/// The change of the ground by the particles.
 #[derive(Clone, Debug)]
 pub(super) struct Carved {
     cells: Cells,
-    /// The height of each cell, in meters.
+    /// The change of each cell, in meters.
     meters: Vec<f32>,
 }
 
 impl Carved {
-    /// The height at a place of the plane, in meters. A smooth curve goes
+    /// The change at a place of the plane, in meters. A smooth curve goes
     /// through the cells (Catmull and Rom 1974).
     pub fn at(&self, x: f64, y: f64) -> f64 {
         let n = self.cells.side;
@@ -192,70 +148,31 @@ impl Mountains {
             let (x, y) = cells.place(k);
             self.ground.rough_at(x, y) as f32
         });
-        // The relief of the plan, its peaks, and its shape without valleys.
-        let plan: Vec<f32> = par::cells(count, |k| {
-            if foot[k] <= 0.0 {
-                return 0.0;
-            }
+        // The ground of the network.
+        let normal: Vec<f32> = par::cells(count, |k| {
             let (x, y) = cells.place(k);
             let p = self.plane.dir_at(x, y);
             let (face, i, j) = map.texel_of(p);
-            let old = elevation.meters(map.level_before(face, i, j));
-            (self.height_at(p, old) as f32 - under[k]).max(0.0)
+            self.height_at(p, elevation.meters(map.level_before(face, i, j))) as f32
         });
         if stop() {
             return None;
         }
+        let relief: Vec<f64> = par::cells(count, |k| f64::from(normal[k] - under[k]).max(0.0));
         let reach = (PEAK_KM / cell_km).round().max(1.0) as usize;
-        let smooth = |v: &[f64]| box_blur(&box_blur(v, side, side, reach), side, side, reach);
-        let peaks = |relief: &[f32]| {
-            let relief: Vec<f64> = relief.iter().map(|&m| f64::from(m)).collect();
-            smooth(&max_filter(&relief, side, side, reach))
+        let peaks = |relief: &[f64]| {
+            let top = max_filter(relief, side, side, reach);
+            box_blur(&box_blur(&top, side, side, reach), side, side, reach)
         };
-        let high = peaks(&plan);
-        let broad = blur(&plan, side, (BROAD_KM / cell_km) as f32);
+        let high = peaks(&relief);
         let sinks = self.sinks(pos, &cells, |k| {
-            foot[k] > 0.05 * s && f64::from(plan[k]) < BASIN * high[k]
+            foot[k] > 0.05 * s && relief[k] < BASIN * high[k]
         });
         let streams = self.streams(pos, &cells);
-        let main = self.main_valleys(&streams, &cells);
-
-        // The height of the peaks at each place, with a high core and massifs.
-        let noise = |k: usize, size_km: f64, salt: u32| {
-            let (x, y) = cells.place(k);
-            turned_noise(self.plane.dir_at(x, y), size_km / km, self.seed ^ salt)
-        };
-        let goal: Vec<f64> = par::cells(count, |k| {
-            let (x, y) = cells.place(k);
-            let half = self.lattice_at(&self.half, x, y).max(1e-9);
-            let inside = foot[k] / half + WANDER * noise(k, WANDER_KM, SALT_WANDER);
-            let core = EDGE + CORE * smoothstep(0.0, CORE_AT, inside);
-            let massif = 1.0 + MASSIFS * noise(k, MASSIFS_KM, SALT_MASSIFS);
-            high[k] * core * massif.clamp(0.4, 1.5)
-        });
-        let basins = self.area.basins.clamp(0.0, 1.0);
-        let plateau = self.area.plateau.clamp(0.0, 1.0);
-        let uneven = UNEVEN * self.area.variance.clamp(0.0, 1.0);
-        let rise: Vec<f32> = par::cells(count, |k| {
-            // The outlets rise to their level in the plan.
-            if sinks[k] || foot[k] <= 0.0 {
-                return plan[k];
-            }
-            let block = noise(k, UNEVEN_KM, SALT_RISE);
-            let lost = uneven * smoothstep(0.0, 1.0, 0.5 + 0.8 * block);
-            // The width of the front changes, so its valleys differ.
-            let (x, y) = cells.place(k);
-            let front = FRONT * s * (1.0 + 0.8 * block).clamp(0.4, 1.8);
-            let front = front * self.width_part(x, y).max(0.2);
-            let front =
-                smoothstep(-0.2 * front, front, foot[k]) * smoothstep(0.0, 0.05 * s, foot[k]);
-            let part = f64::from(broad[k]) / high[k].max(1.0);
-            let low = 1.0 - basins * (1.0 - smoothstep(0.02, 0.35, part));
-            let deep = MAIN * (1.0 + 0.6 * noise(k, 30.0, SALT_MAIN)).clamp(0.5, 1.05);
-            let main = (1.0 - deep * main[k]).max(0.05);
-            let rise = goal[k] * low * (1.0 - lost) * front * main;
-            // The rivers of a plateau stay at their level in the plan.
-            rise.max(plateau * f64::from(plan[k])) as f32
+        // The network ground before its erosion: the same shape, but higher.
+        let start: Vec<f32> = par::cells(count, |k| {
+            let raise = if sinks[k] { RAISE_SINK } else { RAISE };
+            normal[k] + (raise - 1.0) * relief[k] as f32
         });
         let weight: Vec<f32> = par::cells(count, |k| {
             if sinks[k] {
@@ -264,23 +181,17 @@ impl Mountains {
                 smoothstep(0.0, 0.03 * s, foot[k]) as f32
             }
         });
-        let level = par::cells(count, |k| {
-            let bed = if sinks[k] { 0.0 } else { plan[k] - broad[k] };
-            under[k] + START * rise[k] + HINT * bed
-        });
-
-        let mut particles = Particles::new(level, side, cell_km as f32, self.seed);
+        let mut particles = Particles::new(start, side, cell_km as f32, self.seed);
         particles.set_settings(ParticleSettings {
-            cut: CUT,
-            rise_km: RISE_KM,
-            deep: DEEP,
             hold: HOLD,
+            ease: 1.0 / RAISE,
+            grade: f32::MAX,
+            cut: CUT,
             ..water.settings
         });
         particles.set_device(device.clone());
         particles.set_weight(weight);
         particles.set_sinks(sinks);
-        particles.set_risen(&rise);
         if let Some(strata) = &self.strata {
             particles.set_rock(par::cells(count, |k| {
                 let (x, y) = cells.place(k);
@@ -289,13 +200,10 @@ impl Mountains {
         }
         particles.start_on(&streams);
         let mut stopped = false;
-        for step in 0..STEPS {
+        for _ in 0..STEPS {
             stopped = stop();
             if stopped {
                 break;
-            }
-            if step < RISING {
-                particles.raise(|k| (1.0 - START) / RISING as f32 * rise[k]);
             }
             particles.step();
         }
@@ -306,33 +214,16 @@ impl Mountains {
             return None;
         }
 
-        // The peaks get the height of the goal.
-        let after = particles.level();
-        let relief = par::cells(count, |k| (after[k] - under[k]).max(0.0));
-        let (goal, new) = (smooth(&goal), peaks(&relief));
-        let relief = par::cells(count, |k| {
-            let gain = (goal[k].max(1.0) / new[k].max(1.0)).clamp(GAIN.0, GAIN.1);
-            after[k] - under[k] + relief[k] * (gain - 1.0) as f32
-        });
-
-        // The highest summit comes down to its limit, and all the ground comes
-        // down with it, so the peaks stay sharp.
-        let most = SUMMIT * self.area.height_m;
-        let limit = par::cells(count, |k| {
-            relief_of(most, elevation.max, f64::from(under[k])).max(1.0) as f32
-        });
-        let over = (0..count)
-            .filter(|&k| foot[k] > 0.0)
-            .map(|k| relief[k] / limit[k])
-            .fold(1.0, f32::max);
-        let bend = (1.0 - 1.0 / over).min(BEND);
-        let part = 1.0 / (over * (1.0 - bend));
+        // The peaks around each place get the height that the network gave them.
+        let level = particles.level();
+        let after = par::cells(count, |k| f64::from(level[k] - under[k]).max(0.0));
+        let new = peaks(&after);
         let meters = par::cells(count, |k| {
-            let relief = relief[k];
-            if relief <= 0.0 {
-                return under[k] + relief;
+            if foot[k] <= 0.0 {
+                return 0.0;
             }
-            under[k] + part * relief * (1.0 - bend * relief / (over * limit[k]))
+            let gain = (high[k].max(1.0) / new[k].max(1.0)).clamp(GAIN.0, GAIN.1);
+            (after[k] * gain - relief[k]) as f32
         });
         Some(Carved { cells, meters })
     }
@@ -396,52 +287,6 @@ impl Mountains {
             })
             .collect()
     }
-
-    /// How much each cell is in a main valley, from 0 to 1.
-    fn main_valleys(&self, streams: &[Stream], cells: &Cells) -> Vec<f64> {
-        const PARTS: usize = 4;
-        let side = cells.side;
-        let mut main = vec![0.0f32; side * side];
-        for stream in streams {
-            let large = smoothstep(
-                MAIN_KM2.ln(),
-                (FULL_MAIN * MAIN_KM2).ln(),
-                f64::from(stream.area).max(1.0).ln(),
-            );
-            for part in 0..PARTS {
-                let t = part as f32 / PARTS as f32;
-                let [x, y] = [0, 1].map(|a| stream.at[a] + t * stream.way[a]);
-                if x >= 0.0 && y >= 0.0 && x < side as f32 && y < side as f32 {
-                    let k = y as usize * side + x as usize;
-                    main[k] = main[k].max(large as f32);
-                }
-            }
-        }
-        let valleys = self.area.valleys.clamp(0.0, 1.0);
-        let wide = MAIN_KM.0 + (MAIN_KM.1 - MAIN_KM.0) * valleys;
-        let sigma = wide / (cells.cell * self.area.world_km);
-        let main = blur(&main, side, sigma as f32);
-        // The middle of a blurred line one cell wide.
-        let line = (1.0 / (sigma * std::f64::consts::TAU.sqrt())).min(1.0);
-        par::cells(main.len(), |k| (f64::from(main[k]) / line).min(1.0))
-    }
-}
-
-/// Noise from about -1 to 1, with features of `size` radians. The turn of each
-/// octave keeps it away from the axes of the cells.
-fn turned_noise(dir: V3, size: f64, seed: u32) -> f64 {
-    let mut p = dir.map(|v| v / size);
-    let mut sum = 0.0;
-    for octave in 0..3u32 {
-        p = [
-            0.36 * p[0] + 0.48 * p[1] - 0.8 * p[2],
-            -0.8 * p[0] + 0.6 * p[1],
-            0.48 * p[0] + 0.64 * p[1] + 0.6 * p[2],
-        ];
-        let scale = f64::from(1u32 << octave);
-        sum += gradient(p.map(|v| v * scale), seed.wrapping_add(octave)) / scale;
-    }
-    sum
 }
 
 #[cfg(test)]

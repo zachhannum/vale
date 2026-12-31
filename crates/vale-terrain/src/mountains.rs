@@ -1595,16 +1595,9 @@ impl Mountains {
             * (MASSIF_LOW + (MASSIF_TOP - MASSIF_LOW) * (0.5 + 0.5 * massif).clamp(0.0, 1.0));
         let gain = target / self.peak_at(x, y).max(1.0);
         let part = gain * self.foothills(x, y, width) * top / setting;
-        let h = match &self.carved {
-            Some(carved) => carved.at(x, y) - under,
-            None => self.relief_with(x, y, Some(part)),
-        };
+        let h = self.relief_with(x, y, Some(part));
         let detail = DETAIL * top * fractal_with(p, DETAIL_SIZE * s, self.seed ^ SALT_DETAIL, 4, 2);
         let m = under + h + detail * smoothstep(0.0, 0.3 * top, h);
-        if self.carved.is_some() {
-            // `carve` limits the summits.
-            return old_m + (m - old_m) * inside;
-        }
         let cap = (CAP * top).min(most_relief(self.elevation.max, under));
         // The cap leaves the ground below the knee as it is, and it bends
         // the ground above it toward the cap, so only the summits come
@@ -1615,6 +1608,7 @@ impl Mountains {
         } else {
             m
         };
+        let m = m + self.carved.as_ref().map_or(0.0, |carved| carved.at(x, y));
         old_m + (m - old_m) * inside
     }
 

@@ -424,17 +424,15 @@ When you paint more, the rivers far from the change keep their place and height.
 - Variance sets how much the sizes of the rivers differ.
 - Plateau puts inner basins in the middle of the area, so it becomes a high plateau with a steep rim.
 - Basins breaks the area into separate ranges with low basins between them.
-- Particles cuts the valleys with the particles of Erode while the land rises. It is off by default. River size and Bends work as in Erode, and the modes share their values.
+- Particles erodes the range with the particles of Erode. It is off by default. River size and Bends work as in Erode, and the modes share their values.
 - Seed.
 
 The mode has no Hardness. The peaks stay below the top of the elevation range of the layer.
 
-With Particles, the network is only the plan of the range. It gives the height of the peaks, the lines of the main rivers, and the outlets of the inner basins. The land rises to a broad shape with no small valleys, and the particles cut all the valleys while it rises. The broad shape has a high core that wanders along the range, massifs of different heights, and deep main valleys along the large rivers of the plan. The water ends at the foot and at the outlets, so the rivers of the plain do not cut the range.
+With Particles, the erosion works as in Basin. The start is the ground of the network at two times its height. The particles start on the rivers of the network, and they wear the ground down in all the valleys. Each valley stops cutting at about the slope that it has with Particles off, so the particles remove only the extra height. Then the peaks of each part of the range get the height that the network gave them. The massifs and the large valleys thus stay, and the water shapes the crests and the side valleys.
 
-- A small valley of the range stops cutting at a much steeper slope than a large one. Hard rock stops the cut at a steeper slope, so it holds the high peaks.
-- Most of the high peaks are near the Relief setting. A few summits stand up to 35 percent above it. If a summit is higher, all the ground comes down with it, so the tops do not become flat.
-- Valleys sets the width of the main valleys, and Variance sets how unevenly the land rises.
-- The rivers of a plateau and the floors of the basins stay at their level in the plan.
+- The water ends at the foot, at the outlets of the inner basins, and on the floors of the low basins. The rivers of the plain thus do not cut the range, and a plateau stays high.
+- Hard rock stops the cut at a steeper slope.
 - More paint can change the whole range, because the water of all its parts is connected.
 
 A cell of the particles is as large as a texel. If the area needs more than 768 cells along one side, its cells are larger. While you paint, the worker makes a draft with at most 256 cells along one side. After you lift the pen, it makes the full result. The water runs on the GPU, as in Erode.

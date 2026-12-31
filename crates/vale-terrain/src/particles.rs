@@ -360,7 +360,7 @@ fn add_rows<'a>(out: &mut [f32], bell: &[f32], row: impl Fn(usize) -> &'a [f32])
 }
 
 /// Blurs `data` with a bell of the standard deviation `sigma`, in cells.
-pub(crate) fn blur(data: &[f32], side: usize, sigma: f32) -> Vec<f32> {
+fn blur(data: &[f32], side: usize, sigma: f32) -> Vec<f32> {
     if sigma <= 0.0 {
         return data.to_vec();
     }
