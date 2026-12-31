@@ -4102,6 +4102,7 @@ mod tests {
             channel: crate::channel::ChannelShape::default(),
             invert: false,
             inlet: crate::Inlet::default(),
+            profile: None,
             limits: Limits::default(),
         };
         map.begin_stroke();

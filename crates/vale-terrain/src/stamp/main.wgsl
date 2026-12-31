@@ -573,7 +573,7 @@ fn shore_at(at: vec2<i32>) -> vec4<f32> {
     let side = window_index[table + 4u];
     let texel = vec2<u32>(at);
     let place = texel / side - vec2<u32>(window_index[table], window_index[table + 1u]);
-    let slot = window_index[table + 5u + place.y * window_index[table + 2u] + place.x];
+    let slot = window_index[table + SHORE_SLOTS + place.y * window_index[table + 2u] + place.x];
     if slot == NO_SHORE {
         return vec4<f32>(0.0);
     }
@@ -647,6 +647,35 @@ fn coast_level(start: f32, shore: vec4<f32>, shift: f32) -> f32 {
     return sea + select(min(level, -1.0), max(level, 0.0), new_distance > 0.0);
 }
 
+// The level after the profile of the coast, as in `coast_profile`.
+fn coast_profile(level: f32, shore: vec4<f32>, shift: f32, value: f32) -> f32 {
+    let table = group.inlet_tables.z;
+    if table == NO_TABLE || shore.x == 0.0 {
+        return level;
+    }
+    let distance = shore.x + shift;
+    let side = select(1u, 0u, distance > 0.0);
+    let width = bitcast<f32>(window_index[table + SHORE_PROFILE + side]);
+    if width <= 0.0 {
+        return level;
+    }
+    let x = abs(distance) * (1.0 + PROFILE_NOISE * value) / width;
+    if x >= 1.0 {
+        return level;
+    }
+    let sea = f32(group.sea);
+    let at = x * f32(PROFILE_PARTS);
+    let i = min(u32(at), PROFILE_PARTS - 1u);
+    let first = table + SHORE_PROFILE + 2u + side * (PROFILE_PARTS + 1u) + i;
+    let a = bitcast<f32>(window_index[first]);
+    let b = bitcast<f32>(window_index[first + 1u]);
+    let depth = a + (b - a) * (at - f32(i));
+    let goal = select(-depth, depth, side == 0u);
+    let weight = 1.0 - smooth_between(PROFILE_FADE, 1.0, x);
+    let height = level - sea + (goal - (level - sea)) * weight;
+    return sea + select(min(height, -1.0), max(height, 0.0), side == 0u);
+}
+
 // The largest ratio between the slopes of the land and of the sea floor in
 // `coast_step`.
 const COAST_RATIO = 100.0;
@@ -687,10 +716,10 @@ fn coastline_change(
         if part > 0.0 {
             part *= (1.0 - cut.y) * (1.0 - shore.w);
         }
-        let level = coast_level(start, shore, size * part);
+        let level = coast_profile(coast_level(start, shore, size * part), shore, size * part, v);
         goal = min(level, max(level - (start - cut.x), cut.x));
     } else {
-        goal = coast_level(start, shore, size * part);
+        goal = coast_profile(coast_level(start, shore, size * part), shore, size * part, v);
     }
     return coast_step(old, goal, shore, min(amount, 1.0)) - old;
 }

@@ -46,6 +46,44 @@ pub struct ShoreTile {
     pub(crate) texels: Vec<[u16; 4]>,
 }
 
+/// The number of parts of a side in a `ProfileTable`.
+pub(crate) const PROFILE_PARTS: usize = 64;
+
+/// The profile of a coastline stamp as numbers that the shader also reads: the
+/// land and then the sea.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ProfileTable {
+    /// The width of each side in radians. 0 is a side with no profile.
+    pub(crate) widths: [f32; 2],
+    /// The levels above the sea or below it, at equal steps from the shore.
+    pub(crate) heights: [[f32; PROFILE_PARTS + 1]; 2],
+}
+
+impl ProfileTable {
+    fn new(profile: Option<CoastProfile>) -> ProfileTable {
+        let profile = profile.unwrap_or_default();
+        let sides = [profile.land, profile.sea];
+        ProfileTable {
+            widths: sides.map(|side| side.map_or(0.0, |s| s.width.max(0.0) as f32)),
+            heights: sides.map(|side| {
+                std::array::from_fn(|i| {
+                    let x = i as f64 / PROFILE_PARTS as f64;
+                    side.map_or(0.0, |s| (s.height * s.curve.at(x)).max(0.0) as f32)
+                })
+            }),
+        }
+    }
+
+    /// The height of a side (0 for the land, 1 for the sea) at `x`, from 0 at
+    /// the shore to 1 at its width.
+    pub(crate) fn height(&self, side: usize, x: f64) -> f64 {
+        let at = x.clamp(0.0, 1.0) * PROFILE_PARTS as f64;
+        let i = (at as usize).min(PROFILE_PARTS - 1);
+        let [a, b] = [i, i + 1].map(|i| f64::from(self.heights[side][i]));
+        a + (b - a) * (at - i as f64)
+    }
+}
+
 /// The shore near one stamp.
 #[derive(Clone, Debug)]
 pub struct ShoreField {
@@ -59,6 +97,7 @@ pub struct ShoreField {
     pub(crate) limit: f64,
     /// The angle of one texel step, in radians.
     pub(crate) texel: f64,
+    pub(crate) profile: Arc<ProfileTable>,
     /// The tiles with a shore within the limit, by their index.
     pub(crate) tiles: HashMap<usize, Arc<ShoreTile>>,
 }
@@ -108,15 +147,17 @@ struct Mouth {
     weight: f64,
 }
 
-/// The settings that the parts of a field depend on: the limit, the inlets,
-/// the reference area of the channels, and the seed.
-type Key = (f64, Inlet, f64, u32);
+/// The settings that the parts of a field depend on: the limit, the reach of
+/// the slopes, the inlets, the reference area of the channels, and the seed.
+type Key = (f64, f64, Inlet, f64, u32);
 
 /// The parts of the field that a stroke has made.
 #[derive(Default)]
 struct Parts {
     key: Option<Key>,
     limit: f64,
+    /// The cells within this distance give the slopes of a place.
+    reach: f64,
     mouths: Vec<Mouth>,
     /// The center and the radius of each tile, as a chord.
     bounds: Arc<Vec<(V3, f64)>>,
@@ -152,7 +193,15 @@ impl Heightmap {
     ) -> ShoreField {
         let texel = FRAC_PI_2 / self.n as f64;
         // No texel farther than this from the shore changes.
-        let limit = 2.0 * stamp.strength.max(stamp.lower).max(0.0) + 2.0 * texel;
+        let shift = stamp.strength.max(stamp.lower).max(0.0);
+        let reach = 2.0 * shift + 2.0 * texel;
+        let profile = ProfileTable::new(stamp.profile);
+        let width = f64::from(profile.widths[0].max(profile.widths[1]));
+        let limit = if width > 0.0 {
+            reach.max(shift + width / (1.0 - noise::PROFILE_NOISE) + 2.0 * texel)
+        } else {
+            reach
+        };
         // The shader gets the same 32-bit limit.
         let limit = f64::from(limit as f32);
         let mut fresh = Parts::default();
@@ -163,11 +212,18 @@ impl Heightmap {
         } else {
             &mut fresh
         };
-        let key = Some((limit, stamp.inlet, stamp.channel.reference, stamp.seed));
+        let key = Some((
+            limit,
+            reach,
+            stamp.inlet,
+            stamp.channel.reference,
+            stamp.seed,
+        ));
         if parts.key != key {
             *parts = Parts {
                 key,
                 limit,
+                reach,
                 mouths: self.mouths(stamp, texel),
                 bounds: Arc::new(self.tile_bounds()),
                 ..Parts::default()
@@ -190,6 +246,7 @@ impl Heightmap {
             per_side: self.per_side,
             limit,
             texel,
+            profile: Arc::new(profile),
             tiles: (wanted.iter())
                 .filter_map(|k| Some((*k, parts.tiles[k].clone()?)))
                 .collect(),
@@ -279,30 +336,30 @@ impl Heightmap {
             return;
         }
         let bounds = parts.bounds.clone();
-        // The tiles within the limit of a tile. A chord is shorter than its
+        // The tiles within a distance of a tile. A chord is shorter than its
         // angle.
-        let near = |index: usize| -> Vec<usize> {
+        let near = |index: usize, reach: f64| -> Vec<usize> {
             let (center, radius) = bounds[index];
             (0..bounds.len())
-                .filter(|&k| chord(center, bounds[k].0) <= radius + bounds[k].1 + parts.limit)
+                .filter(|&k| chord(center, bounds[k].0) <= radius + bounds[k].1 + reach)
                 .collect()
         };
         let missing = |sets: &[Vec<usize>], has: &dyn Fn(&usize) -> bool| -> Vec<usize> {
             let all: BTreeSet<usize> = sets.iter().flatten().copied().collect();
             all.into_iter().filter(|k| !has(k)).collect()
         };
-        let around = par::tasks(new.len(), |i| near(new[i]));
+        let around = par::tasks(new.len(), |i| near(new[i], parts.reach));
         // The slopes of a tile read the distances of the tiles around it.
         let raws = missing(&around, &|k| parts.raw.contains_key(k));
-        let reads = par::tasks(raws.len(), |i| near(raws[i]));
+        let reads = par::tasks(raws.len(), |i| near(raws[i], parts.limit));
         let points = missing(&reads, &|k| parts.points.contains_key(k));
         let made = par::tasks(points.len(), |i| Arc::new(self.shore_points(points[i])));
         parts.points.extend(points.into_iter().zip(made));
-        let limit = parts.limit;
+        let (limit, reach) = (parts.limit, parts.reach);
         let made = par::tasks(raws.len(), |i| {
             let near = reads[i].iter().flat_map(|k| parts.points[k].iter());
             let points: Vec<V3> = near.copied().collect();
-            Arc::new(self.shore_distances(raws[i], &points, limit))
+            Arc::new(self.shore_distances(raws[i], &points, limit, reach))
         });
         parts.raw.extend(raws.into_iter().zip(made));
         let made = par::tasks(new.len(), |i| {
@@ -313,7 +370,7 @@ impl Heightmap {
             let mouths: Vec<&Mouth> = (parts.mouths.iter())
                 .filter(|m| chord(center, m.place) <= radius + limit + 2.0 * m.width)
                 .collect();
-            self.shore_tile(new[i], &parts.raw[&new[i]], &cells, &mouths, limit)
+            self.shore_tile(new[i], &parts.raw[&new[i]], &cells, &mouths, limit, reach)
         });
         parts.tiles.extend(new.into_iter().zip(made));
     }
@@ -352,7 +409,7 @@ impl Heightmap {
 
     /// The distance from each texel of a tile to the nearest of `points`, and
     /// the cells of the slopes.
-    fn shore_distances(&self, index: usize, points: &[V3], limit: f64) -> Raw {
+    fn shore_distances(&self, index: usize, points: &[V3], limit: f64, reach: f64) -> Raw {
         let (face, rect) = self.tile_rect(index);
         let t = self.tile;
         let sea = f64::from(self.elevation().sea_level());
@@ -374,12 +431,8 @@ impl Heightmap {
                     .sqrt();
                 near.clear();
                 if least <= limit + radius {
-                    let reach = least + 2.0 * radius + 1e-12;
-                    near.extend(
-                        points
-                            .iter()
-                            .filter(|&&p| chord2(center, p) <= reach * reach),
-                    );
+                    let far = least + 2.0 * radius + 1e-12;
+                    near.extend(points.iter().filter(|&&p| chord2(center, p) <= far * far));
                 }
                 for y in y0..y1 {
                     for x in x0..x1 {
@@ -410,7 +463,7 @@ impl Heightmap {
                     for y in y0..y1 {
                         for x in x0..x1 {
                             let d = f64::from(distance[self.offset(x, y)]);
-                            if d.abs() > 0.5 * limit {
+                            if d.abs() > 0.5 * reach {
                                 continue;
                             }
                             let h = f64::from(self.level_before(face, x, y)) - sea;
@@ -436,6 +489,7 @@ impl Heightmap {
     }
 
     /// The tile of the field from its distances and the cells near it.
+    #[allow(clippy::too_many_arguments)]
     fn shore_tile(
         &self,
         index: usize,
@@ -443,6 +497,7 @@ impl Heightmap {
         cells: &[&Cell],
         mouths: &[&Mouth],
         limit: f64,
+        reach: f64,
     ) -> Option<Arc<ShoreTile>> {
         let distance = raw.distance.as_ref()?;
         let (face, rect) = self.tile_rect(index);
@@ -461,7 +516,7 @@ impl Heightmap {
                 let (mut land, mut sea) = ([0.0; 2], [0.0; 2]);
                 for cell in cells {
                     let d = chord(p, cell.center);
-                    let k = d / (limit + size);
+                    let k = d / (reach + size);
                     if k >= 1.0 {
                         continue;
                     }

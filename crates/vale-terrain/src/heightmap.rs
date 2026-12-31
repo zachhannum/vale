@@ -17,6 +17,7 @@ use crate::channel::{
 use crate::cube::{Elevation, FACES, face_dir, face_of, unwarp, warp};
 use crate::erode::ErodeStep;
 use crate::flow::{ChannelMap, ChannelWindow};
+use crate::folds::TaperCurve;
 use crate::line::{LinePlace, LinePlan, LinePoint};
 use crate::margin::MarginPlan;
 use crate::math::{V3, add, angle, cross, dot, length, normalize, scale};
@@ -307,6 +308,8 @@ pub struct Stamp {
     pub channel: ChannelShape,
     /// The inlets of the coastline mode.
     pub inlet: Inlet,
+    /// The profile of the ground of the coastline mode, if it has one.
+    pub profile: Option<CoastProfile>,
     pub limits: Limits,
 }
 
@@ -338,6 +341,85 @@ pub struct Inlet {
     /// The height of the largest river above sea level where its inlet
     /// ends, in 16-bit steps.
     pub reach: f64,
+}
+
+/// The profile of one side of a coast: the height of the ground, or the depth
+/// of the sea floor, against the distance to the shore.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CoastSide {
+    /// The distance from the shore to the end of the profile, in radians.
+    pub width: f64,
+    /// The height above sea level or the depth below it where the curve is 1,
+    /// in 16-bit steps.
+    pub height: f64,
+    /// From the shore to the end of the profile.
+    pub curve: TaperCurve,
+}
+
+/// The profile that the coastline mode gives the ground. A side with none
+/// keeps its ground.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CoastProfile {
+    pub land: Option<CoastSide>,
+    pub sea: Option<CoastSide>,
+}
+
+/// A kind of coast that a profile can have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoastPreset {
+    /// Low land that rises gently, and a shallow sea floor.
+    Beach,
+    /// A cliff at the shore, and a sea floor that drops fast.
+    Cliffs,
+    /// A coastal plain, and a wide shelf with a slope to the deep floor.
+    Shelf,
+}
+
+/// The width in kilometers, the height in meters, and the curve of one side
+/// of a preset.
+pub type PresetSide = (f64, f64, TaperCurve);
+
+impl CoastPreset {
+    /// The land and the sea of the preset.
+    pub fn sides(self) -> [PresetSide; 2] {
+        let side =
+            |width: f64, height: f64, points: &[[f64; 2]]| (width, height, TaperCurve::new(points));
+        match self {
+            CoastPreset::Beach => [
+                side(40.0, 80.0, &[[0.0, 0.0], [0.4, 0.15], [0.75, 0.5]]),
+                side(60.0, 120.0, &[[0.0, 0.0], [0.3, 0.2], [0.7, 0.6]]),
+            ],
+            CoastPreset::Cliffs => [
+                side(15.0, 250.0, &[[0.0, 0.6], [0.3, 0.85]]),
+                side(20.0, 150.0, &[[0.0, 0.25], [0.4, 0.7]]),
+            ],
+            CoastPreset::Shelf => [
+                side(60.0, 100.0, &[[0.0, 0.0], [0.5, 0.3]]),
+                side(
+                    160.0,
+                    2500.0,
+                    &[[0.0, 0.0], [0.5, 0.04], [0.65, 0.08], [0.8, 0.45]],
+                ),
+            ],
+        }
+    }
+}
+
+impl CoastSide {
+    /// A side on a world with a radius of `world_km`.
+    pub fn new(
+        width_km: f64,
+        height_m: f64,
+        curve: TaperCurve,
+        world_km: f64,
+        elevation: Elevation,
+    ) -> CoastSide {
+        CoastSide {
+            width: width_km / world_km,
+            height: height_m / elevation.meters_per_level(),
+            curve,
+        }
+    }
 }
 
 /// The drained area where an inlet has the width of `Inlet::width`, in

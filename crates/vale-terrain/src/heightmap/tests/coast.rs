@@ -181,12 +181,83 @@ fn a_coastline_stamp_leaves_ground_with_no_shore_near_it() {
     }
 }
 
+/// A side of a profile that is `width` texels wide and rises evenly to
+/// `height` levels.
+fn even_side(n: usize, width: f64, height: f64) -> CoastSide {
+    CoastSide {
+        width: width * FRAC_PI_2 / n as f64,
+        height,
+        curve: TaperCurve::new(&[[0.0, 0.0]]),
+    }
+}
+
+#[test]
+fn a_profile_gives_the_ground_its_heights_and_keeps_the_shore() {
+    let n = 256;
+    let place = (10.0, 10.0);
+    let sea = Elevation::default().sea_level() as u16;
+    let (land, water) = (even_side(n, 20.0, 1000.0), even_side(n, 30.0, 3000.0));
+    for (on_land, on_sea) in [(true, true), (true, false), (false, true)] {
+        let mut map = sloped_coast(n, place, 400.0);
+        let before = map.snapshot();
+        let stamp = Stamp {
+            strength: 0.0,
+            lower: 0.0,
+            hardness: 1.0,
+            flow: 1.0,
+            profile: Some(CoastProfile {
+                land: on_land.then_some(land),
+                sea: on_sea.then_some(water),
+            }),
+            ..coast_stamp(n, lonlat_to_dir(place.0, place.1))
+        };
+        let plan = map.stamp_plan(&stamp);
+        map.stamp(&stamp);
+        let mut shaped = [0, 0];
+        for (face, x, y) in plan_texels(&plan) {
+            let (old, new) = (before.texel(face, x, y), map.texel(face, x, y));
+            assert_eq!(old >= sea, new >= sea, "the shore moved");
+            let side = usize::from(old < sea);
+            if !([on_land, on_sea][side]) {
+                assert_eq!(old, new, "a side that is off changed");
+                continue;
+            }
+            let p = map.texel_dir(face, x, y);
+            if old == new || angle(p, stamp.center) > 0.95 * stamp.radius {
+                continue;
+            }
+            let Some(shore) = shore_of(&map, &plan, face, x, y) else {
+                continue;
+            };
+            let s = [land, water][side];
+            let part = shore.distance.abs() / s.width;
+            // The noise moves the place on the curve by 30 percent at most.
+            if part < 0.45 {
+                let height = f64::from(new.abs_diff(sea));
+                let (low, high) = (0.69 * part * s.height, 1.31 * part * s.height);
+                assert!(
+                    (low - 2.0..=high + 2.0).contains(&height),
+                    "{part}: {height}"
+                );
+                shaped[side] += 1;
+            }
+        }
+        assert_eq!(shaped.map(|s| s > 100), [on_land, on_sea], "{shaped:?}");
+    }
+}
+
 #[test]
 fn a_second_pass_in_a_coastline_stroke_adds_no_more_change() {
     let n = 128;
     let center = lonlat_to_dir(10.0, 10.0);
     let mut map = sloped_coast(n, (10.0, 10.0), 20.0);
-    let stamp = coast_stamp(n, center);
+    let stamp = Stamp {
+        profile: Some(CoastProfile {
+            land: Some(even_side(n, 10.0, 600.0)),
+            sea: Some(even_side(n, 15.0, 900.0)),
+        }),
+        ..coast_stamp(n, center)
+    };
     let before = all_levels(&map);
     map.begin_stroke();
     for _ in 0..100 {
@@ -248,7 +319,7 @@ fn coast_targets(map: &Heightmap, stamp: &Stamp, start: &[u16]) -> Vec<(usize, f
         let near = lines.map(|(l, bin)| (l, inlet_curves(&plan.stamp, l, bin, texel)));
         let lines = near.as_ref().map(|(l, near)| (*l, &near[..]));
         let start = f64::from(start[y * n + x]);
-        let target = coast_target(start, sea, value, shore, &plan.stamp, lines, p, texel);
+        let target = coast_target(start, sea, value, shore, &plan.stamp, lines, p, texel, None);
         targets.push((y * n + x, target));
     }
     targets

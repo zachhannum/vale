@@ -1825,6 +1825,7 @@ impl Tip<'_> {
             },
             channel: ChannelShape::default(),
             inlet: vale_terrain::Inlet::default(),
+            profile: None,
             limits: self.brush.limits(),
         }
     }
@@ -3421,6 +3422,7 @@ mod tests {
             channel: vale_terrain::ChannelShape::default(),
             invert: false,
             inlet: vale_terrain::Inlet::default(),
+            profile: None,
             limits: Limits::default(),
         })
     }

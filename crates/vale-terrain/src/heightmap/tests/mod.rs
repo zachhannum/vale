@@ -45,6 +45,7 @@ pub(super) fn raise(center: V3, radius: f64) -> Stamp {
         channel: ChannelShape::default(),
         invert: false,
         inlet: Inlet::default(),
+        profile: None,
         limits: Limits::default(),
     }
 }

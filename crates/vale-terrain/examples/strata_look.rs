@@ -438,6 +438,7 @@ fn paint_uplift(
         grain: 0.0,
         channel: Default::default(),
         inlet: Default::default(),
+        profile: None,
         limits: Default::default(),
     };
     if let Some(mut rising) = rising {

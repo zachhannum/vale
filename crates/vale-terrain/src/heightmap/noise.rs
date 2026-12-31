@@ -1,5 +1,6 @@
 //! The noise, the coast, and the inlet functions of the brushes, and the coverage of a brush.
 
+use super::shore::ProfileTable;
 use super::*;
 
 /// The height above sea level, in meters, where the noise mode has its full
@@ -263,6 +264,46 @@ pub(crate) fn coast_level(start: f64, sea: f64, shore: Option<Shore>, shift: f64
     }
 }
 
+/// How much the noise changes the distance to the shore that the profile reads,
+/// so the edge of a shelf is not parallel to the shore.
+pub(crate) const PROFILE_NOISE: f64 = 0.3;
+/// The part of the width of a side where the profile starts to go over into
+/// the ground of the start of the stroke.
+const PROFILE_FADE: f64 = 0.6;
+
+/// The level after the profile of the coast. `level` is the result of
+/// `coast_level` for the same `shift`, and `value` is the noise from -1 to 1.
+/// The ground stays on its side of the shore.
+fn coast_profile(
+    level: f64,
+    sea: f64,
+    shore: Option<Shore>,
+    shift: f64,
+    value: f64,
+    profile: &ProfileTable,
+) -> f64 {
+    let Some(shore) = shore else { return level };
+    let distance = shore.distance + shift;
+    let side = usize::from(distance <= 0.0);
+    let width = f64::from(profile.widths[side]);
+    if width <= 0.0 {
+        return level;
+    }
+    let x = distance.abs() * (1.0 + PROFILE_NOISE * value) / width;
+    if x >= 1.0 {
+        return level;
+    }
+    let height = profile.height(side, x);
+    let goal = if side == 0 { height } else { -height };
+    let weight = 1.0 - smoothstep(x, PROFILE_FADE, 1.0);
+    let height = level - sea + (goal - (level - sea)) * weight;
+    sea + if side == 0 {
+        height.max(0.0)
+    } else {
+        height.min(-1.0)
+    }
+}
+
 /// The largest ratio between the slopes of the land and of the sea floor in
 /// `coast_step`.
 const COAST_RATIO: f64 = 100.0;
@@ -339,7 +380,7 @@ const FJORD: InletShape = InletShape {
 
 /// The target level of a coastline stamp at the texel at `p`, with the
 /// fractal noise `value` and the inlets of the curves `near` of `lines`. The
-/// noise moves the shore, and then each inlet cuts the ground. `texel` is the
+/// noise moves the shore, the profile shapes the ground, and then each inlet cuts it. `texel` is the
 /// angle of one texel step.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn coast_target(
@@ -351,7 +392,13 @@ pub(crate) fn coast_target(
     lines: Option<(&ChannelLines, &[u32])>,
     p: V3,
     texel: f64,
+    profile: Option<&ProfileTable>,
 ) -> f64 {
+    let level_at = |shift: f64| {
+        let level = coast_level(start, sea, shore, shift);
+        let noise = (COAST_SPAN * value).clamp(-1.0, 1.0);
+        profile.map_or(level, |p| coast_profile(level, sea, shore, shift, noise, p))
+    };
     let part = coast_curve(value);
     let size = if part > 0.0 {
         stamp.strength
@@ -359,7 +406,7 @@ pub(crate) fn coast_target(
         stamp.lower
     };
     let Some((lines, near)) = lines else {
-        return coast_level(start, sea, shore, size * part);
+        return level_at(size * part);
     };
     let inlet = &stamp.inlet;
     let shape = match inlet.kind {
@@ -402,7 +449,7 @@ pub(crate) fn coast_target(
     } else {
         part
     };
-    let level = coast_level(start, sea, shore, size * part);
+    let level = level_at(size * part);
     level.min((level - (start - floor)).max(floor))
 }
 

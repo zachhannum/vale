@@ -158,6 +158,13 @@ const NO_SHORE = 0xffffffffu;
 // The same numbers as `STEPS` and `SLOPE_PARTS` in `heightmap/shore.rs`.
 const SHORE_STEPS = 32767.0;
 const SLOPE_PARTS = 16.0;
+// The same number as `PROFILE_PARTS` in `heightmap/shore.rs`.
+const PROFILE_PARTS = 64u;
+// The first number of the profile and that of the slots in a `shore_table`.
+const SHORE_PROFILE = 5u;
+const SHORE_SLOTS = 7u + 2u * (PROFILE_PARTS + 1u);
+const PROFILE_NOISE = 0.3;
+const PROFILE_FADE = 0.6;
 
 // The same number as `WARP_MARGIN` in `heightmap/noise.rs`.
 const WARP_MARGIN = 3.0;

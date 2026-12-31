@@ -98,7 +98,8 @@
 //! radius, both in kilometers. The variable `SEA_LOOK_FEATURE` sets the
 //! largest feature in kilometers. If it is not set, the feature follows the
 //! brush radius, as in the app. The variable `SEA_LOOK_SLOPE` sets the slope
-//! of the coast in meters per kilometer, and `SEA_LOOK_FLOW` sets the flow of
+//! of the coast in meters per kilometer, `SEA_LOOK_PROFILE` gives the
+//! ground the profile `beach`, `cliffs`, or `shelf`, and `SEA_LOOK_FLOW` sets the flow of
 //! each stamp, 0.3 if it is not set, as for a mouse in the app. The variables `SEA_LOOK_INLET_WIDTH`, `SEA_LOOK_INLET_DEPTH`, and
 //! `SEA_LOOK_INLET_REACH` set the width of the inlets in kilometers, and
 //! their depth and reach in meters. The variable `SEA_LOOK_DETAIL` sets the
@@ -132,16 +133,16 @@ use std::sync::Arc;
 
 use vale_terrain::math::{V3, add, angle, cross, lonlat_to_dir, normalize, scale};
 use vale_terrain::{
-    AbyssalHills, AbyssalStroke, CHANNEL_WIDTH_KM, ChainWork, ChannelShape, Elevation, Erosion,
-    FLOODPLAIN_KM, FarSide, HOTSPOT_CHAIN_AGE_MYR, HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM,
-    HOTSPOT_SPACING, HOTSPOT_SPEED_MM, Heightmap, Hotspot, HotspotLine, ISLANDS_HEIGHT_M,
-    ISLANDS_LAND, ISLANDS_RADIUS_KM, IslandErosion, IslandLine, Islands, LINE_SPACING, Limits,
-    MAX_RIDGE_RADIUS, Margin, MarginStroke, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_RATE, Patch,
-    PenPlace, Plateau, PlateauStroke, Rain, RangeMode, Ridge, RidgeLine, SCARP_DROP_M,
-    SCARP_WIDTH_KM, SEAMOUNT_RATE, SWELL_REACH, Scarp, ScarpStroke, SeamountStroke, Seamounts,
-    TRENCH_LINE_RADIUS, Trench, TrenchLine, TrenchMargin, TrenchSide, Window, WindowHeights,
-    erode_islands, erode_margin, erode_trench, hotspot_windows, margin_window, refine_island,
-    trench_window,
+    AbyssalHills, AbyssalStroke, CHANNEL_WIDTH_KM, ChainWork, ChannelShape, CoastPreset,
+    CoastProfile, CoastSide, Elevation, Erosion, FLOODPLAIN_KM, FarSide, HOTSPOT_CHAIN_AGE_MYR,
+    HOTSPOT_HEIGHT_M, HOTSPOT_RADIUS_KM, HOTSPOT_SPACING, HOTSPOT_SPEED_MM, Heightmap, Hotspot,
+    HotspotLine, ISLANDS_HEIGHT_M, ISLANDS_LAND, ISLANDS_RADIUS_KM, IslandErosion, IslandLine,
+    Islands, LINE_SPACING, Limits, MAX_RIDGE_RADIUS, Margin, MarginStroke, PLATEAU_AGE_MYR,
+    PLATEAU_HEIGHT_M, PLATEAU_RATE, Patch, PenPlace, Plateau, PlateauStroke, Rain, RangeMode,
+    Ridge, RidgeLine, SCARP_DROP_M, SCARP_WIDTH_KM, SEAMOUNT_RATE, SWELL_REACH, Scarp, ScarpStroke,
+    SeamountStroke, Seamounts, TRENCH_LINE_RADIUS, Trench, TrenchLine, TrenchMargin, TrenchSide,
+    Window, WindowHeights, erode_islands, erode_margin, erode_trench, hotspot_windows,
+    margin_window, refine_island, trench_window,
 };
 use vale_terrain::{
     CoarseHeights, FJORD_DEPTH_M, FJORD_REACH_M, FJORD_WIDTH_KM, FlowMap, Inlet, InletKind,
@@ -674,6 +675,18 @@ fn coastline(seed: u32, mut map: Heightmap, kind: InletKind) -> Heightmap {
         KM,
         elev(),
     );
+    // The preset of the profile, if the variable names one.
+    let profile = std::env::var("SEA_LOOK_PROFILE").ok().map(|name| {
+        let preset = match name.as_str() {
+            "beach" => CoastPreset::Beach,
+            "cliffs" => CoastPreset::Cliffs,
+            "shelf" => CoastPreset::Shelf,
+            _ => panic!("no profile `{name}`"),
+        };
+        let side = |(width, height, curve)| CoastSide::new(width, height, curve, KM, elev());
+        let [land, sea] = preset.sides().map(|s| Some(side(s)));
+        CoastProfile { land, sea }
+    });
     let radius = brush_km / KM;
     let line: Vec<(f64, f64)> = (-12..=12)
         .map(|i| {
@@ -702,6 +715,7 @@ fn coastline(seed: u32, mut map: Heightmap, kind: InletKind) -> Heightmap {
             grain: 0.0,
             channel: ChannelShape::default(),
             inlet,
+            profile,
             limits: Limits::default(),
         });
     }

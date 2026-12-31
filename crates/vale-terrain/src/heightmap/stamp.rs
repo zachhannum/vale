@@ -374,6 +374,7 @@ impl Heightmap {
                                 let start = f64::from(start);
                                 let p = face_dir(face, fu, fv);
                                 let value = coast_noise(p, stamp, octaves);
+                                let profile = shore.map(|(field, _)| &*field.profile);
                                 let shore = shore.map(|(field, tile)| field.shore(tile, offset));
                                 let lines = match stamp.inlet.kind {
                                     InletKind::None => None,
@@ -389,7 +390,7 @@ impl Heightmap {
                                     (lines, &near[..])
                                 });
                                 let target = coast_target(
-                                    start, sea, value, shore, stamp, lines, p, cut.texel,
+                                    start, sea, value, shore, stamp, lines, p, cut.texel, profile,
                                 );
                                 coast_step(old, target, sea, shore, amount.min(1.0))
                             }

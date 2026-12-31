@@ -770,6 +770,7 @@ fn same_shore(
     match (a, b) {
         (Some(a), Some(b)) => {
             a.limit == b.limit
+                && a.profile == b.profile
                 && (a.tiles.iter())
                     .all(|(k, tile)| tiles.get(k).is_none_or(|t| Arc::ptr_eq(t, tile)))
         }
@@ -1419,8 +1420,8 @@ impl GpuHeightmap {
     }
 
     /// The table of the slots of the shore tiles of a pass: the first tile
-    /// and the number of tiles along each axis, the side of a tile, and then
-    /// the slot of each tile, row by row.
+    /// and the number of tiles along each axis, the side of a tile, the
+    /// `ProfileTable`, and then the slot of each tile, row by row.
     fn shore_table(
         field: &ShoreField,
         slots: &HashMap<usize, u32>,
@@ -1431,6 +1432,8 @@ impl GpuHeightmap {
         let (x0, y0) = (rect.x0 / t, rect.y0 / t);
         let (x1, y1) = (rect.x1.div_ceil(t), rect.y1.div_ceil(t));
         let mut table = [x0, y0, x1 - x0, y1 - y0, t].map(|v| v as u32).to_vec();
+        table.extend(field.profile.widths.map(f32::to_bits));
+        table.extend(field.profile.heights.iter().flatten().map(|h| h.to_bits()));
         for y in y0..y1 {
             for x in x0..x1 {
                 let index = (face * field.per_side + y) * field.per_side + x;
