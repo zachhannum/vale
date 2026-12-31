@@ -20,11 +20,18 @@ const SPLINE_AFTER: i64 = 2;
 /// the same mean. The same number as `FINE_STEP` in `stamp/main.wgsl`.
 const FINE_STEP: usize = 8;
 
+/// The least distance between two nodes at which the first means are those of
+/// blocks of `FINE_STEP` by `FINE_STEP` texels, so a large stamp reads each
+/// texel one time. A node is then at the middle of a block. The same number as
+/// `BLOCK_STEP` in `stamp/main.wgsl`.
+const BLOCK_STEP: usize = 32;
+
 /// The width of the filter of a stamp, and its grid of nodes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Blur {
     /// The distance between two nodes, in texels. A node is on each texel
-    /// with a coordinate that is a multiple of it. Above `FINE_STEP`, it is a
+    /// with a coordinate that is a multiple of it, or at the middle of the
+    /// block that starts there. Above `FINE_STEP`, it is a
     /// multiple of `FINE_STEP`.
     pub step: usize,
     /// The variance of the filter on the nodes, in squared steps.
@@ -45,7 +52,11 @@ impl Blur {
         } else {
             half.round().max(1.0)
         };
-        let mean = (step * step - 1.0) / 6.0;
+        let mean = if step as usize >= BLOCK_STEP {
+            (step * step - fine * fine) / 6.0 + (fine * fine - 1.0) / 12.0
+        } else {
+            (step * step - 1.0) / 6.0
+        };
         let variance = (variance - mean) / (step * step) - 1.0 / 3.0;
         Blur {
             step: step as usize,
@@ -54,13 +65,48 @@ impl Blur {
         }
     }
 
+    /// The last node before a texel, and the part of a step from it to the
+    /// texel.
+    fn place(&self, x: usize) -> (i64, f64) {
+        // Twice the distance from the start of a block to its middle.
+        let middle = if self.step >= BLOCK_STEP {
+            FINE_STEP as i64 - 1
+        } else {
+            0
+        };
+        let (at, step) = (2 * x as i64 - middle, 2 * self.step as i64);
+        let part = at.rem_euclid(step) as f64 / step as f64;
+        (at.div_euclid(step), part)
+    }
+
+    /// The weights of the texels in the mean of a node, and the distance from
+    /// the first of them to the texel of the node.
+    fn mean_weights(&self) -> (Vec<f64>, usize) {
+        let block = if self.step >= BLOCK_STEP {
+            FINE_STEP
+        } else {
+            1
+        };
+        let count = self.step / block;
+        let weights = (block..2 * self.step).map(|i| {
+            let i = i / block;
+            i.min(2 * count - i) as f64 / (count * count * block) as f64
+        });
+        (weights.collect(), self.step - block)
+    }
+
     /// The first node and the number of nodes along each side that the
     /// texels of a rectangle read.
     pub fn nodes(&self, rect: TexelRect) -> ([i64; 2], [usize; 2]) {
-        let node = |x: usize| (x / self.step) as i64;
-        let first = [rect.x0, rect.y0].map(|x| node(x) - SPLINE_BEFORE);
-        let last = [rect.x1, rect.y1].map(|x| node(x - 1) + SPLINE_AFTER);
+        let first = [rect.x0, rect.y0].map(|x| self.place(x).0 - SPLINE_BEFORE);
+        let last = [rect.x1, rect.y1].map(|x| self.place(x - 1).0 + SPLINE_AFTER);
         (first, [0, 1].map(|i| (last[i] - first[i] + 1) as usize))
+    }
+
+    /// Whether the first means are those of blocks of texels.
+    #[cfg(feature = "gpu")]
+    pub fn reads_blocks(&self) -> bool {
+        self.step >= BLOCK_STEP
     }
 
     /// The number of fine nodes that `nodes` nodes in a row read.
@@ -72,7 +118,7 @@ impl Blur {
 
 /// The filtered level at each node that a rectangle of a face reads.
 pub(super) struct Blurred {
-    step: usize,
+    blur: Blur,
     first: [i64; 2],
     width: usize,
     levels: Vec<f64>,
@@ -86,13 +132,11 @@ impl Blurred {
         // The means are on the nodes of the result and on those that the
         // filter reads around them.
         let [w, h] = size.map(|size| size + 2 * taps);
-        let texel = |first: i64| (first - taps as i64) * step as i64 - (step as i64 - 1);
-        let texels = |nodes: usize| (nodes - 1) * step + 2 * step - 1;
+        let (tent, before) = blur.mean_weights();
+        let texel = |first: i64| (first - taps as i64) * step as i64 - before as i64;
+        let texels = |nodes: usize| (nodes - 1) * step + tent.len();
         let (tw, th) = (texels(w), texels(h));
         let texels = map.read_past_edges(face, texel(first[0]), texel(first[1]), tw, th);
-        let tent: Vec<f64> = (1..2 * step)
-            .map(|i| i.min(2 * step - i) as f64 / (step * step) as f64)
-            .collect();
         let rows: Vec<f64> = texels
             .chunks_exact(tw)
             .flat_map(|row| (0..w).map(|i| weighted(&tent, |k| f64::from(row[i * step + k]))))
@@ -113,7 +157,7 @@ impl Blurred {
             .map(|at| weighted(&gauss, |k| rows[at + k * width]))
             .collect();
         Blurred {
-            step,
+            blur,
             first,
             width,
             levels,
@@ -122,10 +166,12 @@ impl Blurred {
 
     /// The filtered level at a texel of the rectangle.
     pub fn level(&self, x: usize, y: usize) -> f64 {
-        let at = |x: usize, first: i64| ((x / self.step) as i64 - SPLINE_BEFORE - first) as usize;
-        let (i, j) = (at(x, self.first[0]), at(y, self.first[1]));
-        let part = |x: usize| spline((x % self.step) as f64 / self.step as f64);
-        let (across, down) = (part(x), part(y));
+        let place = |x: usize, first: i64| {
+            let (node, part) = self.blur.place(x);
+            ((node - SPLINE_BEFORE - first) as usize, spline(part))
+        };
+        let (i, across) = place(x, self.first[0]);
+        let (j, down) = place(y, self.first[1]);
         weighted(&down, |b| {
             weighted(&across, |a| self.levels[(j + b) * self.width + i + a])
         })
@@ -160,12 +206,19 @@ mod tests {
         for reach in [1, 2, 3, 4, 7, 20, 90, 391] {
             let blur = Blur::new(reach);
             let step = blur.step as f64;
-            let taps = blur.taps as f64;
-            let weight = |k: f64| (-0.5 * k * k / blur.variance).exp();
-            let nodes = || (0..=2 * blur.taps).map(|k| k as f64 - taps);
-            let sum: f64 = nodes().map(weight).sum();
-            let nodes: f64 = nodes().map(|k| k * k * weight(k)).sum::<f64>() / sum;
-            let variance = (nodes + 1.0 / 3.0) * step * step + (step * step - 1.0) / 6.0;
+            let spread = |weights: &[f64]| {
+                let sum: f64 = weights.iter().sum();
+                let middle = (weights.len() - 1) as f64 / 2.0;
+                let parts = weights.iter().enumerate();
+                let far = parts.map(|(k, w)| w * (k as f64 - middle).powi(2));
+                far.sum::<f64>() / sum
+            };
+            let (mean, _) = blur.mean_weights();
+            assert!((mean.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+            let gauss: Vec<f64> = (0..=2 * blur.taps)
+                .map(|k| (-0.5 * (k as f64 - blur.taps as f64).powi(2) / blur.variance).exp())
+                .collect();
+            let variance = (spread(&gauss) + 1.0 / 3.0) * step * step + spread(&mean);
             let wanted = (reach * reach) as f64 * 2.0 / 3.0;
             assert!(
                 (variance / wanted - 1.0).abs() < 0.05,

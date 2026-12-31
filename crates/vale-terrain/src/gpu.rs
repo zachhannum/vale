@@ -1726,8 +1726,13 @@ impl GpuHeightmap {
         }
         let nodes = state.nodes.as_ref().expect("the nodes are set");
         let group = self.bind().group.clone();
+        let first = if blur.reads_blocks() {
+            StampKind::SmoothBlock
+        } else {
+            StampKind::SmoothFine
+        };
         let kinds = [
-            (StampKind::SmoothFine, fine),
+            (first, fine),
             (StampKind::SmoothMean, means),
             (StampKind::SmoothBlur, size),
         ];

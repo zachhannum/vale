@@ -132,6 +132,9 @@ fn node_bits(value: f32) -> vec4<u32> {
 // The same number as `FINE_STEP` in `heightmap/blur.rs`.
 const FINE_STEP = 8;
 
+// The same number as `BLOCK_STEP` in `heightmap/blur.rs`.
+const BLOCK_STEP = 32;
+
 // The number of fine nodes from one node to the next.
 fn fine_count() -> i32 {
     return max(i32(group.smooth_step) / FINE_STEP, 1);
@@ -155,6 +158,77 @@ fn fs_smooth_fine(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u
         sum += f32(step - abs(j)) * row;
     }
     return node_bits(middle + sum / f32(step * step * step * step));
+}
+
+// The sum of the differences from `middle` in a block of a chunk.
+fn chunk_block_sum(chunk: texture_2d_array<u32>, p: vec2<i32>, layer: i32, middle: f32) -> f32 {
+    var sum = 0.0;
+    for (var j = 0; j < FINE_STEP; j++) {
+        for (var i = 0; i < FINE_STEP; i++) {
+            sum += f32(textureLoad(chunk, p + vec2<i32>(i, j), layer, 0).r) - middle;
+        }
+    }
+    return sum;
+}
+
+// The same for a block that is in one tile, with one read of the table.
+fn tile_block_sum(at: vec2<i32>, middle: f32) -> f32 {
+    let side = i32(tiles.tile);
+    let entry = textureLoad(tile_table, at / side, i32(group.face), 0).r;
+    if entry == 0u {
+        return (f32(tiles.base) - middle) * f32(FINE_STEP * FINE_STEP);
+    }
+    let place = entry - 1u;
+    let tile = vec2<i32>(i32(place & 0xffu), i32((place >> 8u) & 0xffu));
+    let layer = i32((place >> 16u) & 0xffu);
+    let p = tile * side + at % side;
+    switch place >> 24u {
+        case 0u {
+            return chunk_block_sum(tile_chunk_0, p, layer, middle);
+        }
+        case 1u {
+            return chunk_block_sum(tile_chunk_1, p, layer, middle);
+        }
+        case 2u {
+            return chunk_block_sum(tile_chunk_2, p, layer, middle);
+        }
+        case 3u {
+            return chunk_block_sum(tile_chunk_3, p, layer, middle);
+        }
+        case 4u {
+            return chunk_block_sum(tile_chunk_4, p, layer, middle);
+        }
+        case 5u {
+            return chunk_block_sum(tile_chunk_5, p, layer, middle);
+        }
+        case 6u {
+            return chunk_block_sum(tile_chunk_6, p, layer, middle);
+        }
+        default {
+            return chunk_block_sum(tile_chunk_7, p, layer, middle);
+        }
+    }
+}
+
+// The mean of the block of texels that starts at a fine node.
+@fragment
+fn fs_smooth_block(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let count = fine_count();
+    let first = (group.smooth_nodes - group.smooth_taps) * count - (count - 1);
+    let at = (first + node_at(position)) * FINE_STEP;
+    let middle = level_before(at);
+    var sum = 0.0;
+    let on_face = all(at >= vec2<i32>(0)) && all(at + FINE_STEP <= vec2<i32>(group.size));
+    if on_face && all(at % i32(tiles.tile) + FINE_STEP <= vec2<i32>(i32(tiles.tile))) {
+        sum = tile_block_sum(at, middle);
+    } else {
+        for (var j = 0; j < FINE_STEP; j++) {
+            for (var i = 0; i < FINE_STEP; i++) {
+                sum += level_before(at + vec2<i32>(i, j)) - middle;
+            }
+        }
+    }
+    return node_bits(middle + sum / f32(FINE_STEP * FINE_STEP));
 }
 
 // The mean of the fine nodes around a node.
@@ -206,8 +280,12 @@ fn spline_weights(t: f32) -> vec4<f32> {
 // The change of a smooth stamp.
 fn smooth_change(at: vec2<i32>, old: f32, amount: f32) -> f32 {
     let step = i32(group.smooth_step);
-    let first = at / step - 1 - group.smooth_nodes;
-    let part = vec2<f32>(at % step) / f32(step);
+    // The node of a block is at its middle. One more step keeps the place
+    // positive.
+    let middle = select(0, FINE_STEP - 1, step >= BLOCK_STEP);
+    let place = 2 * (at + step) - middle;
+    let first = place / (2 * step) - 2 - group.smooth_nodes;
+    let part = vec2<f32>(place % (2 * step)) / f32(2 * step);
     let across = spline_weights(part.x);
     let down = spline_weights(part.y);
     var change = 0.0;

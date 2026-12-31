@@ -170,7 +170,10 @@ impl Shared {
             _ => &self.pipeline_layout,
         };
         let format = match kind {
-            StampKind::SmoothFine | StampKind::SmoothMean | StampKind::SmoothBlur => NODE_FORMAT,
+            StampKind::SmoothFine
+            | StampKind::SmoothBlock
+            | StampKind::SmoothMean
+            | StampKind::SmoothBlur => NODE_FORMAT,
             _ => FORMAT,
         };
         (self.make)(
@@ -326,6 +329,7 @@ mod tests {
         ("fill_at", &[StampKind::Deposit]),
         ("fractal", &[StampKind::Noise, StampKind::Uplift]),
         ("smooth_change", &[StampKind::Smooth]),
+        ("tile_block_sum", &[StampKind::SmoothBlock]),
         (
             "node",
             &[
@@ -336,7 +340,14 @@ mod tests {
         ),
         ("terrace_change", &[StampKind::Terrace]),
         ("shape_change", &[StampKind::Shape]),
-        ("level_before", &[StampKind::SmoothFine, StampKind::Shape]),
+        (
+            "level_before",
+            &[
+                StampKind::SmoothFine,
+                StampKind::SmoothBlock,
+                StampKind::Shape,
+            ],
+        ),
         ("ridge_level", &[StampKind::OceanRidge]),
         ("ridge_noise", &[StampKind::OceanRidge]),
         ("range_level", &[StampKind::Range]),
