@@ -1337,7 +1337,7 @@ fn turn(p: V3, k: usize) -> V3 {
 /// lattice point has a gradient of the 12 directions to the middles of the
 /// edges of a cube, and a quintic curve joins the 8 lattice points around
 /// the point. Its features are less round than those of `noise3`.
-fn gradient(p: V3, seed: u32) -> f64 {
+pub(crate) fn gradient(p: V3, seed: u32) -> f64 {
     const DIRS: [[f64; 3]; 12] = [
         [1.0, 1.0, 0.0],
         [-1.0, 1.0, 0.0],

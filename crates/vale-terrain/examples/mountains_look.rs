@@ -16,7 +16,7 @@
 //! With `particles`, particles of water cut the valleys. `size` and `bends`
 //! are factors on the width and the turns of their rivers, and `draft` makes
 //! the quick version that shows while the user paints. `plateau`, `basins`,
-//! and `variance` are the settings of the brush.
+//! `variance`, and `divide` are the settings of the brush.
 //!
 //! `shape` is `arc`, `round`, or `narrow`. `zoom` makes a near view, and `at`
 //! is its place along the range, from 0 to 1. The section goes across the
@@ -259,6 +259,7 @@ fn main() {
         basins: value("basins", 0.0),
         valleys: 0.3,
         variance: value("variance", 0.5),
+        divide: value("divide", 0.5),
         rock: None,
         water: (args.iter().any(|a| a == "particles")).then(|| {
             let d = ParticleSettings::default();

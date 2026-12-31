@@ -2756,11 +2756,12 @@ fn the_tool_strip_has_the_mountains_mode() {
 }
 
 /// The rows of the mountains mode in the brush panel.
-const MOUNTAINS_ROWS: [&str; 8] = [
+const MOUNTAINS_ROWS: [&str; 9] = [
     "Brush size",
     "Brush strength",
     MOUNTAINS_PLATEAU,
     MOUNTAINS_BASINS,
+    MOUNTAINS_DIVIDE,
     MOUNTAINS_VALLEYS,
     MOUNTAINS_VARIANCE,
     MOUNTAINS_ROCK,
@@ -2808,6 +2809,10 @@ fn the_brush_panel_has_the_settings_of_the_mountains_mode() {
     assert_eq!(h.state().globe.brush.mountains_basins, 0.0);
     slide_to_end(&mut h, MOUNTAINS_BASINS, true);
     assert_eq!(h.state().globe.brush.mountains_basins, 1.0);
+    // The divide goes from 0 to 100 percent.
+    assert_eq!(h.state().globe.brush.mountains_divide, 0.5);
+    slide_to_end(&mut h, MOUNTAINS_DIVIDE, true);
+    assert_eq!(h.state().globe.brush.mountains_divide, 1.0);
     // The valleys and the variance go from 0 to 100 percent.
     assert_eq!(h.state().globe.brush.mountains_valleys, 0.3);
     slide_to_end(&mut h, MOUNTAINS_VALLEYS, true);

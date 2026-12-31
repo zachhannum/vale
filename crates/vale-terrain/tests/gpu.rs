@@ -6822,6 +6822,7 @@ fn mountains_with_the_water_on_the_gpu_have_the_bits_of_the_cpu() {
             basins,
             valleys: 0.3,
             variance: 0.5,
+            divide: 0.5,
             rock: None,
             water: Some(MountainWater {
                 settings: ParticleSettings::default(),
@@ -6861,6 +6862,7 @@ fn manual_times_of_mountains_with_particles() {
             basins: 0.0,
             valleys: 0.3,
             variance: 0.5,
+            divide: 0.5,
             rock: None,
             water: Some(MountainWater {
                 settings: ParticleSettings::default(),

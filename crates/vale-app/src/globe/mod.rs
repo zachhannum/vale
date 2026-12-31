@@ -1653,9 +1653,9 @@ enum HeldSpec {
     Ridge(Ridge),
     Basin(BasinSpec),
     Trench(Trench),
-    /// The height, the plateau, the basins, the valleys, the variance, and
-    /// the rock influence of the Mountains mode, its particles, and the seed.
-    Mountains([f64; 6], Option<ParticleSettings>, u32),
+    /// The height, the plateau, the basins, the valleys, the variance, the
+    /// divide, and the rock influence of the Mountains mode, its particles, and the seed.
+    Mountains([f64; 7], Option<ParticleSettings>, u32),
     /// The height and the follow setting of the Island mode, and the seed.
     Island([f64; 2], u32),
     /// The target, the curve, and the feather of the Compress mode.
@@ -1677,6 +1677,7 @@ impl HeldSpec {
                 a.basins,
                 a.valleys,
                 a.variance,
+                a.divide,
                 a.rock.map_or(0.0, |rock| rock.flood),
             ],
             a.water.map(|water| water.settings),

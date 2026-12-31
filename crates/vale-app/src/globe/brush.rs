@@ -431,6 +431,8 @@ pub struct BrushSettings {
     /// how much its river basins differ in size, each from 0 to 1.
     pub mountains_valleys: f64,
     pub mountains_variance: f64,
+    /// How much of the main divide of the Mountains mode is closed, from 0 to 1.
+    pub mountains_divide: f64,
     /// How much the rock guides the valleys of the Mountains mode, from 0 to 1.
     pub mountains_rock: f64,
     /// The mean distance between two tributaries of the basin mode, in
@@ -665,6 +667,7 @@ impl Default for BrushSettings {
             mountains_basins: 0.0,
             mountains_valleys: 0.3,
             mountains_variance: 0.5,
+            mountains_divide: 0.5,
             mountains_rock: MountainRock::default().flood,
             basin_density_km: 20.0,
             basin_age: 0.5,
@@ -1462,6 +1465,7 @@ impl BrushSettings {
             basins: self.mountains_basins.clamp(0.0, 1.0),
             valleys: self.mountains_valleys.clamp(0.0, 1.0),
             variance: self.mountains_variance.clamp(0.0, 1.0),
+            divide: self.mountains_divide.clamp(0.0, 1.0),
             rock: Some(MountainRock {
                 flood: self.mountains_rock.clamp(0.0, 1.0),
                 ..MountainRock::default()
@@ -3138,6 +3142,12 @@ mod tests {
         assert_eq!(area(&brush).basins, 1.0);
         brush.mountains_basins = -1.0;
         assert_eq!(area(&brush).basins, 0.0);
+        // The divide starts at 50 percent and stays from 0 to 1.
+        assert_eq!(area(&brush).divide, 0.5);
+        brush.mountains_divide = 2.0;
+        assert_eq!(area(&brush).divide, 1.0);
+        brush.mountains_divide = -1.0;
+        assert_eq!(area(&brush).divide, 0.0);
     }
 
     #[test]

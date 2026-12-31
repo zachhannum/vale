@@ -2449,6 +2449,7 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         for (label, value) in [
             (PLATEAU, &mut brush.mountains_plateau),
             ("Basins", &mut brush.mountains_basins),
+            ("Divide", &mut brush.mountains_divide),
             ("Valleys", &mut brush.mountains_valleys),
             ("Variance", &mut brush.mountains_variance),
             (ROCK_INFLUENCE, &mut brush.mountains_rock),

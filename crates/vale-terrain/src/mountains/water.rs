@@ -314,6 +314,7 @@ mod tests {
             basins: 0.0,
             valleys: 0.3,
             variance: 0.5,
+            divide: 0.5,
             rock: None,
             water: water.then(|| {
                 let mut water = MountainWater {

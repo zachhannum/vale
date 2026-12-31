@@ -124,7 +124,7 @@ const POLYGON_MODES: [(PolygonMode, &str); 3] = [
 type Field<T> = (&'static str, fn(&mut BrushSettings) -> &mut T);
 
 /// The brush settings that one mode uses and all modes share.
-const FLOATS: [Field<f64>; 98] = [
+const FLOATS: [Field<f64>; 99] = [
     ("noise_raise_m", |b| &mut b.noise_raise_m),
     ("noise_lower_m", |b| &mut b.noise_lower_m),
     ("talus_deg", |b| &mut b.talus_deg),
@@ -173,6 +173,7 @@ const FLOATS: [Field<f64>; 98] = [
     ("mountains_basins", |b| &mut b.mountains_basins),
     ("mountains_valleys", |b| &mut b.mountains_valleys),
     ("mountains_variance", |b| &mut b.mountains_variance),
+    ("mountains_divide", |b| &mut b.mountains_divide),
     ("mountains_rock", |b| &mut b.mountains_rock),
     ("basin_density_km", |b| &mut b.basin_density_km),
     ("basin_age", |b| &mut b.basin_age),
@@ -1069,6 +1070,7 @@ mod tests {
         globe.brush.mountains_basins = 0.6;
         globe.brush.mountains_valleys = 0.7;
         globe.brush.mountains_variance = 0.2;
+        globe.brush.mountains_divide = 0.8;
         globe.brush.basin_deposition = 0.35;
         globe.brush.basin_branching = 0.45;
         globe.brush.deposition = 0.15;
@@ -1173,6 +1175,7 @@ mod tests {
         assert_eq!(next.brush.mountains_basins, 0.6);
         assert_eq!(next.brush.mountains_valleys, 0.7);
         assert_eq!(next.brush.mountains_variance, 0.2);
+        assert_eq!(next.brush.mountains_divide, 0.8);
         assert_eq!(next.brush.basin_deposition, 0.35);
         assert_eq!(next.brush.basin_branching, 0.45);
         assert_eq!(next.brush.deposition, 0.15);

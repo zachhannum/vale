@@ -151,6 +151,7 @@ fn mountains(map: &mut Heightmap, seed: u32, k: u32) {
         basins: 0.0,
         valleys: 0.3,
         variance: 0.5,
+        divide: 0.5,
         rock: None,
         water: None,
     };

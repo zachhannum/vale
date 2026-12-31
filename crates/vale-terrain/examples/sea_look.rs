@@ -1898,6 +1898,7 @@ impl Strokes {
                 basins: basins(),
                 valleys: valleys(),
                 variance: variance(),
+                divide: 0.5,
                 rock: None,
                 water: None,
             };
@@ -1966,6 +1967,7 @@ impl Strokes {
             basins: basins(),
             valleys: valleys(),
             variance: variance(),
+            divide: 0.5,
             rock: None,
             water: None,
         };
@@ -1996,6 +1998,7 @@ impl Strokes {
             basins: basins(),
             valleys: valleys(),
             variance: variance(),
+            divide: 0.5,
             rock: None,
             water: None,
         };

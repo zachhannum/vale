@@ -46,7 +46,7 @@ impl super::area::AreaBrush for Mountains {
         let (a, b) = (&a.area, &b.area);
         let values = |m: &MountainArea| {
             [
-                m.height_m, m.plateau, m.basins, m.valleys, m.variance, m.world_km,
+                m.height_m, m.plateau, m.basins, m.valleys, m.variance, m.divide, m.world_km,
             ]
         };
         let water = |m: &MountainArea| m.water.map(|water| water.settings);
@@ -125,6 +125,7 @@ mod tests {
             basins: 0.0,
             valleys: 0.3,
             variance: 0.5,
+            divide: 0.5,
             rock: None,
             water: None,
         }
@@ -448,7 +449,7 @@ mod tests {
             .collect();
         assert_eq!(
             crate::globe::islands::texel_hash(&faces),
-            0x022d_5dbd_1044_6ffe
+            0xbe22_b8a8_a243_6522
         );
     }
 

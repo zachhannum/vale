@@ -411,7 +411,11 @@ The mode needs a height layer. It has no Hardness, no Flow, and no Strength.
 
 Mountains builds a range in a painted area from a network of rivers, while you paint. It is an area brush and a held stroke. A worker builds the mountains from the newest area, on a copy of the ground from before the first stroke, and it lays only the parts where the network changed. While the area is held, an undo takes back the last stroke and a redo paints it again. The held result shows "Peak" and the highest elevation that the strokes changed.
 
-The network is a tree of rivers on a lattice fixed to the first place that you paint. The beds rise upstream with the slope of stream power in balance with uplift, and the ridges form where the slopes of two valleys meet. Inside the area, the mountains replace the ground, and at the foot they blend into it. The relief stands on the roughed-out ground from before, so a front that you roughed out stays.
+The network is a tree of rivers on a lattice fixed to the first place that you paint. The beds rise upstream with the slope of stream power in balance with uplift, and the ridges form where the slopes of two valleys meet. A net of faults gives the massifs their shapes. A fault is a line of crushed rock. The faults come in three sizes. Each one grows from its middle with bends and branches, and it ends where it meets a stronger one. Most of them lie about along the range, and the others cross it. The rivers follow the faults and cut deep there, and a fault raises the ground on one side. The floor of a valley gets wider with the flow of its river, so the valleys are narrow in the middle of the range and wide at its edge.
+
+The main divide is a line along the range that no large river crosses. It is where the ways in from the two edges of the area take the same time. A way in is short along a fault, so the line winds. The range is higher near it. Near a low basin, the faults and the divide fade out.
+
+Inside the area, the mountains replace the ground, and at the foot they blend into it. The relief stands on the roughed-out ground from before, so a front that you roughed out stays.
 
 The rock is that of a range like the Alps. Sheets of rock lie along the edge of the area and go down steeply toward its middle, and long folds bend them. Most of a sheet is hard, so the ridges are hard, and branching valleys cut them. Between the hard parts are thin soft layers, which end in places, and the long valleys follow them. The layers are steep, so the rock on a ridge is the rock that the network read there. Soft rock is at the foot. A hard core is below the sheets, and it comes to the surface in long massifs. The layers from before the stroke stay above the new ones, and they go up by a half of the relief in the middle of the range. The worker makes the rock with each build, so the rock overlay shows it while the area is held. The rock goes into the height layer when the user applies the area.
 
@@ -424,6 +428,7 @@ When you paint more, the rivers far from the change keep their place and height.
 - Variance sets how much the sizes of the rivers differ.
 - Plateau puts inner basins in the middle of the area, so it becomes a high plateau with a steep rim.
 - Basins breaks the area into separate ranges with low basins between them.
+- Divide sets how much of the main divide is closed. At 0, rivers cross the range in many places. At 100%, only the tips of the range have gaps. The default is 50%.
 - Particles erodes the range with the particles of Erode. It is off by default. River size and Bends work as in Erode, and the modes share their values.
 - Seed.
 

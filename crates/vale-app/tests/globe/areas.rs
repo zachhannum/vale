@@ -1198,6 +1198,7 @@ fn the_brush_panel_has_the_mountains_mode_and_its_settings() {
         "Subtract",
         "Plateau",
         "Basins",
+        "Divide",
         "Valleys",
         "Variance",
         "Rock influence",
@@ -1222,6 +1223,7 @@ fn the_brush_panel_has_the_mountains_mode_and_its_settings() {
     set_slider(&mut h, "Relief", 4500.0);
     set_slider(&mut h, "Plateau", 40.0);
     set_slider(&mut h, "Basins", 60.0);
+    set_slider(&mut h, "Divide", 80.0);
     set_slider(&mut h, "Valleys", 70.0);
     set_slider(&mut h, "Variance", 20.0);
     set_slider(&mut h, "Seed", 42.0);
@@ -1231,6 +1233,7 @@ fn the_brush_panel_has_the_mountains_mode_and_its_settings() {
     assert!((s.globe.brush.mountains_height_m - 4500.0).abs() < 1.0);
     assert!((s.globe.brush.mountains_plateau - 0.4).abs() < 1e-9);
     assert!((s.globe.brush.mountains_basins - 0.6).abs() < 1e-9);
+    assert!((s.globe.brush.mountains_divide - 0.8).abs() < 1e-9);
     assert!((s.globe.brush.mountains_valleys - 0.7).abs() < 1e-9);
     assert!((s.globe.brush.mountains_variance - 0.2).abs() < 1e-9);
     assert!(s.globe.brush.area_subtract());
