@@ -1062,7 +1062,7 @@ mod tests {
         Lift::Raise(Box::new(Stamp {
             strength,
             relief: 0.0,
-            irregularity: 0.0,
+            irregularity: Default::default(),
             ..out[0]
         }))
     }

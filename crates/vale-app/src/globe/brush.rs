@@ -14,15 +14,16 @@ use vale_terrain::{
     HOTSPOT_HEIGHT_RANGE, HOTSPOT_RADIUS_KM, HOTSPOT_SPACING, HOTSPOT_SPACING_RANGE,
     HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot, ISLAND_FOLLOW, ISLAND_FOLLOW_RANGE,
     ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND, ISLANDS_RADIUS_KM, ISLANDS_RIDGE, Inlet,
-    InletKind, IslandArea, Islands, LAND_ROUGHNESS, LAND_ROUGHNESS_RANGE, LAND_SHELF_NOISE,
-    LAND_SHELF_NOISE_RANGE, LINE_SPACING, Land, Limits, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS,
-    MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode, Momentum, MountainArea, MountainRock,
-    MountainWater, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, ParticleSettings,
-    Plateau, Rain, RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM,
-    SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp, StampPlan,
-    StrataShape, TILT_ANGLE, TILT_ANGLE_RANGE, TILT_DIRECTION, TILT_EROSION, TILT_HEIGHT_M,
-    TILT_HEIGHT_RANGE, TRENCH_DIP_DEG, TRENCH_LINE_RADIUS, Taper, TaperCurve, TiltArea, Trench,
-    TrenchMargin, TrenchSide, talus_levels,
+    InletKind, Irregularity, IslandArea, Islands, LAND_ROUGHNESS, LAND_ROUGHNESS_RANGE,
+    LAND_SHELF_NOISE, LAND_SHELF_NOISE_RANGE, LINE_SPACING, Land, Limits, MAX_BRUSH_RADIUS,
+    MAX_RIDGE_RADIUS, MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode, Momentum,
+    MountainArea, MountainRock, MountainWater, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M,
+    PLATEAU_HEIGHT_RANGE, ParticleSettings, Plateau, Rain, RangeSpec, Ridge, SCARP_DROP_M,
+    SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM, SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE,
+    SWELL_REACH, Scarp, Seamounts, Stamp, StampPlan, StrataShape, TILT_ANGLE, TILT_ANGLE_RANGE,
+    TILT_DIRECTION, TILT_EROSION, TILT_HEIGHT_M, TILT_HEIGHT_RANGE, TRENCH_DIP_DEG,
+    TRENCH_LINE_RADIUS, Taper, TaperCurve, TiltArea, Trench, TrenchMargin, TrenchSide,
+    talus_levels,
 };
 
 use super::PARTICLE_STEP_MYR;
@@ -226,7 +227,7 @@ pub const INLET_DEPTH_M: std::ops::RangeInclusive<f64> = 10.0..=2000.0;
 pub const INLET_REACH_M: std::ops::RangeInclusive<f64> = 0.0..=5000.0;
 /// The limits of the erosion setting of the uplift mode.
 pub const EROSION: std::ops::RangeInclusive<f64> = 0.0..=1.0;
-/// The limits of the irregularity setting of the uplift mode.
+/// The limits of the irregularity setting of each mode.
 pub const IRREGULARITY: std::ops::RangeInclusive<f64> = 0.0..=1.0;
 /// The limits of the branching setting of the erode mode and the uplift mode.
 pub const BRANCHING: std::ops::RangeInclusive<f64> = 0.0..=1.0;
@@ -531,6 +532,13 @@ pub struct BrushSettings {
     /// How much the outline of the uplift mode differs from the circle, from
     /// 0 to 1.
     pub uplift_irregularity: f64,
+    /// How much the edge of the band of each area brush differs from the edge
+    /// of the circle, from 0 to 1.
+    pub mountains_irregularity: f64,
+    pub island_irregularity: f64,
+    pub basin_irregularity: f64,
+    pub tilt_irregularity: f64,
+    pub compress_irregularity: f64,
     /// The uplift mode erodes with particles of water.
     pub uplift_particles: bool,
     /// The range mode erodes with particles of water.
@@ -713,7 +721,12 @@ impl Default for BrushSettings {
             tilt_height_m: TILT_HEIGHT_M,
             tilt_erosion: TILT_EROSION,
             tilt_particles: false,
-            uplift_irregularity: 0.5,
+            uplift_irregularity: 0.0,
+            mountains_irregularity: 0.0,
+            island_irregularity: 0.0,
+            basin_irregularity: 0.0,
+            tilt_irregularity: 0.0,
+            compress_irregularity: 0.0,
             uplift_particles: false,
             range_particles: false,
             lay_layers: true,
@@ -1381,6 +1394,28 @@ impl BrushSettings {
         }
     }
 
+    /// The irregularity of the mode, in a mode that has it.
+    pub fn irregularity_mut(&mut self) -> Option<&mut f64> {
+        match self.mode {
+            Mode::Uplift => Some(&mut self.uplift_irregularity),
+            Mode::Mountains => Some(&mut self.mountains_irregularity),
+            Mode::Island => Some(&mut self.island_irregularity),
+            Mode::Basin => Some(&mut self.basin_irregularity),
+            Mode::Tilt => Some(&mut self.tilt_irregularity),
+            Mode::Compress => Some(&mut self.compress_irregularity),
+            _ => None,
+        }
+    }
+
+    /// The outline of a stroke with the noise of `seed`.
+    pub fn outline(&self, seed: u32) -> Irregularity {
+        let amount = self.clone().irregularity_mut().map_or(0.0, |v| *v);
+        Irregularity {
+            amount: clamped(amount, IRREGULARITY),
+            seed,
+        }
+    }
+
     /// The switch of the particles of the mode, in a mode that has it.
     pub fn particles_mut(&mut self) -> Option<&mut bool> {
         match self.mode {
@@ -1949,8 +1984,8 @@ impl Tip<'_> {
             channel: ChannelShape::default(),
             inlet: vale_terrain::Inlet::default(),
             irregularity: match self.brush.mode {
-                Mode::Uplift => clamped(self.brush.uplift_irregularity, IRREGULARITY),
-                _ => 0.0,
+                Mode::Uplift => self.brush.outline(0),
+                _ => Irregularity::default(),
             },
             profile: None,
             limits: self.brush.limits(),
@@ -3334,6 +3369,7 @@ mod tests {
         let stamp = |erosion: f64| {
             let brush = BrushSettings {
                 mode: Mode::Uplift,
+                uplift_irregularity: 0.7,
                 erosion,
                 noise_ridged: true,
                 ..BrushSettings::default()
@@ -3350,7 +3386,7 @@ mod tests {
         let stamp = stamp(0.5);
         assert_eq!(stamp.scale, UPLIFT_MASSIF * stamp.radius);
         assert_eq!((stamp.seed, stamp.ridged), (9, false));
-        assert_eq!(stamp.irregularity, 0.5);
+        assert_eq!(stamp.irregularity.amount, 0.7);
     }
 
     #[test]
@@ -3593,7 +3629,7 @@ mod tests {
             channel: vale_terrain::ChannelShape::default(),
             invert: false,
             inlet: vale_terrain::Inlet::default(),
-            irregularity: 0.0,
+            irregularity: Default::default(),
             profile: None,
             limits: Limits::default(),
         })

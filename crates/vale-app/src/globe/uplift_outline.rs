@@ -57,6 +57,7 @@ fn tap(
     radius: f64,
     face_size: usize,
     world: (f64, u32),
+    outline_seed: u32,
 ) -> Option<Stamp> {
     let sample = Sample {
         dir: Some(dir),
@@ -67,10 +68,17 @@ fn tap(
     Stroke::default().add_sample(brush, face_size, sample, |_| 0, &mut stamps);
     let mut stamp = stamps.pop()?;
     set_world(&mut stamp, brush, face_size, world.0, world.1);
+    stamp.irregularity.seed = outline_seed;
     Some(stamp)
 }
 
 impl Globe {
+    /// The seed of the outline of the stroke that the pen paints, or of the
+    /// next stroke. Each stroke has its own.
+    pub(super) fn outline_seed(&self) -> u32 {
+        self.world_seed ^ self.outlines.wrapping_mul(0x9e37_79b9)
+    }
+
     /// The lines on screen around the ground that an irregular Uplift brush
     /// raises at the screen position `pos`. `None`: the brush is a circle.
     pub fn uplift_outline(&self, pos: Pos2) -> Option<Vec<Vec<Pos2>>> {
@@ -81,7 +89,14 @@ impl Globe {
         let face_size = self.map.face_size();
         let radius = self.brush.radius(self.radius());
         let world = (self.world_km, self.world_seed);
-        let stamp = tap(&self.brush, dir, radius, face_size, world)?;
+        let stamp = tap(
+            &self.brush,
+            dir,
+            radius,
+            face_size,
+            world,
+            self.outline_seed(),
+        )?;
         let rings = rings(&stamp, face_size);
         Some(rings.iter().flat_map(|r| self.ring_lines(r)).collect())
     }
@@ -104,7 +119,7 @@ mod tests {
         };
         for (lon, lat) in [(0.0, 0.0), (20.0, -10.0), (-25.0, 15.0)] {
             let center = lonlat_to_dir(lon, lat);
-            let mut stamp = tap(&brush, center, 0.2, N, (6371.0, 3)).unwrap();
+            let mut stamp = tap(&brush, center, 0.2, N, (6371.0, 3), 4).unwrap();
             let rings = rings(&stamp, N);
             stamp.strength = 20_000.0;
             stamp.flow = 1.0;
@@ -157,9 +172,10 @@ mod tests {
     fn manual_time_of_the_outline() {
         let brush = BrushSettings {
             mode: Mode::Uplift,
+            uplift_irregularity: 0.5,
             ..Default::default()
         };
-        let stamp = tap(&brush, lonlat_to_dir(3.0, 4.0), 0.02, 8192, (6371.0, 0)).unwrap();
+        let stamp = tap(&brush, lonlat_to_dir(3.0, 4.0), 0.02, 8192, (6371.0, 0), 4).unwrap();
         let start = std::time::Instant::now();
         for _ in 0..100 {
             std::hint::black_box(rings(&stamp, 8192));

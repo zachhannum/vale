@@ -10,10 +10,10 @@ use eframe::egui_wgpu::wgpu;
 use vale_store::{ImageId, LayerId, LonLat, RasterId, Smoothing, Uuid};
 use vale_terrain::{
     AbyssalStroke, Bands, BasinLine, BasinSpec, ChannelMap, ChannelWindow, Elevation, ErodeBrush,
-    ErodeStep, FACES, Heightmap, HotspotLine, IslandLine, Land, LandStroke, LinePlan, MarginPlan,
-    MarginStroke, Mode, ParticleSettings, PenPlace, PlateauStroke, Pyramid, Rain, RangeLine, Ridge,
-    RidgeLine, RockMap, ScarpStroke, SeamountStroke, Stamp, Strata, TexelRect, Trench, TrenchLine,
-    Window,
+    ErodeStep, FACES, Heightmap, HotspotLine, Irregularity, IslandLine, Land, LandStroke, LinePlan,
+    MarginPlan, MarginStroke, Mode, ParticleSettings, PenPlace, PlateauStroke, Pyramid, Rain,
+    RangeLine, Ridge, RidgeLine, RockMap, ScarpStroke, SeamountStroke, Stamp, Strata, TexelRect,
+    Trench, TrenchLine, Window,
 };
 
 pub mod area;
@@ -777,6 +777,7 @@ struct AreaStroke {
     band: area::Rings,
     /// The brush radius, in radians.
     radius: f64,
+    edge: Irregularity,
     subtract: bool,
     /// The area before the stroke.
     before: area::Rings,
@@ -802,6 +803,7 @@ impl AreaStroke {
             points: Vec::new(),
             band: Vec::new(),
             radius: 0.0,
+            edge: Irregularity::default(),
             subtract,
             before: Vec::new(),
             anchor: None,
@@ -873,6 +875,7 @@ impl AreaStroke {
             before: self.before.clone(),
             subtract: self.subtract,
             anchor,
+            edge: self.edge,
         };
         self.outliner.request(outline, sync);
         if let Some((band, area)) = self.outliner.poll() {
@@ -1883,6 +1886,9 @@ pub struct Globe {
     pub world_km: f64,
     /// The seed of the world. Set by the canvas each frame.
     pub world_seed: u32,
+    /// The number of strokes that the pen ended. It gives each stroke its own
+    /// outline.
+    outlines: u32,
     /// The wind and the rain shadow of the world. Set by the canvas each
     /// frame.
     pub world_rain: Rain,
@@ -2077,6 +2083,7 @@ impl Globe {
             brush: BrushSettings::default(),
             world_km: 6371.0,
             world_seed: 0,
+            outlines: 0,
             world_rain: Rain::default(),
             input: BrushInput::default(),
             pen: Pen::default(),

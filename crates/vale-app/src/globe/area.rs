@@ -7,14 +7,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 
-use vale_terrain::{FACES, Heightmap, TexelRect};
+use vale_terrain::{BandGrid, FACES, Heightmap, Irregularity, TexelRect};
 
 use super::islands::{ChainTexels, joined, texels_of};
-use super::line::DEFAULT_SMOOTHING;
+use super::line::{DEFAULT_SMOOTHING, simplify};
 use super::math::{V3, scale};
 use super::polygon::{MIN_AREA, dirs, overlay, signed_area};
 use super::snap::PathVertex;
 use super::sweep::{MIN_PRESSURE, inside_rings, sweep};
+use crate::mask::trace::trace;
 
 /// The brush radius of the band in the units of `sweep`. The band is as
 /// wide on the ground as the brush.
@@ -51,6 +52,39 @@ pub fn band(points: &[(V3, f64)], radius: f64) -> Rings {
         .collect();
     let reference = scale(first, -1.0);
     filled(&outer, reference, min_area(radius))
+}
+
+/// The band with an irregular edge. It is one piece with no holes.
+fn irregular(
+    band: &[Vec<PathVertex>],
+    points: &[(V3, f64)],
+    radius: f64,
+    anchor: V3,
+    edge: Irregularity,
+) -> Rings {
+    let points: Vec<(V3, f64)> = (points.iter())
+        .map(|p| (p.0, p.1.clamp(f64::from(MIN_PRESSURE), 1.0)))
+        .collect();
+    let Some(grid) = BandGrid::new(&ring_dirs(band), &points, radius, anchor, edge) else {
+        return Vec::new();
+    };
+    let (nx, ny) = grid.size;
+    let rings = trace(&grid.values, nx, ny, 0.0, f32::INFINITY).into_iter();
+    // The middle of the band is inside, so the largest ring is around it. The
+    // other rings are holes and small spots beside the band.
+    let largest = rings
+        .map(|ring| {
+            // `trace` has the middle of the first sample at 0.5, and the inside
+            // on the right in a plane with y up.
+            (ring.iter().rev())
+                .map(|p| grid.dir_at(p.x - 0.5, p.y - 0.5))
+                .collect::<Vec<V3>>()
+        })
+        .max_by(|a, b| signed_area(a).total_cmp(&signed_area(b)));
+    (largest.iter())
+        .map(|ring| simplify(ring, 0.2 * grid.cell()))
+        .map(|ring| ring.into_iter().map(PathVertex::Free).collect())
+        .collect()
 }
 
 /// The smallest area of a ring of a band of a brush of `radius` radians.
@@ -170,12 +204,16 @@ pub struct Outline {
     pub before: Rings,
     pub subtract: bool,
     pub anchor: V3,
+    pub edge: Irregularity,
 }
 
 impl Outline {
     /// The band of the points, and the area with the band.
     pub fn make(&self) -> (Rings, Rings) {
-        let band = band(&self.points, self.radius);
+        let mut band = band(&self.points, self.radius);
+        if self.edge.amount > 0.0 {
+            band = irregular(&band, &self.points, self.radius, self.anchor, self.edge);
+        }
         let area = combine(
             &self.before,
             (&band, self.radius),
@@ -1072,6 +1110,7 @@ mod tests {
             before: before.clone(),
             subtract: false,
             anchor,
+            edge: Irregularity::default(),
         };
         let wait = |outliner: &mut Outliner| {
             for _ in 0..1000 {
@@ -1096,5 +1135,93 @@ mod tests {
         // A sync request is ready at the next poll.
         outliner.request(outline(), true);
         assert_eq!(outliner.poll(), Some(outline().make()));
+    }
+
+    /// The band of a stroke along the equator with an irregular edge.
+    fn rough(from: f64, to: f64, irregularity: f64, seed: u32) -> Rings {
+        let points = stroke(from, to);
+        let edge = Irregularity {
+            amount: irregularity,
+            seed,
+        };
+        let smooth = band(&points, RADIUS);
+        irregular(&smooth, &points, RADIUS, lonlat_to_dir(0.0, 0.0), edge)
+    }
+
+    /// The area of the rings, less their holes, in square radii.
+    fn size(rings: &[Vec<PathVertex>]) -> f64 {
+        let sum: f64 = rings.iter().map(|r| signed_area(&dirs(r))).sum();
+        sum / (RADIUS * RADIUS)
+    }
+
+    #[test]
+    fn an_irregular_band_stays_in_the_band_of_the_circle() {
+        let reference = lonlat_to_dir(180.0, 0.0);
+        let smooth = ring_dirs(&band(&stroke(0.0, 8.0), RADIUS));
+        for seed in 0..4 {
+            for irregularity in [0.1, 0.5, 1.0] {
+                let rings = rough(0.0, 8.0, irregularity, seed);
+                assert!(!rings.is_empty(), "{irregularity} {seed}");
+                assert_eq!(rings, rough(0.0, 8.0, irregularity, seed));
+                for p in ring_dirs(&rings).concat() {
+                    assert!(inside_rings(&smooth, p, reference), "{irregularity} {seed}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_irregular_band_is_one_piece_with_no_holes() {
+        let anchor = lonlat_to_dir(0.0, 0.0);
+        for seed in 0..20 {
+            let rings = rough(-6.0, 12.0, 1.0, seed);
+            assert_eq!((rings.len(), outer_rings(&rings).len()), (1, 1), "{seed}");
+            assert_ne!(rings, rough(-6.0, 12.0, 1.0, seed + 1));
+            // Subtract takes away the same shape.
+            let smooth = band(&stroke(-9.0, 15.0), RADIUS);
+            let left = combine(&smooth, (&rings, RADIUS), true, anchor);
+            assert!((size(&left) + size(&rings) - size(&smooth)).abs() < 0.05);
+        }
+    }
+
+    #[test]
+    fn a_longer_stroke_keeps_the_irregular_edge_behind_the_pen() {
+        let reference = lonlat_to_dir(180.0, 0.0);
+        let (short, long) = (rough(0.0, 9.0, 0.8, 2), rough(0.0, 14.0, 0.8, 2));
+        let (short, long) = (ring_dirs(&short), ring_dirs(&long));
+        let mut differ = 0;
+        for i in 0..60 {
+            for j in 0..40 {
+                let p = lonlat_to_dir(-2.0 + 0.1 * f64::from(i), -2.0 + 0.1 * f64::from(j));
+                let same = inside_rings(&short, p, reference) == inside_rings(&long, p, reference);
+                differ += i32::from(!same);
+            }
+        }
+        // The simple lines can differ by a part of a cell.
+        assert!(differ < 12, "{differ}");
+    }
+
+    #[test]
+    fn manual_time_of_an_irregular_band() {
+        for (to, irregularity) in [(8.0, 0.5), (60.0, 0.5), (60.0, 1.0)] {
+            let points = stroke(0.0, to);
+            let outline = |irregularity: f64| Outline {
+                points: points.clone(),
+                radius: RADIUS,
+                before: band(&stroke(-5.0, 3.0), RADIUS),
+                subtract: false,
+                anchor: lonlat_to_dir(0.0, 0.0),
+                edge: Irregularity {
+                    amount: irregularity,
+                    seed: 1,
+                },
+            };
+            for irregularity in [0.0, irregularity] {
+                let start = std::time::Instant::now();
+                let (_, area) = outline(irregularity).make();
+                let count: usize = area.iter().map(Vec::len).sum();
+                println!("{to} {irregularity}: {:?}, {count}", start.elapsed());
+            }
+        }
     }
 }

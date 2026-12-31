@@ -1931,18 +1931,23 @@ fn the_brush_panel_has_the_branching_of_the_erode_and_uplift_modes() {
 }
 
 #[test]
-fn the_brush_panel_has_the_irregularity_of_the_uplift_mode() {
+fn the_brush_panel_has_the_irregularity_of_each_mode() {
     let mut h = pad(BOARDS[0]);
     tap(&mut h, "Brush settings");
     choose_mode(&mut h, "Range");
     assert!(row_of(&h, "Brush irregularity").is_none());
-    choose_mode(&mut h, "Uplift");
-    assert_eq!(h.state().globe.brush.uplift_irregularity, 0.5);
-    for (right, value) in [(false, 0.0), (true, 1.0)] {
-        slide_to_end(&mut h, "Brush irregularity", right);
-        assert_eq!(h.state().globe.brush.uplift_irregularity, value);
+    let modes = ["Uplift", "Mountains", "Island", "Basin", "Tilt", "Compress"];
+    for name in modes {
+        choose_mode(&mut h, name);
+        let value = |h: &mut Pad| *h.state_mut().globe.brush.irregularity_mut().unwrap();
+        // Each mode has its own value.
+        assert_eq!(value(&mut h), 0.0, "{name}");
+        for (right, end) in [(false, 0.0), (true, 1.0)] {
+            slide_to_end(&mut h, "Brush irregularity", right);
+            assert_eq!(value(&mut h), end, "{name}");
+        }
+        check_controls(&h, name);
     }
-    check_controls(&h, "the Uplift mode");
 }
 
 #[test]
