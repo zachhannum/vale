@@ -502,6 +502,46 @@ fn a_drag_of_the_thumb_of_a_segmented_control_chooses_the_segment_below_it() {
 }
 
 #[test]
+fn the_terrain_cell_has_the_land_mode_and_its_settings() {
+    use vale_app::ui::pad::LAND_SHELF_NOISE;
+    use vale_app::ui::pad::icons::Icon;
+    let land = (panels::LAND, Icon::Continent, Mode::Land);
+    assert!(ModeGroup::Terrain.modes().contains(&land));
+    let mut h = pad(BOARDS[0]);
+    tap(&mut h, "Brush settings");
+    assert!(row_of(&h, "Brush roughness").is_none());
+    choose_mode(&mut h, panels::LAND);
+    let s = h.state();
+    assert_eq!(
+        (s.globe.tool, s.globe.brush.mode),
+        (Tool::Brush, Mode::Land)
+    );
+    assert_eq!(s.pad.brush_faces[1], Some((panels::LAND, Icon::Continent)));
+    for row in [
+        "Brush size",
+        "Brush roughness",
+        LAND_SHELF_NOISE,
+        "Brush seed",
+    ] {
+        assert!(row_of(&h, row).is_some(), "{row}");
+    }
+    for row in ["Brush hardness", "Brush flow", "Brush strength"] {
+        assert!(row_of(&h, row).is_none(), "{row}");
+    }
+    assert_eq!(h.state().globe.brush.land_roughness, 0.0);
+    slide_to_end(&mut h, "Brush roughness", true);
+    assert_eq!(h.state().globe.brush.land_roughness, 1.0);
+    slide_to_end(&mut h, LAND_SHELF_NOISE, true);
+    assert_eq!(h.state().globe.brush.land_shelf_noise, 1.0);
+    slide_to_end(&mut h, LAND_SHELF_NOISE, false);
+    assert_eq!(h.state().globe.brush.land_shelf_noise, 0.0);
+    // Add and Subtract are in the area cell of the tool column.
+    assert!(control(&h, vale_app::ui::pad::AREA_PAINT).is_some());
+    check_controls(&h, "the Land mode");
+    screenshot::save(&mut h, "pad-land");
+}
+
+#[test]
 fn the_terrain_cell_has_the_compress_mode_and_its_target_curve_and_feather_sliders() {
     use vale_app::strip::Slider;
     use vale_app::ui::pad::icons::Icon;

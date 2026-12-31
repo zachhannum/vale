@@ -831,6 +831,7 @@ fn an_abyssal_hills_stroke_gives_the_levels_of_the_cpu_stroke() {
             radius: s.radius,
             hardness: s.hardness,
             flow: s.flow,
+            joined: false,
         });
     }
     for plan in abyssal.plans() {
@@ -1909,9 +1910,11 @@ fn the_brush_panel_has_the_island_chain_mode_and_its_settings() {
     let mut h = harness();
     h.state_mut().globe.tool = Tool::Brush;
     h.run_steps(2);
-    assert!(h.query_all_by_label("Land").next().is_none());
+    // The Land button of the modes always shows. The mode adds a Land slider.
+    assert_eq!(h.query_all_by_label("Land").count(), 1);
     h.get_by_label("Island chain").click();
     h.run_steps(2);
+    assert!(h.query_all_by_label("Land").count() > 1);
     let brush = &h.state().globe.brush;
     assert_eq!(brush.mode, Mode::IslandChain);
     assert!(brush.size_is_fixed());
@@ -3047,6 +3050,7 @@ fn each_mode_paints_a_range_with_no_sea_or_no_land() {
         Island,
         Compress,
         Tilt,
+        Land,
         Push,
         Noise,
         Basin,

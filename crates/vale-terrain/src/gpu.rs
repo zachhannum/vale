@@ -23,6 +23,7 @@ use crate::heightmap::{
     inlet_curves, inlet_ring, mode_octaves, noise_relief,
 };
 use crate::hotspot::HotspotPlan;
+use crate::land::{LAND_FIELD_FLOATS, LandPlan};
 use crate::line::{LINE_SEGMENTS, LinePlan, REACH};
 use crate::margin::{FIELD_CELLS, FIELD_FLOATS, MARGIN_CELLS, MarginPlan};
 use crate::plateau::{PLATEAU_DRAW_TEXELS, PLATEAU_FLOATS, PlateauPlan};
@@ -61,8 +62,16 @@ const DROP_CELLS: usize = if MARGIN_CELLS > WINDOW_CELLS {
     WINDOW_CELLS
 };
 
-/// The bytes of the distance field of a margin pass.
-pub(crate) const MARGIN_FIELD_BYTES: u32 = (FIELD_CELLS * FIELD_CELLS * FIELD_FLOATS * 4) as u32;
+/// The bytes of the distance field of a margin pass or of a land pass.
+pub(crate) const MARGIN_FIELD_BYTES: u32 = {
+    let margin = FIELD_CELLS * FIELD_CELLS * FIELD_FLOATS;
+    let most = if margin > LAND_FIELD_FLOATS {
+        margin
+    } else {
+        LAND_FIELD_FLOATS
+    };
+    (most * 4) as u32
+};
 
 /// The bytes of one seamount plan: its volcanoes, its moat patch, and its
 /// bins.
@@ -684,8 +693,8 @@ pub struct GpuHeightmap {
     volcanoes: wgpu::Buffer,
     volcano_slot_size: u32,
     used_seamount_slots: AtomicU32,
-    /// The distance field of the margin passes, the id of the field that it
-    /// holds, and the number of margin passes of the batch.
+    /// The distance field of the margin and land passes, the id of the field that it
+    /// holds, and the number of these passes of the batch.
     margin_field: wgpu::Buffer,
     margin_field_id: AtomicU64,
     used_margin_passes: AtomicU32,
@@ -2720,6 +2729,132 @@ impl GpuHeightmap {
             );
             self.pass(
                 StampKind::Margin,
+                queue,
+                enc,
+                state,
+                face,
+                rect,
+                [offset, ridge_offset, 0],
+            );
+        }
+        true
+    }
+
+    /// Adds a plan of a land stroke to `enc`, with one pass for each face. The
+    /// result is that of `Heightmap::land`. A pass reads the ground from
+    /// before the stroke in the start set of the pool, as a margin pass does,
+    /// so call `begin_stroke` at the start of each stroke. A plan takes one
+    /// of the `RIDGE_SLOTS` of a batch.
+    ///
+    /// Returns `false` and adds nothing if the batch is full, or if it has
+    /// passes of another distance field.
+    pub fn land(
+        &self,
+        queue: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
+        plan: &LandPlan,
+    ) -> bool {
+        assert_eq!(plan.face_size as u32, self.face_size, "the face size");
+        let touched: Vec<_> = (plan.rects.iter().enumerate())
+            .filter_map(|(face, rect)| Some((face, (*rect)?)))
+            .collect();
+        let passes = touched.len() as u32;
+        if passes == 0 {
+            return true;
+        }
+        let first_slot = self.used_slots.load(Ordering::Relaxed);
+        let ridge_slot = self.used_ridge_slots.load(Ordering::Relaxed);
+        if passes > STAMP_SLOTS - first_slot || ridge_slot == RIDGE_SLOTS {
+            return false;
+        }
+        let field = &plan.field;
+        if self.margin_field_id.load(Ordering::Relaxed) != field.id {
+            if self.used_margin_passes.load(Ordering::Relaxed) > 0 {
+                return false;
+            }
+            let cells: &[u8] = bytemuck::cast_slice(&field.cells);
+            queue.write_buffer(&self.margin_field, 0, cells);
+            let blocks = bytemuck::cast_slice(&field.blocks);
+            queue.write_buffer(&self.margin_field, cells.len() as u64, blocks);
+            self.margin_field_id.store(field.id, Ordering::Relaxed);
+        }
+        self.used_slots
+            .store(first_slot + passes, Ordering::Relaxed);
+        self.used_ridge_slots
+            .store(ridge_slot + 1, Ordering::Relaxed);
+        self.used_margin_passes.fetch_add(1, Ordering::Relaxed);
+        let (c, e, n) = (field.plane.center, field.plane.east, field.plane.north);
+        // The order is that of `land_at` in `stamp/land.wgsl`.
+        let geometry = [
+            c[0],
+            c[1],
+            c[2],
+            field.origin[0],
+            e[0],
+            e[1],
+            e[2],
+            field.origin[1],
+            n[0],
+            n[1],
+            n[2],
+            field.size[0] as f64,
+            field.cell,
+            field.size[1] as f64,
+            f64::from(field.most_km),
+            f64::from(field.near_km),
+        ];
+        let mut header: RidgeUniforms = bytemuck::Zeroable::zeroed();
+        header.segments[0] = geometry.map(|v| v as f32);
+        let used = std::mem::offset_of!(RidgeUniforms, segments) + size_of::<[f32; 16]>();
+        let ridge_offset = ridge_slot * self.ridge_slot_size;
+        queue.write_buffer(
+            &self.ridge_uniforms,
+            u64::from(ridge_offset),
+            &bytemuck::bytes_of(&header)[..used],
+        );
+        let (shore, land) = (&plan.shore, &plan.shore.land);
+        let mut uniforms = Uniforms {
+            size: self.face_size as i32,
+            count: plan.bands.len() as u32,
+            sea: shore.elevation.sea_level(),
+            limits: packed(land.limits),
+            texel: shore.texel as f32,
+            elevation: elevation_values(shore.elevation),
+            ..bytemuck::Zeroable::zeroed()
+        };
+        for (stamp, band) in uniforms.stamps.iter_mut().zip(&plan.bands) {
+            *stamp = FaceStamp {
+                radius: land.radius as f32,
+                strength: shore.most as f32,
+                scale: land.world_km as f32,
+                seed: land.seed,
+                octaves: shore.octaves,
+                ridged: u32::from(land.subtract),
+                lower: land.shelf_noise as f32,
+                inlet: shore.shelf_octaves,
+                motion: band.along.map(|v| v as f32),
+                grain_axis: band.side.map(|v| v as f32),
+                inlet_width: band.length as f32,
+                flow: band.wide[0] as f32,
+                grain: band.wide[1] as f32,
+                ..bytemuck::Zeroable::zeroed()
+            };
+        }
+        let state = &mut *self.state();
+        for &(face, rect) in &touched {
+            self.keep_start(queue, enc, state, face, rect);
+        }
+        for (slot, (face, rect)) in (first_slot..).zip(touched) {
+            let offset = slot * self.slot_size;
+            uniforms.face = face as u32;
+            uniforms.origin = [rect.x0 as i32, rect.y0 as i32];
+            queue.write_buffer(
+                &self.uniforms,
+                u64::from(offset),
+                bytemuck::bytes_of(&uniforms),
+            );
+            self.pass(
+                StampKind::Land,
                 queue,
                 enc,
                 state,

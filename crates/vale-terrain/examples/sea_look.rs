@@ -1292,6 +1292,7 @@ fn pen_place(center: V3, radius: f64) -> PenPlace {
         radius,
         hardness: HARDNESS,
         flow: FLOW,
+        joined: false,
     }
 }
 

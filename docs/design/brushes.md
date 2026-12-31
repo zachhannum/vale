@@ -15,7 +15,7 @@ Each mode has a largest radius, its cap. The cap is a distance on a world of the
 
 | Mode | Cap on the Earth | Largest angle |
 | --- | --- | --- |
-| Raise, Lower, Smooth, Flatten, Paint, Noise, Warp, Push, Ocean ridge | 1,911 km | 0.3 rad |
+| Raise, Lower, Smooth, Flatten, Paint, Noise, Warp, Push, Ocean ridge, Land | 1,911 km | 0.3 rad |
 | Erode, Compress | 1,000 km | 0.3 rad |
 | Uplift, Terrace, Shape, Island, Tilt, Abyssal hills, Weather | 500 km | 0.3 rad |
 | Carve, Ridge, Deposit, Coastline, Range, Folds, Mountains, Seamounts, Margin | 300 km | 0.3 rad |
@@ -382,6 +382,30 @@ The result depends only on the line, the settings, and the ground, and not on th
 - Seed.
 
 The brush radius is the half-width of the widest islands. The erosion changes only the ground that the chain raised. The ground farther from the line than 2.4 brush radii does not change, and the brush shows a second, fainter ring at that distance.
+
+#### Land
+
+Land draws the outline of a continent. Add makes the sea under the brush into land, and Subtract makes the land under it into sea. With a Roughness of 0, the new shore is the edge of the paint. The coast changes while the pen paints, with only the brush circle over it, and each stroke is one undo step. A pen that holds still changes nothing more. The pressure of the pen sets the width of the paint.
+
+The brush first finds the side of each texel, land or sea, from the paint and the noise. Then a worker measures the distances to the new shore on a grid of cells around the pen. The height of the plain, the shelf, and the slopes follows these distances. The GPU applies the result of each step to the ground from before the stroke, so the speed of the pen has no effect on the result. A step changes only the blocks of cells whose distances changed, or that the edge of the paint crossed. The cost of a step thus follows the length of the new shore, and not the size of the brush. If the pen is fast, one step takes a long piece of the stroke.
+
+Add does not change land, except in a blend next to the new land. Subtract also takes away the shallow sea under the brush, so land that the user removes leaves no bank:
+
+- New land is a low plain. It rises slowly from the shore and has wide, low swells. Next to it, the low strip at the old shore rises to the plain, so no line shows where the two meet.
+- New sea is a shallow shelf, and its floor goes down away from the shore.
+- Next to new land, the old sea floor rises to a shelf, and a steep slope goes down from the edge of the shelf to the old floor. The width of the shelf follows the radius of the brush, up to a limit, and it changes along the coast.
+- Next to new sea, high land comes down to the shore.
+- Under a Subtract stroke, the sea near the land that is left stays a shelf. The shallow water at the old shore goes down to the same shelf, also a short distance outside the paint. Farther out, a slope goes down to the deep floor. The depth of the deep floor comes from the deep sea around the paint, or it is about 4,000 m if there is none. A gulf that one stroke cuts stays shallow if it is less than about 200 km wide. Subtract never raises the sea floor.
+
+The noise of Roughness moves the shore, so it gets bays, capes, and inlets. Their size follows the radius of the brush. Some stretches of the coast are rougher than others. A rough coast can have small islands and lagoons.
+
+- Roughness sets how far the noise moves the shore, from 0 to 100 percent. Its default is 0.
+- Shelf noise makes the edge and the floor of the shelf uneven, from 0 to 100 percent. Its default is 40 percent. It does not move the shore. The size of its features follows the width of the shelf.
+- Seed.
+
+The rock layers keep their elevations. Plain rock comes in on top of them under new land, and rock goes from the top under new sea.
+
+The mode needs a height layer. It has no Hardness, no Flow, and no Strength.
 
 #### Mountains
 

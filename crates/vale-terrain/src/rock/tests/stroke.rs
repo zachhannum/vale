@@ -16,7 +16,7 @@ const NEW: [Mode; 12] = [
     Mode::Hotspot,
 ];
 const MOVE: [Mode; 4] = [Mode::Raise, Mode::Lower, Mode::Warp, Mode::Push];
-const SURFACE: [Mode; 15] = [
+const SURFACE: [Mode; 16] = [
     Mode::Mountains,
     Mode::Uplift,
     Mode::Range,
@@ -32,6 +32,7 @@ const SURFACE: [Mode; 15] = [
     Mode::Weather,
     Mode::Noise,
     Mode::Coastline,
+    Mode::Land,
 ];
 
 /// Uneven land with layers from two strokes.

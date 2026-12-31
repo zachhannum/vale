@@ -10,9 +10,10 @@ use eframe::egui_wgpu::wgpu;
 use vale_store::{ImageId, LayerId, LonLat, RasterId, Smoothing, Uuid};
 use vale_terrain::{
     AbyssalStroke, Bands, BasinLine, BasinSpec, ChannelMap, ChannelWindow, Elevation, ErodeBrush,
-    ErodeStep, FACES, Heightmap, HotspotLine, IslandLine, LinePlan, MarginPlan, MarginStroke, Mode,
-    ParticleSettings, PenPlace, PlateauStroke, Pyramid, Rain, RangeLine, Ridge, RidgeLine, RockMap,
-    ScarpStroke, SeamountStroke, Stamp, Strata, TexelRect, Trench, TrenchLine, Window,
+    ErodeStep, FACES, Heightmap, HotspotLine, IslandLine, Land, LandStroke, LinePlan, MarginPlan,
+    MarginStroke, Mode, ParticleSettings, PenPlace, PlateauStroke, Pyramid, Rain, RangeLine, Ridge,
+    RidgeLine, RockMap, ScarpStroke, SeamountStroke, Stamp, Strata, TexelRect, Trench, TrenchLine,
+    Window,
 };
 
 pub mod area;
@@ -1186,15 +1187,15 @@ impl Islanding {
 
 /// The brush of a sea floor stroke.
 enum SeaBrush {
-    /// A seamounts or a plateau stroke, which grows in steps.
+    /// A seamounts, a plateau, or a land stroke, which grows in steps.
     Steps(Box<Steps>),
     Abyssal(AbyssalStroke),
     Margin(MarginStroke),
     Scarp(ScarpStroke),
 }
 
-/// A seamounts, abyssal hills, margin, plateau, or scarp stroke. Its stamps
-/// make plans of their own, and they do not go to the backlog.
+/// A seamounts, abyssal hills, margin, plateau, scarp, or land stroke. Its
+/// stamps make plans of their own, and they do not go to the backlog.
 struct SeaStroke {
     brush: SeaBrush,
     /// The plans that wait for the GPU, each with the time of its pen
@@ -1242,6 +1243,19 @@ impl SeaStroke {
                     plans.map(|p| SeaOp::Plateau(Box::new(p))).collect()
                 })
             }
+            Mode::Land => {
+                let settings = brush.land(km, seed);
+                Steps::of("land", None, move |stroke, map, places, _| {
+                    // The first place gives the radius of the stroke.
+                    let stroke = stroke.get_or_insert_with(|| {
+                        let radius = places[0].radius;
+                        let land = Land { radius, ..settings };
+                        LandStroke::new(land, map.face_size(), map.elevation())
+                    });
+                    let plans = stroke.step(map, places).into_iter();
+                    plans.map(|p| SeaOp::Land(Box::new(p))).collect()
+                })
+            }
             Mode::Scarp => SeaBrush::Scarp(ScarpStroke::new(
                 brush.scarp_spec(km, seed),
                 n,
@@ -1262,6 +1276,7 @@ impl SeaStroke {
     fn extend(&mut self, map: &Heightmap, stamps: &[Stamp], time: Instant) {
         for s in stamps {
             let (center, radius, hardness, flow) = (s.center, s.radius, s.hardness, s.flow);
+            let joined = s.motion != [0.0; 3];
             let plan = match &mut self.brush {
                 SeaBrush::Steps(steps) => {
                     steps.places.push(PenPlace {
@@ -1269,6 +1284,7 @@ impl SeaStroke {
                         radius,
                         hardness,
                         flow,
+                        joined,
                     });
                     None
                 }
@@ -1278,6 +1294,7 @@ impl SeaStroke {
                         radius,
                         hardness,
                         flow,
+                        joined,
                     });
                     None
                 }
@@ -1312,14 +1329,17 @@ impl SeaStroke {
     }
 
     /// Sets the place of the pen of a stroke that grows in steps. A pen that
-    /// holds still grows the ground there.
+    /// holds still grows the ground there, but not in the Land mode.
     fn hold(&mut self, brush: &BrushSettings, sample: Sample) {
-        if let SeaBrush::Steps(steps) = &mut self.brush {
+        if let SeaBrush::Steps(steps) = &mut self.brush
+            && brush.mode != Mode::Land
+        {
             steps.held = sample.dir.map(|center| PenPlace {
                 center,
                 radius: sample.radius,
                 hardness: brush.hardness,
                 flow: sample.flow * brush.flow,
+                joined: false,
             });
         }
     }
@@ -1455,7 +1475,7 @@ impl Steps {
     fn of<S: Send + 'static>(
         name: &'static str,
         mut stroke: S,
-        step: fn(&mut S, &Heightmap, &[PenPlace], f64) -> Vec<SeaOp>,
+        mut step: impl FnMut(&mut S, &Heightmap, &[PenPlace], f64) -> Vec<SeaOp> + Send + 'static,
     ) -> SeaBrush {
         SeaBrush::Steps(Box::new(Steps {
             name,

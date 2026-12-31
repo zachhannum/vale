@@ -287,14 +287,18 @@ struct MoatChange {
 const MOAT_TABLE_STEP: f64 = 1.0 / 256.0;
 const MOAT_TABLE_END: f64 = 64.0;
 
-/// One place of the pen in a seamounts or a plateau stroke: the brush center at a unit
-/// direction, its radius in radians, its hardness, and its flow from 0 to 1.
+/// One place of the pen in a stroke that grows in steps: the brush center at
+/// a unit direction, its radius in radians, its hardness, and its flow from 0
+/// to 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PenPlace {
     pub center: V3,
     pub radius: f64,
     pub hardness: f64,
     pub flow: f64,
+    /// The pen painted from the place before to this place. The land stroke
+    /// uses it.
+    pub joined: bool,
 }
 
 /// The rate of growth for each second under the brush, at full flow. In 1
@@ -2618,6 +2622,7 @@ mod tests {
             radius,
             hardness: 0.5,
             flow,
+            joined: false,
         }
     }
 

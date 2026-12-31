@@ -28,7 +28,7 @@ A type is a number, and the Raster record holds the hardness of each number, fro
 
 New layers come from painting. At the end of a stroke, the rock changes by the group of the brush mode:
 
-- The modes of the Land group and the Sea floor group, except Coastline, Uplift, Range, Folds, Tilt, and Mountains, bring new layers. If the ground rises, the rock goes up by a smooth lift, and the new layers come in at the bottom. Then the rock above the ground goes away. If the ground falls, rock goes from the top.
+- The modes of the Land group and the Sea floor group, except Land, Coastline, Uplift, Range, Folds, Tilt, and Mountains, bring new layers. If the ground rises, the rock goes up by a smooth lift, and the new layers come in at the bottom. Then the rock above the ground goes away. If the ground falls, rock goes from the top.
 - Raise, Lower, Push, and Warp move the rock up and down. If the ground rises, plain rock comes in at the bottom. If it falls, rock goes from the bottom. Push and Warp do not move the rock to the side.
 - The other modes change only the surface. If the ground falls, rock goes from the top, and the layers below stay at their elevations. If it rises, plain rock comes in on top.
 

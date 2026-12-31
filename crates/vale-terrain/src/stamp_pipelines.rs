@@ -21,6 +21,7 @@ const STAMP_WGSL: &str = concat!(
     include_str!("stamp/trench.wgsl"),
     include_str!("stamp/volcano.wgsl"),
     include_str!("stamp/plateau.wgsl"),
+    include_str!("stamp/land.wgsl"),
     include_str!("stamp/main.wgsl"),
 );
 
@@ -320,6 +321,7 @@ mod tests {
         ("lines_at", &[StampKind::Carve, StampKind::Coastline]),
         ("inlet_cut", &[StampKind::Coastline]),
         ("coast_change", &[StampKind::Coastline]),
+        ("land_level", &[StampKind::Land]),
         ("drop_at", &[StampKind::Erode]),
         ("channel_drop", &[StampKind::Erode]),
         ("weather", &[StampKind::Weather]),

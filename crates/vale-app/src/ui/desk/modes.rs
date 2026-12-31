@@ -26,6 +26,8 @@ const GAP: f32 = 8.0;
 const INSET: f32 = 10.0;
 /// The height of a row, a chip, and the search field.
 const ROW: f32 = 30.0;
+/// The most modes in a column.
+const COLUMN: usize = 9;
 /// The size of the profile icon of a mode.
 const PROFILE: f32 = 18.0;
 
@@ -175,12 +177,12 @@ fn contents(ui: &mut egui::Ui, state: &mut AppState) {
         ui.label(egui::RichText::new("No modes").color(theme::mute()));
     }
     // Each group is a column, and Land has two.
-    let columns: usize = groups.iter().map(|(_, m)| m.len().div_ceil(8)).sum();
+    let columns: usize = groups.iter().map(|(_, m)| m.len().div_ceil(COLUMN)).sum();
     let width = (ui.available_width() - 14.0 * (columns.max(1) - 1) as f32) / columns.max(1) as f32;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
         for (name, modes) in groups {
-            let parts = modes.len().div_ceil(8);
+            let parts = modes.len().div_ceil(COLUMN);
             let group_width = width * parts as f32 + 14.0 * (parts - 1) as f32;
             ui.vertical(|ui| {
                 ui.set_width(group_width);
@@ -191,7 +193,7 @@ fn contents(ui: &mut egui::Ui, state: &mut AppState) {
                 ui.label(head);
                 ui.add_space(2.0);
                 ui.horizontal_top(|ui| {
-                    for part in modes.chunks(8) {
+                    for part in modes.chunks(COLUMN) {
                         ui.vertical(|ui| {
                             for &e in part {
                                 match row(ui, state, e, width) {

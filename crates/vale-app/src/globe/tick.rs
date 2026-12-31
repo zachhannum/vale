@@ -354,6 +354,7 @@ impl Globe {
                             | Mode::Margin
                             | Mode::Plateau
                             | Mode::Scarp
+                            | Mode::Land
                             | Mode::Trench
                     ) {
                         // The stamps of the last stroke are in the queue

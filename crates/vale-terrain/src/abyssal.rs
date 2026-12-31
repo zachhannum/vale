@@ -297,6 +297,7 @@ mod tests {
             radius,
             hardness: 0.5,
             flow,
+            joined: false,
         }
     }
 

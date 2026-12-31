@@ -14,6 +14,9 @@ pub(crate) struct Plane {
     pub center: V3,
     pub east: V3,
     pub north: V3,
+    /// The plane is an azimuthal equidistant projection. It holds each
+    /// place but the one opposite to the center, so a large area fits.
+    pub whole: bool,
 }
 
 impl Plane {
@@ -28,10 +31,25 @@ impl Plane {
             center,
             east,
             north: cross(center, east),
+            whole: false,
+        }
+    }
+
+    /// The plane around `center` as an azimuthal equidistant projection.
+    pub fn whole(center: V3) -> Plane {
+        Plane {
+            whole: true,
+            ..Plane::new(center)
         }
     }
 
     pub fn dir_at(self, x: f64, y: f64) -> V3 {
+        if self.whole {
+            let r = x.hypot(y);
+            let k = if r > 1e-12 { r.sin() / r } else { 1.0 };
+            let side = add(scale(self.east, k * x), scale(self.north, k * y));
+            return normalize(add(scale(self.center, r.cos()), side));
+        }
         normalize(add(
             self.center,
             add(scale(self.east, x.tan()), scale(self.north, y.tan())),
@@ -40,6 +58,16 @@ impl Plane {
 
     pub fn to_plane(self, p: V3) -> (f64, f64) {
         let c = dot(p, self.center);
+        if self.whole {
+            let (x, y) = (dot(p, self.east), dot(p, self.north));
+            let side = x.hypot(y);
+            let k = if side > 1e-12 {
+                side.atan2(c) / side
+            } else {
+                1.0
+            };
+            return (k * x, k * y);
+        }
         (dot(p, self.east).atan2(c), dot(p, self.north).atan2(c))
     }
 }
@@ -286,29 +314,31 @@ fn max_1d(v: &[f64], reach: usize, out: &mut [f64]) {
 /// between the centers, less half a cell (Felzenszwalb and Huttenlocher
 /// 2012). Its slope has no kinks along the diagonals.
 pub(crate) fn euclid(inside: &[bool], nx: usize, ny: usize) -> Vec<f64> {
-    let to = |kind: bool| {
-        let squared = |mut d: Vec<f64>, width: usize| {
-            par::rows(&mut d, width, |_, row| {
-                let squared = squared_1d(row);
-                row.copy_from_slice(&squared);
-            });
-            d
-        };
-        let far = |k: usize| {
-            if inside[k] == kind {
-                0.0
-            } else {
-                f64::INFINITY
-            }
-        };
-        let rows = squared(par::cells(nx * ny, far), nx);
-        transposed(&squared(transposed(&rows, nx), ny), ny)
-    };
-    let (to_in, to_out) = (to(true), to(false));
+    let (to_in, to_out) = (
+        squared_to(inside, true, nx, ny),
+        squared_to(inside, false, nx, ny),
+    );
     par::cells(nx * ny, |k| {
         let d2 = if inside[k] { to_out[k] } else { to_in[k] };
         (d2.sqrt() - 0.5).clamp(0.5, 1e9)
     })
+}
+
+/// The squared distance of each cell of a grid to the nearest cell that is
+/// `kind`, in cells. It is infinite if there is none.
+pub(crate) fn squared_to(cells: &[bool], kind: bool, nx: usize, ny: usize) -> Vec<f64> {
+    let squared = |mut d: Vec<f64>, width: usize| {
+        par::rows(&mut d, width, |_, row| {
+            let squared = squared_1d(row);
+            row.copy_from_slice(&squared);
+        });
+        d
+    };
+    let far = |k: usize| {
+        if cells[k] == kind { 0.0 } else { f64::INFINITY }
+    };
+    let rows = squared(par::cells(nx * ny, far), nx);
+    transposed(&squared(transposed(&rows, nx), ny), ny)
 }
 
 /// The squared distance of each cell of a row to the nearest cell of `f`,
@@ -586,6 +616,15 @@ impl Heightmap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_whole_plane_holds_places_past_a_quarter_of_the_sphere() {
+        let plane = Plane::whole(normalize([0.3, -0.5, 0.8]));
+        for (x, y) in [(0.0, 0.0), (0.4, -0.2), (-1.9, 0.6), (0.1, 2.5)] {
+            let (a, b) = plane.to_plane(plane.dir_at(x, y));
+            assert!((a - x).abs() < 1e-9 && (b - y).abs() < 1e-9, "{x} {y}");
+        }
+    }
 
     #[test]
     fn signed_distance_is_positive_inside() {

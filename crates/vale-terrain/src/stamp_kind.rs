@@ -40,6 +40,7 @@ pub enum StampKind {
     Trench,
     Scarp,
     Coastline,
+    Land,
     /// An uplift stamp with a relief above 0. Without it, the kind is
     /// `Raise`.
     Uplift,
@@ -48,7 +49,7 @@ pub enum StampKind {
 impl StampKind {
     /// Each kind one time, in the order in which a background queue compiles
     /// them. The kinds of the common brushes come first.
-    pub const ALL: [StampKind; 30] = [
+    pub const ALL: [StampKind; 31] = [
         StampKind::Raise,
         StampKind::Lower,
         StampKind::Smooth,
@@ -63,6 +64,7 @@ impl StampKind {
         StampKind::Uplift,
         StampKind::Noise,
         StampKind::Coastline,
+        StampKind::Land,
         StampKind::Carve,
         StampKind::Ridge,
         StampKind::Deposit,
@@ -113,6 +115,7 @@ impl StampKind {
             StampKind::Trench => "stamp trench",
             StampKind::Scarp => "stamp scarp",
             StampKind::Coastline => "stamp coastline",
+            StampKind::Land => "stamp land",
             StampKind::Uplift => "stamp uplift",
         }
     }
@@ -139,6 +142,7 @@ impl StampKind {
             Mode::Push => &[Push],
             Mode::Noise => &[Noise],
             Mode::Coastline => &[Coastline],
+            Mode::Land => &[Land],
             Mode::OceanRidge => &[OceanRidge],
             Mode::Range => &[Range, Erode],
             Mode::Seamounts => &[Seamounts],
@@ -187,6 +191,7 @@ impl StampKind {
             | Mode::Mountains
             | Mode::Island
             | Mode::Compress
+            | Mode::Land
             | Mode::Basin
             | Mode::Seamounts
             | Mode::AbyssalHills
@@ -232,6 +237,7 @@ impl StampKind {
             StampKind::Trench => "fs_trench",
             StampKind::Scarp => "fs_scarp",
             StampKind::Coastline => "fs_coastline",
+            StampKind::Land => "fs_land",
             StampKind::Uplift => "fs_uplift",
         }
     }
@@ -245,8 +251,8 @@ mod tests {
 
     #[test]
     fn all_holds_each_kind_once() {
-        // The kinds are the numbers from 0, so 30 different kinds are all
-        // kinds when the last one has the number 29.
+        // The kinds are the numbers from 0, so 31 different kinds are all
+        // kinds when the last one has the number 30.
         let kinds: HashSet<_> = StampKind::ALL.into_iter().collect();
         assert_eq!(kinds.len(), StampKind::ALL.len());
         assert_eq!(StampKind::Uplift as usize + 1, StampKind::ALL.len());
