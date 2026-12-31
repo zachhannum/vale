@@ -1755,6 +1755,101 @@ fn the_terrain_cell_has_the_folds_mode_and_its_settings() {
     }
 }
 
+/// Holds a row until it lifts, and moves it to another place.
+fn hold_drag(h: &mut Pad, from: Pos2, to: Pos2) {
+    let lifted = |h: &Pad| vale_app::ui::pad::list::lifted(&h.ctx);
+    touch(h, egui::TouchPhase::Start, from, None);
+    for _ in 0..200 {
+        h.step();
+        if lifted(h) {
+            break;
+        }
+    }
+    assert!(lifted(h), "no lift");
+    for i in 1..=6 {
+        touch(
+            h,
+            egui::TouchPhase::Move,
+            from.lerp(to, i as f32 / 6.0),
+            None,
+        );
+        h.step();
+    }
+    touch(h, egui::TouchPhase::End, to, None);
+    h.run_steps(3);
+}
+
+#[test]
+fn the_rock_setting_of_the_folds_mode_chooses_and_edits_a_set() {
+    use vale_app::rock_sets::RockSetRef;
+    use vale_app::ui::pad::rock_set::{
+        ADD_LAYER, DELETE_LAYER, DELETE_SET, HARDNESS, NEW_SET, SET_NAME, THICKNESS,
+    };
+    for board in [(1133.0, 744.0), BOARDS[0]] {
+        let mut h = pad(board);
+        choose_mode(&mut h, "Folds");
+        tap(&mut h, "Brush settings");
+        scroll_brush_to(&mut h, panels::ROCK);
+        tap(&mut h, panels::ROCK);
+        for ready in &vale_terrain::READY_ROCK_SETS {
+            tap(&mut h, ready.name);
+            let set = h.state().globe.brush.rock_set;
+            assert_eq!(set, RockSetRef::Ready(ready.id));
+            assert!(h.state().globe.rock_set == ready.set);
+        }
+        tap(&mut h, "Hard cap");
+        check_controls(&h, "the rock sets");
+        screenshot::save(&mut h, &format!("pad-rock-sets-{}", board.1));
+
+        // A new set is a copy of the chosen one.
+        tap(&mut h, NEW_SET);
+        let own = |h: &Pad| h.state().doc.project.rock_sets()[0].clone();
+        let layers = |h: &Pad| -> Vec<(f64, f64)> {
+            let set = own(h);
+            let layers = set.layers.iter();
+            layers.map(|l| (l.thickness_m, l.hardness)).collect()
+        };
+        assert_eq!(h.state().globe.brush.rock_set, RockSetRef::User(own(&h).id));
+        assert_eq!(own(&h).name, "Hard cap 2");
+        assert_eq!(layers(&h), [(400.0, 1.0), (1000.0, 0.0)]);
+        type_value(&mut h, THICKNESS, "650");
+        type_value(&mut h, HARDNESS, "85");
+        assert_eq!(layers(&h), [(650.0, 0.85), (1000.0, 0.0)]);
+        scroll_brush_to(&mut h, ADD_LAYER);
+        tap(&mut h, ADD_LAYER);
+        assert_eq!(layers(&h), [(650.0, 0.85), (400.0, 0.1), (1000.0, 0.0)]);
+        check_controls(&h, "the form of a rock set");
+        screenshot::save(&mut h, &format!("pad-rock-set-{}", board.1));
+
+        // A hold lifts a layer to another place.
+        let [from, to] =
+            ["Rock layer 1", "Rock layer 2"].map(|name| control(&h, name).unwrap().center());
+        hold_drag(&mut h, from, to);
+        assert_eq!(layers(&h), [(400.0, 0.1), (650.0, 0.85), (1000.0, 0.0)]);
+        quick_tap(&mut h, "Rock layer 1");
+        type_value(&mut h, HARDNESS, "15");
+        assert_eq!(layers(&h)[0], (400.0, 0.15));
+        scroll_brush_to(&mut h, DELETE_LAYER);
+        tap(&mut h, DELETE_LAYER);
+        assert_eq!(layers(&h), [(650.0, 0.85), (1000.0, 0.0)]);
+        // The strokes get the layers of the form.
+        assert_eq!(h.state().globe.rock_set.layers()[0].hardness, 0.85);
+
+        // The back button goes to the list, and then to the settings.
+        tap(&mut h, "Back to Rock");
+        assert!(control(&h, NEW_SET).is_some());
+        tap(&mut h, "Open Hard cap 2");
+        assert!(control(&h, SET_NAME).is_some());
+        scroll_brush_to(&mut h, DELETE_SET);
+        tap(&mut h, DELETE_SET);
+        assert!(h.state().doc.project.rock_sets().is_empty());
+        assert!(control(&h, NEW_SET).is_some());
+        assert!(h.state().globe.rock_set == vale_terrain::RockSet::default());
+        tap(&mut h, "Back to Brush");
+        assert!(row_of(&h, "Brush skew").is_some());
+    }
+}
+
 #[test]
 fn the_taper_graph_of_the_folds_mode_edits_its_curves() {
     use vale_app::ui::pad::{TAPER, TAPER_LENGTH, TAPER_PAGE};

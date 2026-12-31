@@ -261,6 +261,7 @@ mod tests {
             fold_m: 600.0,
             erosion: 0.3,
             taper: vale_terrain::Taper::ROUND,
+            rock: vale_terrain::RockSet::default(),
             seed: 3,
             limits: Limits::default(),
             rain: Rain::default(),

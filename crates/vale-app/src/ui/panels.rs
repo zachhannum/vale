@@ -12,6 +12,7 @@ use super::pad::atlas::{
     page_title,
 };
 use super::pad::manage::{self, MANAGE_COLLECTIONS, ManagePage};
+use super::pad::rock_set;
 use super::raster_form::RasterForm;
 use super::world_form::{self, WorldForm};
 use super::{
@@ -19,7 +20,8 @@ use super::{
     select, taper,
 };
 use vale_terrain::{
-    CoastPreset, FOLDS_TAPER_LENGTH, FarSide, InletKind, Mode, TRENCH_DIP_DEG, TrenchMargin,
+    CoastPreset, FOLDS_TAPER_LENGTH, FarSide, InletKind, Mode, ROCK_LAYER_M, ROCK_SET_LAYERS,
+    TRENCH_DIP_DEG, TrenchMargin,
 };
 
 use crate::globe::brush::{
@@ -39,6 +41,7 @@ use crate::globe::preview::RockLook;
 use crate::globe::sweep;
 use crate::globe::{Globe, Tool, WorldView, rivers, snap, stats, stroke_test, zoom_test};
 use crate::projects;
+use crate::rock_sets::{self, RockSetRef};
 use crate::ui::pad::{DELETE_VERTEX, DESELECT, MOVE_SHARED, SMOOTH_VERTICES, vector_tools};
 use crate::world::{self, three_significant};
 
@@ -174,6 +177,9 @@ pub const COMPILING_GLOBE: &str = "Compiling globe shaders";
 pub const GLOBE_FAILED: &str = "Could not compile globe shaders";
 pub const COMPILING_BRUSH: &str = "Compiling brush shaders";
 pub const BRUSH_FAILED: &str = "Could not compile brush shaders";
+/// The text of a stroke that did not start because the list of the types of
+/// rock is full.
+pub const ROCK_FULL: &str = "This layer has no room for more types of rock";
 /// The button on the canvas that stops an island chain before it is done.
 pub const CANCEL_FINISH: &str = "Cancel";
 
@@ -545,6 +551,98 @@ fn taper_menu(ui: &mut egui::Ui, brush: &mut BrushSettings) {
             brush.reset_taper(active);
         }
     });
+}
+
+/// The menu of the Rock setting: the sets, and the form of a set of the user.
+/// It stays open while the user works in it.
+fn rock_menu(ui: &mut egui::Ui, globe: &mut Globe, project: &mut vale_store::Project) {
+    let chosen = globe.brush.rock_set.known(project);
+    let stay = egui::containers::menu::MenuConfig::new()
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    ui.horizontal(|ui| {
+        ui.label(ROCK);
+        let name = rock_sets::name(project, chosen).to_owned();
+        let menu = egui::containers::menu::MenuButton::new(name).config(stay);
+        menu.ui(ui, |ui| {
+            for set in rock_sets::all(project) {
+                let name = rock_sets::name(project, set);
+                ui.selectable_value(&mut globe.brush.rock_set, set, name);
+            }
+            if ui.button(rock_set::NEW_SET).clicked() {
+                let id = rock_sets::copy(project, chosen);
+                globe.brush.rock_set = RockSetRef::User(id);
+            }
+            if let RockSetRef::User(id) = chosen {
+                ui.separator();
+                rock_form(ui, project, id);
+            }
+        });
+    });
+}
+
+/// The form that edits a set of the user.
+fn rock_form(ui: &mut egui::Ui, project: &mut vale_store::Project, id: vale_store::Uuid) {
+    let mut name = rock_sets::name(project, RockSetRef::User(id)).to_owned();
+    let changed = ui.text_edit_singleline(&mut name).changed();
+    let free = rock_sets::name_is_free(project, id, &name);
+    let Some(set) = project.rock_set_mut(id) else {
+        return;
+    };
+    if changed && free {
+        set.name = name;
+    }
+    let layers = &mut set.layers;
+    let last = layers.len() - 1;
+    let (mut moved, mut removed) = (None, None);
+    egui::Grid::new("rock-layers").show(ui, |ui| {
+        for (k, layer) in layers.iter_mut().enumerate() {
+            ui.label(rock_set::layer_name(k));
+            let thickness = egui::DragValue::new(&mut layer.thickness_m)
+                .range(ROCK_LAYER_M)
+                .speed(10.0)
+                .max_decimals(0)
+                .suffix(" m");
+            ui.add_enabled(k < last, thickness);
+            let mut percent = (100.0 * layer.hardness).round();
+            let hardness = egui::DragValue::new(&mut percent)
+                .range(0.0..=100.0)
+                .max_decimals(0)
+                .suffix(" %");
+            if ui.add(hardness).changed() {
+                layer.hardness = percent / 100.0;
+            }
+            if ui.add_enabled(k > 0, egui::Button::new("Up")).clicked() {
+                moved = Some((k, k - 1));
+            }
+            if ui
+                .add_enabled(k < last, egui::Button::new("Down"))
+                .clicked()
+            {
+                moved = Some((k, k + 1));
+            }
+            let delete = egui::Button::new(rock_set::DELETE_LAYER);
+            if ui.add_enabled(last > 0, delete).clicked() {
+                removed = Some(k);
+            }
+            ui.end_row();
+        }
+    });
+    if let Some((from, to)) = moved {
+        rock_sets::move_layer(layers, from, to);
+    }
+    if let Some(k) = removed {
+        rock_sets::remove_layer(layers, k);
+    }
+    let add = egui::Button::new(rock_set::ADD_LAYER);
+    if ui
+        .add_enabled(layers.len() < ROCK_SET_LAYERS, add)
+        .clicked()
+    {
+        rock_sets::add_layer(layers, layers.len() - 1);
+    }
+    if ui.button(rock_set::DELETE_SET).clicked() {
+        project.remove_rock_set(id);
+    }
 }
 
 /// The menu of the profile of the Coastline mode: the switch, the sides, the
@@ -2435,6 +2533,9 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         seed(ui, state);
     }
     let globe = &mut state.globe;
+    if globe.brush.lays_set() {
+        rock_menu(ui, globe, &mut state.doc.project);
+    }
     if globe.lays_rock() {
         ui.horizontal(|ui| {
             ui.label(ROCK);

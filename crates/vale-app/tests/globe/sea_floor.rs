@@ -1784,6 +1784,7 @@ fn the_brush_panel_has_the_folds_mode_and_its_settings() {
         "Skew",
         "Asymmetry",
         "Taper",
+        "Rock",
         "Erosion",
         "Seed",
         "Wind",
@@ -1894,6 +1895,27 @@ fn folds_harness() -> Harness<'static, AppState> {
     globe.brush.mode = Mode::Folds;
     h.run_steps(2);
     h
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_folds_stroke_lays_the_rock_set_of_the_brush() {
+    use vale_app::rock_sets::RockSetRef;
+    let _gpu = one_gpu_test();
+    let mut h = folds_harness();
+    h.state_mut().globe.brush.rock_set = RockSetRef::Ready("soft-rock");
+    h.run_steps(2);
+    pen_line(&mut h, |_| {});
+    settle(&mut h);
+    let rock = h.state().globe.map.rock().unwrap();
+    assert!(!rock.is_empty());
+    let mut seen = std::collections::BTreeSet::new();
+    for key in rock.tiles() {
+        seen.extend(rock.top_types(key).unwrap());
+    }
+    let hardness = |kind| rock.types().get(kind).copied();
+    // Plain rock, the soft rock of the set, and its weak edge.
+    assert!(seen.iter().filter_map(hardness).all(|h| h <= 0.2));
 }
 
 #[test]

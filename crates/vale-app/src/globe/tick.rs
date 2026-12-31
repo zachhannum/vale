@@ -440,7 +440,8 @@ impl Globe {
                             if self.brush.mode == Mode::Folds {
                                 let radius = sample.radius;
                                 let rain = self.world_rain;
-                                let spec = self.brush.folds_spec(radius, km, seed, rain);
+                                let rock = self.rock_set;
+                                let spec = self.brush.folds_spec(radius, km, seed, rain, rock);
                                 // The heightmap holds the ground from before
                                 // the stroke.
                                 let ground = self.map.snapshot();

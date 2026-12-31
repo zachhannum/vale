@@ -13,7 +13,8 @@ pub(super) const COMPILE_SHOW: Duration = Duration::from_millis(500);
 /// The time that the failure of a brush shows.
 const FAILURE_SHOW: Duration = Duration::from_secs(4);
 
-/// What a card on the globe tells about the shaders.
+/// What a card on the globe tells about the shaders, or about a stroke that
+/// did not start.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CompileCard {
     /// The shaders of the view compile.
@@ -22,6 +23,9 @@ pub enum CompileCard {
     /// The user tried to paint, and the shaders of the brush compile.
     Brush,
     BrushFailed,
+    /// The list of the types of rock of the layer has no room for the set of
+    /// the brush, so the stroke did not start.
+    RockFull,
 }
 
 /// A press with a brush whose shaders were not ready.
@@ -39,8 +43,9 @@ fn waits(state: CompileState) -> bool {
 
 impl Globe {
     /// True if a press cannot paint now, because the shaders of the view or
-    /// of the brush are not ready. It asks for the shaders of the brush, and
-    /// keeps the press for the card.
+    /// of the brush are not ready, or because the layer has no room for the
+    /// rock set. It asks for the shaders of the brush, and keeps the press for
+    /// the card.
     pub(super) fn refuse_brush(&mut self) -> bool {
         let mode = self.brush.mode;
         let brush = self.link.brush_state(mode);
@@ -52,7 +57,22 @@ impl Globe {
             at: Instant::now(),
             failed: brush == CompileState::Failed,
         });
-        waits(brush) || waits(self.link.view_state())
+        if waits(brush) || waits(self.link.view_state()) {
+            return true;
+        }
+        let full = self.rock_is_full();
+        self.rock_full = full.then(|| (mode, Instant::now()));
+        full
+    }
+
+    /// Whether the brush lays a rock set that has no room in the list of the
+    /// types of the layer.
+    fn rock_is_full(&self) -> bool {
+        let rock = self
+            .map
+            .rock()
+            .filter(|_| self.brushing() && self.brush.lays_set());
+        rock.is_some_and(|rock| rock.clone().make_room(&self.rock_set).is_err())
     }
 
     /// The card that the canvas shows now, and the time after which it can
@@ -75,6 +95,13 @@ impl Globe {
                 return after_wait(since, CompileCard::Globe);
             }
             CompileState::Ready | CompileState::Off => {}
+        }
+        if let Some((mode, at)) = self.rock_full {
+            let rest = FAILURE_SHOW.saturating_sub(at.elapsed());
+            if self.brushing() && self.brush.mode == mode && !rest.is_zero() {
+                return (Some(CompileCard::RockFull), Some(rest));
+            }
+            self.rock_full = None;
         }
         let Some(attempt) = &mut self.attempt else {
             return (None, None);

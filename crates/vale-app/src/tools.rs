@@ -16,6 +16,7 @@ use crate::globe::line::LineSettings;
 use crate::globe::snap::SnapSettings;
 use crate::globe::sweep;
 use crate::pen::PenSwitch;
+use crate::rock_sets::RockSetRef;
 use crate::strip::{self, Pins};
 
 /// The file in the state folder that holds the settings.
@@ -570,6 +571,7 @@ impl Tools {
         if let Some(kind) = name(&INLET_KINDS, brush.inlet_kind) {
             lines.push(format!("inlet_kind {kind}"));
         }
+        lines.push(format!("rock_set {}", brush.rock_set.text()));
         if let Some(sides) = name(&COAST_SIDES, brush.coast_sides) {
             lines.push(format!("coast_sides {sides}"));
         }
@@ -683,6 +685,9 @@ impl Tools {
         let kind = value("inlet_kind").and_then(|n| INLET_KINDS.iter().find(|k| k.1 == n));
         if let Some(&(kind, _)) = kind {
             brush.inlet_kind = kind;
+        }
+        if let Some(set) = value("rock_set").and_then(RockSetRef::parse) {
+            brush.rock_set = set;
         }
         let sides = value("coast_sides").and_then(|n| COAST_SIDES.iter().find(|s| s.1 == n));
         if let Some(&(sides, _)) = sides {
@@ -1066,6 +1071,7 @@ mod tests {
         globe.brush.range_particles = true;
         globe.brush.mountains_particles = true;
         globe.brush.lay_layers = false;
+        globe.brush.rock_set = RockSetRef::Ready("hard-cap");
         globe.brush.range_uniformity = 0.3;
         globe.brush.mountains_height_m = 4500.0;
         globe.brush.mountains_plateau = 0.4;
@@ -1171,6 +1177,7 @@ mod tests {
         assert!(next.brush.uplift_particles && next.brush.range_particles);
         assert!(next.brush.basin_particles && next.brush.mountains_particles);
         assert!(next.brush.tilt_particles && !next.brush.lay_layers);
+        assert_eq!(next.brush.rock_set, RockSetRef::Ready("hard-cap"));
         assert_eq!(next.brush.range_uniformity, 0.3);
         assert_eq!(next.brush.mountains_height_m, 4500.0);
         assert_eq!(next.brush.mountains_plateau, 0.4);

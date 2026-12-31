@@ -204,6 +204,30 @@ fn the_tool_panel_has_the_rock_choice_of_the_mountain_brushes_on_rock_layers() {
     }
 }
 
+fn click(h: &mut Desk, name: &str) {
+    h.get_by_label(name).click();
+    h.run_steps(3);
+}
+
+#[test]
+fn the_tool_panel_has_the_rock_sets_of_the_folds_brush() {
+    use vale_app::ui::pad::rock_set::{ADD_LAYER, NEW_SET};
+    use vale_app::ui::panels::ROCK;
+    let mut h = desk();
+    h.state_mut().add_height();
+    h.state_mut().globe.tool = Tool::Brush;
+    h.state_mut().globe.brush.mode = Mode::Folds;
+    h.run_steps(3);
+    crate::screenshot::save(&mut h, "desk-folds-rock");
+    click(&mut h, ROCK);
+    click(&mut h, "Hard core");
+    crate::screenshot::save(&mut h, "desk-rock-sets");
+    click(&mut h, NEW_SET);
+    click(&mut h, ADD_LAYER);
+    crate::screenshot::save(&mut h, "desk-rock-set");
+    assert_eq!(h.state().doc.project.rock_sets()[0].layers.len(), 3);
+}
+
 #[test]
 fn the_tool_panel_has_the_branching_of_the_basin_brush() {
     let mut h = desk();
