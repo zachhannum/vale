@@ -387,7 +387,7 @@ The brush radius is the half-width of the widest islands. The erosion changes on
 
 Land draws the outline of a continent. Add makes the sea under the brush into land, and Subtract makes the land under it into sea. With a Roughness of 0, the new shore is the edge of the paint. The coast changes while the pen paints, with only the brush circle over it, and each stroke is one undo step. A pen that holds still changes nothing more. The pressure of the pen sets the width of the paint.
 
-The brush first finds the side of each texel, land or sea, from the paint and the noise. Then a worker measures the distances to the new shore on a grid of cells around the pen. The height of the plain, the shelf, and the slopes follows these distances. The GPU applies the result of each step to the ground from before the stroke, so the speed of the pen has no effect on the result.
+The brush first finds the side of each texel, land or sea, from the paint and the noise. Then a worker measures the distances to the new shore on a grid of cells around the pen. The height of the plain, the shelf, and the slopes follows these distances. The GPU applies the result of each step to the ground from before the stroke, so the speed of the pen has no effect on the result. A step changes only the blocks of cells whose distances changed, or that the edge of the paint crossed. The cost of a step thus follows the length of the new shore, and not the size of the brush. If the pen is fast, one step takes a long piece of the stroke.
 
 Add does not change land, except in a blend next to the new land. Subtract also takes away the shallow sea under the brush, so land that the user removes leaves no bank:
 

@@ -314,29 +314,31 @@ fn max_1d(v: &[f64], reach: usize, out: &mut [f64]) {
 /// between the centers, less half a cell (Felzenszwalb and Huttenlocher
 /// 2012). Its slope has no kinks along the diagonals.
 pub(crate) fn euclid(inside: &[bool], nx: usize, ny: usize) -> Vec<f64> {
-    let to = |kind: bool| {
-        let squared = |mut d: Vec<f64>, width: usize| {
-            par::rows(&mut d, width, |_, row| {
-                let squared = squared_1d(row);
-                row.copy_from_slice(&squared);
-            });
-            d
-        };
-        let far = |k: usize| {
-            if inside[k] == kind {
-                0.0
-            } else {
-                f64::INFINITY
-            }
-        };
-        let rows = squared(par::cells(nx * ny, far), nx);
-        transposed(&squared(transposed(&rows, nx), ny), ny)
-    };
-    let (to_in, to_out) = (to(true), to(false));
+    let (to_in, to_out) = (
+        squared_to(inside, true, nx, ny),
+        squared_to(inside, false, nx, ny),
+    );
     par::cells(nx * ny, |k| {
         let d2 = if inside[k] { to_out[k] } else { to_in[k] };
         (d2.sqrt() - 0.5).clamp(0.5, 1e9)
     })
+}
+
+/// The squared distance of each cell of a grid to the nearest cell that is
+/// `kind`, in cells. It is infinite if there is none.
+pub(crate) fn squared_to(cells: &[bool], kind: bool, nx: usize, ny: usize) -> Vec<f64> {
+    let squared = |mut d: Vec<f64>, width: usize| {
+        par::rows(&mut d, width, |_, row| {
+            let squared = squared_1d(row);
+            row.copy_from_slice(&squared);
+        });
+        d
+    };
+    let far = |k: usize| {
+        if cells[k] == kind { 0.0 } else { f64::INFINITY }
+    };
+    let rows = squared(par::cells(nx * ny, far), nx);
+    transposed(&squared(transposed(&rows, nx), ny), ny)
 }
 
 /// The squared distance of each cell of a row to the nearest cell of `f`,

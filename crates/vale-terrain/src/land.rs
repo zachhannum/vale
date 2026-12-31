@@ -18,7 +18,7 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::area::{Plane, euclid, transposed};
+use crate::area::{Plane, squared_to, transposed};
 use crate::coast::{CoastProfile, Shelf};
 use crate::cube::{Elevation, FACES};
 use crate::heightmap::{Heightmap, Limits, TexelRect, brush_rect, noise3, noise3x};
@@ -87,17 +87,32 @@ const SALT_STRETCH: u32 = 0x2f0e_91d3;
 const SALT_SWELL: u32 = 0x7c33_18eb;
 const SALT_WIDE: u32 = 0x1b86_d42f;
 
-/// The cells along one side of a tile of the grid, and the most tiles along
-/// one side of a field.
+/// The cells along one side of a tile of the grid, the most tiles of a
+/// field, and the most tiles along one side of the field of one band.
 const TILE: usize = 32;
-const FIELD_TILES: usize = 16;
-/// The most floats of a field.
+const FIELD_TILES: usize = FIELD_SIDE * FIELD_SIDE;
+const FIELD_SIDE: usize = 20;
+/// The cells along one side of a block, and the blocks along one side of a
+/// tile. A plan changes only the blocks that its bands can change.
+const BLOCK: usize = 8;
+const TILE_BLOCKS: usize = TILE / BLOCK;
+/// The radius of a circle that holds a block and the next cells, in widths of
+/// a block.
+const BLOCK_CIRCLE: f64 = 0.75;
+/// The most floats of a field, with one for each block.
 #[cfg(feature = "gpu")]
-pub(crate) const LAND_FIELD_FLOATS: usize = CELL_FLOATS * (FIELD_TILES * TILE).pow(2);
+pub(crate) const LAND_FIELD_FLOATS: usize =
+    FIELD_TILES * (CELL_FLOATS * TILE * TILE + TILE_BLOCKS * TILE_BLOCKS);
+/// The distance to the shore past which the cells alone give the side of a
+/// texel, in cells.
+const NEAR: f64 = 4.0;
 /// The most bands of one plan.
 pub(crate) const PLAN_BANDS: usize = 32;
-/// The largest distance between the bands of one plan, in brush radii.
-const PLAN_REACH: f64 = 0.4;
+/// The numbers that set the width of a cell: the cells across the widest
+/// window of a slow pen, and the part of its half-width that follows the
+/// brush, in brush radii.
+const WINDOW_CELLS: f64 = 448.0;
+const WINDOW_RADII: f64 = 1.8;
 /// The distance from the center of the plane of the grid where the stroke
 /// gets a new plane, in radians.
 const PLANE_REACH: f64 = 0.6;
@@ -128,6 +143,10 @@ const DEEP_STEP: usize = 8;
 /// The height of the low hills of a new deep floor, in meters.
 const DEEP_SWELL_M: f64 = 160.0;
 const SALT_DEEP: u32 = 0x35c9_1e67;
+
+/// The part of the largest distance that counts as the largest distance. The
+/// mean of equal numbers can be a little smaller than they are.
+const IDLE: f32 = 0.999;
 
 static FIELD_IDS: AtomicU64 = AtomicU64::new(1);
 
@@ -471,28 +490,58 @@ pub struct LandField {
     pub(crate) plane: Plane,
     /// The place of the first cell on the plane, in cells.
     pub(crate) origin: [f64; 2],
-    /// The number of cells along one side, and the width of a cell in
+    /// The number of cells along each side, and the width of a cell in
     /// radians.
-    pub(crate) size: usize,
+    pub(crate) size: [usize; 2],
     pub(crate) cell: f64,
+    /// The largest distance in the cells, and the distance to the shore past
+    /// which the cells alone give the side of a texel, in kilometers.
+    pub(crate) most_km: f32,
+    pub(crate) near_km: f32,
     /// The numbers of `Channel` for each cell, row by row.
     pub(crate) cells: Vec<f32>,
+    /// 1 for each block that the plan can change, row by row, and else 0.
+    pub(crate) blocks: Vec<f32>,
 }
 
 impl LandField {
-    fn sample(&self, p: V3, channel: Channel) -> f64 {
+    /// The numbers of `Channel` at `p`, or `None` in a block that the plan
+    /// does not change.
+    fn sample(&self, p: V3) -> Option<[f64; CELL_FLOATS]> {
         let (x, y) = self.plane.to_plane(p);
-        let last = (self.size - 1) as f64 - 1e-3;
-        let x = (x / self.cell - self.origin[0]).clamp(0.0, last);
-        let y = (y / self.cell - self.origin[1]).clamp(0.0, last);
-        let (i, j) = (x as usize, y as usize);
-        let (tx, ty) = (x - i as f64, y - j as f64);
-        let at = |i: usize, j: usize| {
-            f64::from(self.cells[CELL_FLOATS * (j * self.size + i) + channel as usize])
+        let place = |v: f64, k: usize| {
+            let last = (self.size[k] - 1) as f64 - 1e-3;
+            (v / self.cell - self.origin[k]).clamp(0.0, last)
         };
-        let low = at(i, j) * (1.0 - tx) + at(i + 1, j) * tx;
-        let high = at(i, j + 1) * (1.0 - tx) + at(i + 1, j + 1) * tx;
-        low * (1.0 - ty) + high * ty
+        let (x, y) = (place(x, 0), place(y, 1));
+        let (i, j) = (x as usize, y as usize);
+        let width = self.size[0];
+        if self.blocks[j / BLOCK * (width / BLOCK) + i / BLOCK] == 0.0 {
+            return None;
+        }
+        let (tx, ty) = (x - i as f64, y - j as f64);
+        Some(std::array::from_fn(|channel| {
+            let at =
+                |i: usize, j: usize| f64::from(self.cells[CELL_FLOATS * (j * width + i) + channel]);
+            let low = at(i, j) * (1.0 - tx) + at(i + 1, j) * tx;
+            let high = at(i, j + 1) * (1.0 - tx) + at(i + 1, j + 1) * tx;
+            low * (1.0 - ty) + high * ty
+        }))
+    }
+
+    /// The direction of the middle of a block.
+    fn block_dir(&self, k: usize) -> V3 {
+        let across = self.size[0] / BLOCK;
+        let at = |axis: usize, block: usize| {
+            (self.origin[axis] + (block as f64 + 0.5) * BLOCK as f64) * self.cell
+        };
+        self.plane.dir_at(at(0, k % across), at(1, k / across))
+    }
+
+    /// True if the ground at a place with these numbers does not change: the
+    /// new shore is too far away, and the place is not in the paint.
+    fn idle(&self, at: [f32; CELL_FLOATS]) -> bool {
+        at[Channel::Out as usize] >= IDLE * self.most_km && at[Channel::Edge as usize] <= 0.0
     }
 }
 
@@ -511,7 +560,13 @@ impl LandPlan {
     /// its level now.
     fn level(&self, start: u16, now: u16, p: V3) -> u16 {
         let shore = &self.shore;
-        let at = |channel| self.field.sample(p, channel);
+        let Some(field) = self.field.sample(p) else {
+            return now;
+        };
+        if self.field.idle(field.map(|v| v as f32)) {
+            return now;
+        }
+        let at = |channel| field[channel as usize];
         if !shore.takes(start) {
             // Subtract also takes away the shelf under the paint, and the
             // ground at the old shore adapts to the new one.
@@ -523,12 +578,16 @@ impl LandPlan {
             };
         }
         let mut bays = None;
+        let near_km = f64::from(self.field.near_km);
+        // Far from the shore, the cells give the side.
         let new = !shore.takes(now)
-            || self.bands.iter().any(|band| {
-                shore.inside(band.distance(p), || {
-                    *bays.get_or_insert_with(|| shore.bays(p))
-                })
-            });
+            || at(Channel::Within) > near_km
+            || (at(Channel::Out) <= near_km
+                && self.bands.iter().any(|band| {
+                    shore.inside(band.distance(p), || {
+                        *bays.get_or_insert_with(|| shore.bays(p))
+                    })
+                }));
         let level = shore.level(start, p, new, at);
         if shore.land.subtract {
             level.min(now)
@@ -552,6 +611,12 @@ struct Tile {
     bays: Vec<Option<Bays>>,
     /// The deep floor of each cell in meters. It is empty for Add.
     deep: Vec<f32>,
+    /// The numbers of each cell in the last plan that could change it, or not
+    /// a number.
+    sent: Vec<[f32; CELL_FLOATS]>,
+    /// The paint covers the block, and the noise does not move the shore into
+    /// it.
+    full: [bool; TILE_BLOCKS * TILE_BLOCKS],
 }
 
 /// One land stroke.
@@ -594,14 +659,18 @@ impl LandStroke {
             let from = self.last.filter(|_| place.joined).unwrap_or(to);
             self.last = Some(to);
             let band = Band::new(from, to);
-            let full = group.first().is_some_and(|first| {
-                group.len() == PLAN_BANDS
-                    || angle(first.center, band.center) > PLAN_REACH * self.shore.land.radius
-            });
             let away =
                 (self.plane).is_none_or(|plane| angle(plane.center, band.center) > PLANE_REACH);
+            group.push(band);
+            // One large field takes less time than two small ones.
+            let full = group.len() > PLAN_BANDS
+                || (self.plane).is_some_and(|plane| {
+                    let [across, down] = self.window(plane, &group).1;
+                    across * down > FIELD_TILES
+                });
+            group.pop();
             if !group.is_empty() && (full || away) {
-                plans.push(self.plan(map, std::mem::take(&mut group)));
+                plans.extend(self.plan(map, std::mem::take(&mut group)));
             }
             if away {
                 self.plane = Some(Plane::whole(band.center));
@@ -610,35 +679,74 @@ impl LandStroke {
             group.push(band);
         }
         if !group.is_empty() {
-            plans.push(self.plan(map, group));
+            plans.extend(self.plan(map, group));
         }
         plans
     }
 
-    fn plan(&mut self, map: &Heightmap, bands: Vec<Band>) -> LandPlan {
+    /// The distance past the shore of a band where the field can change, in
+    /// radians.
+    fn more(&self) -> f64 {
+        let shore = &self.shore;
+        shore.reach + (2.0 * self.round()).max(2.0 * SMOOTH as f64 * shore.texel)
+    }
+
+    /// The distance over which the lines of equal distance get round, in
+    /// radians.
+    fn round(&self) -> f64 {
+        ROUND * self.shore.profile.shelf_km / self.shore.land.world_km
+    }
+
+    /// The width of a cell, in radians. It is the same in the whole stroke.
+    fn cell(&self) -> f64 {
+        let shore = &self.shore;
+        let widest = WINDOW_RADII * shore.land.radius + shore.most + 2.0 * self.more();
+        (2.0 * widest / WINDOW_CELLS).max(shore.texel)
+    }
+
+    /// The first tile of the grid around some bands, and the number of tiles
+    /// along each side.
+    fn window(&self, plane: Plane, bands: &[Band]) -> ([i32; 2], [usize; 2]) {
+        let cell = self.cell();
+        let more = self.shore.most + 2.0 * self.more() + cell * BLOCK as f64;
+        let (mut low, mut high) = ([f64::MAX; 2], [f64::MIN; 2]);
+        for band in bands {
+            let (x, y) = plane.to_plane(band.center);
+            // The plane makes distances across the radius longer.
+            let far = (x.hypot(y) + band.circle() + more).min(2.0);
+            let reach = (band.circle() + more) * far / far.sin();
+            for (k, v) in [x, y].into_iter().enumerate() {
+                low[k] = low[k].min(v - reach);
+                high[k] = high[k].max(v + reach);
+            }
+        }
+        let side = cell * TILE as f64;
+        let tile = |v: f64| (v / side).floor() as i32;
+        let mut first = low.map(tile);
+        let mut count = [0, 1].map(|k| (tile(high[k]) - first[k] + 1) as usize);
+        if bands.len() == 1 {
+            // The grid of one band always fits in a field.
+            for k in 0..2 {
+                let over = count[k].saturating_sub(FIELD_SIDE);
+                first[k] += (over / 2) as i32;
+                count[k] -= over;
+            }
+        }
+        (first, count)
+    }
+
+    /// The plan of some bands, or `None` if they change nothing.
+    fn plan(&mut self, map: &Heightmap, bands: Vec<Band>) -> Option<LandPlan> {
         let shore = self.shore;
-        let center = bands[0].center;
         let plane = self.plane.expect("the stroke has a plane");
         self.bands.extend_from_slice(&bands);
-        let round = ROUND * shore.profile.shelf_km / shore.land.world_km;
-        // The circle that holds the change, and the half-width of the grid.
-        // The grid has the shore of each place of the circle.
-        let paint = (bands.iter())
-            .map(|band| angle(center, band.center) + band.circle())
-            .fold(0.0, f64::max);
-        let more = shore.reach + (2.0 * round).max(2.0 * SMOOTH as f64 * shore.texel);
-        let circle = paint + shore.most + more;
-        // The width of a cell is the same in the whole stroke.
-        let widest = (1.0 + 2.0 * PLAN_REACH) * shore.land.radius + shore.most + 2.0 * more;
-        let cells = ((FIELD_TILES - 2) * TILE) as f64;
-        let cell = (2.0 * widest / cells).max(shore.texel);
-        let half = (circle + more).min(widest);
-        let (x, y) = plane.to_plane(center);
-        let side = cell * TILE as f64;
-        let count = ((2.0 * half / side).ceil() as usize + 1).min(FIELD_TILES);
-        let first = [x, y].map(|v| ((v - half) / side).floor() as i32);
-        let keys: Vec<(i32, i32)> = (0..count * count)
-            .map(|k| (first[0] + (k % count) as i32, first[1] + (k / count) as i32))
+        let cell = self.cell();
+        let (first, count) = self.window(plane, &bands);
+        let keys: Vec<(i32, i32)> = (0..count[0] * count[1])
+            .map(|k| {
+                let (x, y) = (k % count[0], k / count[0]);
+                (first[0] + x as i32, first[1] + y as i32)
+            })
             .collect();
         let (tiles, all) = (&self.tiles, &self.bands);
         let work =
@@ -649,84 +757,172 @@ impl LandStroke {
                 self.tiles.insert(*key, tile);
             }
         }
-        let size = count * TILE;
-        let field = LandField {
+        let size = count.map(|n| n * TILE);
+        let mut field = LandField {
             id: FIELD_IDS.fetch_add(1, Ordering::Relaxed),
             plane,
             origin: first.map(|t| f64::from(t) * TILE as f64),
             size,
             cell,
-            cells: self.distances(&keys, count, cell),
+            most_km: (shore.reach * shore.land.world_km) as f32,
+            near_km: (NEAR * cell * shore.land.world_km) as f32,
+            cells: self.distances(&keys, size, cell),
+            blocks: Vec::new(),
         };
-        LandPlan {
+        let blocks = self.changed_blocks(&keys, &field, &bands);
+        let near = cell * BLOCK as f64 * BLOCK_CIRCLE + shore.texel;
+        let n = self.face_size;
+        let live: Vec<usize> = (0..blocks.len()).filter(|&k| blocks[k]).collect();
+        let rects = std::array::from_fn(|face| {
+            let rects = par::cells(live.len(), |k| {
+                brush_rect(n, face, field.block_dir(live[k]), near)
+            });
+            rects.into_iter().flatten().reduce(|a, b| TexelRect {
+                x0: a.x0.min(b.x0),
+                y0: a.y0.min(b.y0),
+                x1: a.x1.max(b.x1),
+                y1: a.y1.max(b.y1),
+            })
+        });
+        field.blocks = blocks.into_iter().map(|b| f32::from(u8::from(b))).collect();
+        (!live.is_empty()).then(|| LandPlan {
             shore,
             bands,
             field: Arc::new(field),
             face_size: self.face_size,
-            rects: std::array::from_fn(|face| brush_rect(self.face_size, face, center, circle)),
-        }
+            rects,
+        })
     }
 
-    /// The cells of a field on the tiles of `keys`, `count` along one side.
-    fn distances(&self, keys: &[(i32, i32)], count: usize, cell: f64) -> Vec<f32> {
-        let size = count * TILE;
+    /// The blocks of a field where `bands` can change the ground: the
+    /// numbers of the field are not those of the plan before, or a band
+    /// moves the shore between the cells.
+    fn changed_blocks(
+        &mut self,
+        keys: &[(i32, i32)],
+        field: &LandField,
+        bands: &[Band],
+    ) -> Vec<bool> {
+        let shore = self.shore;
+        let more = shore.most + self.more();
+        let [width, height] = field.size;
+        let (across, down) = (width / BLOCK, height / BLOCK);
+        let circle = field.cell * BLOCK as f64 * BLOCK_CIRCLE;
+        // For each block: the bands can change it, the shore can be in it,
+        // and it is all inside the shore.
+        let states = par::cells(across * down, |k| {
+            let p = field.block_dir(k);
+            let reached =
+                (bands.iter()).any(|band| angle(band.center, p) < band.circle() + more + circle);
+            if !reached {
+                return [false; 3];
+            }
+            let d = bands.iter().map(|b| b.distance(p)).fold(f64::MIN, f64::max);
+            [true, d > -shore.most - circle, d > shore.most + circle]
+        });
+        let columns = width / TILE;
+        let mut blocks = vec![false; across * down];
+        for (t, key) in keys.iter().enumerate() {
+            let tile = self.tiles.get_mut(key).expect("the tile has its cells");
+            let (tx, ty) = (t % columns * TILE, t / columns * TILE);
+            for b in 0..TILE_BLOCKS * TILE_BLOCKS {
+                let (bx, by) = (b % TILE_BLOCKS * BLOCK, b / TILE_BLOCKS * BLOCK);
+                let block = (ty + by) / BLOCK * across + (tx + bx) / BLOCK;
+                let [reached, touched, full] = states[block];
+                if !reached {
+                    continue;
+                }
+                let mut near = false;
+                for c in 0..BLOCK * BLOCK {
+                    let (x, y) = (bx + c % BLOCK, by + c / BLOCK);
+                    let from = CELL_FLOATS * ((ty + y) * width + tx + x);
+                    let now: [f32; CELL_FLOATS] = std::array::from_fn(|i| field.cells[from + i]);
+                    let sent = &mut tile.sent[y * TILE + x];
+                    near |= now[0].max(now[1]) < field.near_km + field.near_km / NEAR as f32;
+                    if *sent != now && !field.idle(now) {
+                        // The places before a cell also read it.
+                        let (x, y) = (tx + x, ty + y);
+                        for (x, y) in [(1, 1), (0, 1), (1, 0), (0, 0)]
+                            .map(|(i, j)| (x.max(i) - i, y.max(j) - j))
+                        {
+                            blocks[y / BLOCK * across + x / BLOCK] = true;
+                        }
+                    }
+                    *sent = now;
+                }
+                blocks[block] |= touched && near && !tile.full[b];
+                tile.full[b] |= full;
+            }
+        }
+        for (block, [reached, ..]) in blocks.iter_mut().zip(states) {
+            *block &= reached;
+        }
+        blocks
+    }
+
+    /// The cells of a field on the tiles of `keys`, with `width` and
+    /// `height` cells.
+    fn distances(&self, keys: &[(i32, i32)], [width, height]: [usize; 2], cell: f64) -> Vec<f32> {
+        let count = width * height;
         let shore = &self.shore;
         let tiles: Vec<&Tile> = keys.iter().map(|key| &self.tiles[key]).collect();
         let at = |k: usize| {
-            let (i, j) = (k % size, k / size);
+            let (i, j) = (k % width, k / width);
             (
-                tiles[j / TILE * count + i / TILE],
+                tiles[j / TILE * (width / TILE) + i / TILE],
                 j % TILE * TILE + i % TILE,
             )
         };
-        let new = par::cells(size * size, |k| {
+        let new = par::cells(count, |k| {
             let (tile, c) = at(k);
             tile.old[c] && tile.new[c]
         });
         // The ground on the new side of the shore, with the ground that was
         // there before.
-        let whole = par::cells(size * size, |k| {
+        let whole = par::cells(count, |k| {
             let (tile, c) = at(k);
             !tile.old[c] || tile.new[c]
         });
-        let most = shore.reach / cell;
-        let reach = (ROUND * shore.profile.shelf_km / shore.land.world_km / cell) as usize;
+        // The means of round numbers are the same in each window.
+        let round = |v: f64| (v * 1048576.0).round() / 1048576.0;
+        let most = round(shore.reach / cell);
+        let reach = (self.round() / cell) as usize;
         let side = |cells: &[bool], inside: bool| {
-            let far = euclid(cells, size, size);
+            let far = squared_to(cells, !inside, width, height);
             // The shore is halfway between two cells.
-            let far = par::cells(size * size, |k| {
-                if cells[k] == inside {
-                    (far[k] - 0.5).clamp(0.0, most)
-                } else {
-                    0.0
-                }
-            });
+            let far = par::cells(count, |k| round((far[k].sqrt() - 1.0).clamp(0.0, most)));
             let mean = |v: &[f64], reach: usize| {
-                let once = |v: &[f64]| transposed(&box_mean(v, size, reach), size);
-                once(&once(v))
+                let once =
+                    |v: &[f64], width: usize| transposed(&box_mean(v, width, reach, round), width);
+                once(&once(v, width), height)
             };
             // The small mean removes the steps of the cells, and the large
             // one rounds the creases.
-            let (fine, round) = par::both(
-                || mean(&mean(&far, SMOOTH), SMOOTH),
-                || mean(&far, reach.max(SMOOTH)),
-            );
-            par::cells(size * size, |k| fine[k].min(round[k]))
+            let fine = mean(&mean(&far, SMOOTH), SMOOTH);
+            let round = mean(&far, reach.max(SMOOTH));
+            par::cells(count, |k| fine[k].min(round[k]))
         };
         let subtract = shore.land.subtract;
-        let edge = || {
-            let paint = par::cells(size * size, |k| {
-                let (tile, c) = at(k);
-                tile.new[c]
-            });
-            side(&paint, true)
-        };
-        let ((within, out), edge) = par::both(
-            || par::both(|| side(&whole, true), || side(&new, false)),
-            || if subtract { edge() } else { Vec::new() },
-        );
+        // One thread makes each field, because the starts of more threads
+        // take longer than the work.
+        let mut sides = par::alone(2 + usize::from(subtract), |k| match k {
+            0 => side(&whole, true),
+            1 => side(&new, false),
+            _ => {
+                let paint: Vec<bool> = (0..count)
+                    .map(|k| {
+                        let (tile, c) = at(k);
+                        tile.new[c]
+                    })
+                    .collect();
+                side(&paint, true)
+            }
+        })
+        .into_iter();
+        let mut next = || sides.next().unwrap_or_default();
+        let (within, out, edge) = (next(), next(), next());
         let km = cell * shore.land.world_km;
-        let mut cells = vec![0.0; CELL_FLOATS * size * size];
+        let mut cells = vec![0.0; CELL_FLOATS * count];
         par::fill(&mut cells, |k| {
             let (cell, channel) = (k / CELL_FLOATS, k % CELL_FLOATS);
             match channel {
@@ -785,6 +981,8 @@ impl Tile {
             } else {
                 Vec::new()
             },
+            sent: vec![[f32::NAN; CELL_FLOATS]; TILE * TILE],
+            full: [false; TILE_BLOCKS * TILE_BLOCKS],
         });
         let middle = dir(TILE * TILE / 2 + TILE / 2);
         let corner = cell * TILE as f64;
@@ -858,7 +1056,8 @@ fn turned([x, y, z]: V3) -> V3 {
 
 /// The mean of each cell and the `reach` cells on both sides of it, along the
 /// rows. Past an end of a row, the last cell repeats.
-fn box_mean(v: &[f64], width: usize, reach: usize) -> Vec<f64> {
+/// `round` changes each mean.
+fn box_mean(v: &[f64], width: usize, reach: usize, round: impl Fn(f64) -> f64 + Sync) -> Vec<f64> {
     let mut out = vec![0.0; v.len()];
     par::rows(&mut out, width, |j, row| {
         let v = &v[j * width..][..width];
@@ -866,7 +1065,7 @@ fn box_mean(v: &[f64], width: usize, reach: usize) -> Vec<f64> {
         let reach = reach as i64;
         let mut sum: f64 = (-reach..=reach).map(at).sum();
         for (i, out) in (0..).zip(row) {
-            *out = sum / (2 * reach + 1) as f64;
+            *out = round(sum / (2 * reach + 1) as f64);
             sum += at(i + reach + 1) - at(i - reach);
         }
     });

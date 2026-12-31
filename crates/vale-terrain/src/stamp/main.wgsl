@@ -615,10 +615,15 @@ fn fs_land(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
     }
     let p = normalize(texel_dir(group.face, at));
     let field = land_at(p);
-    var new_side = keeps_side || (u32(now) >= group.sea) != subtract;
+    if land_idle(field) {
+        return texel(now);
+    }
+    // Far from the shore, the cells give the side.
+    let near_km = ridge.segments[0].unused;
+    var new_side = keeps_side || (u32(now) >= group.sea) != subtract || field.x > near_km;
     var has_bays = false;
     var bays: Bays;
-    for (var i = 0u; i < group.count && !new_side; i++) {
+    for (var i = 0u; i < group.count && !new_side && field.y <= near_km; i++) {
         let d = band_distance(group.stamps[i], p);
         if abs(d) < group.stamps[i].strength && !has_bays {
             bays = land_bays(group.stamps[i], p);

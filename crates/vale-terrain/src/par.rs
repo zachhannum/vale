@@ -62,6 +62,17 @@ pub(crate) fn tasks<T: Send>(count: usize, f: impl Fn(usize) -> T + Sync) -> Vec
     done.into_iter().map(|(_, value)| value).collect()
 }
 
+/// The values of `f` for the numbers from 0 to `count`, in order, as `tasks`
+/// gives them. The work inside a value runs on one thread.
+pub(crate) fn alone<T: Send>(count: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    tasks(count, |k| {
+        let before = SHARE.replace(1);
+        let value = f(k);
+        SHARE.set(before);
+        value
+    })
+}
+
 /// The values of `a` and `b`, which run at the same time.
 pub(crate) fn both<A: Send, B>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B) -> (A, B) {
     std::thread::scope(|scope| {

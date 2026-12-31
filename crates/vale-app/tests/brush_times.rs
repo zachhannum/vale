@@ -653,3 +653,38 @@ fn manual_times_of_the_rock_overlay() {
         run_until(&mut h, |s| !s.globe.busy());
     }
 }
+
+/// Prints the times of a stroke of 6 seconds around half of the globe, with the
+/// whole globe on the screen, for Raise and for the Land mode.
+#[test]
+#[ignore = "manual"]
+fn manual_times_of_land_on_the_whole_globe() {
+    let mut h = harness_with(2.0, timed_setup());
+    vale_app::trace::install();
+    run_until(&mut h, |s| !s.globe.rivers_pending());
+    let km = h.state().globe.world_km;
+    for (mode, roughness) in [(Mode::Raise, 0.0), (Mode::Land, 0.0), (Mode::Land, 0.5)] {
+        h.state_mut().globe.brush.mode = mode;
+        h.run_steps(2);
+        h.state_mut().globe.brush.land_roughness = roughness;
+        for radius_km in [300.0, 800.0, 1900.0] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = vale_app::trace::start(dir.path()).unwrap();
+            let painting = paint(&mut h, radius_km / km, 6.0, |t| {
+                lonlat_to_dir(160.0 * (t - 0.5), 25.0 * (9.0 * t).sin())
+            });
+            let finish = run_until(&mut h, |s| !s.globe.busy());
+            vale_app::trace::stop();
+            let mut times = Times::new();
+            add_trace_times(&path, &mut times);
+            eprintln!(
+                "WHOLE {mode:?} roughness {roughness}, {radius_km} km\n  paint {}\n  after pen up {}\n  {}",
+                painting.text(),
+                finish.text(),
+                worst(times)
+            );
+            h.state_mut().globe.undo();
+            run_until(&mut h, |s| !s.globe.busy() && !s.globe.rivers_pending());
+        }
+    }
+}

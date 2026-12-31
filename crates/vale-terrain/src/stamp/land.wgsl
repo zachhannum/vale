@@ -157,7 +157,12 @@ fn land_cell(k: u32) -> vec4<f32> {
     );
 }
 
-// The numbers of the field at a place, in the order of `Channel`.
+const LAND_BLOCK = 8u;
+const LAND_IDLE = 0.999;
+
+// The numbers of the field at a place, in the order of `Channel`. In a block
+// that the plan does not change, they are those of a place far from the
+// shore.
 fn land_at(p: vec3<f32>) -> vec4<f32> {
     let field = ridge.segments[0];
     let size = u32(field.q0);
@@ -170,14 +175,23 @@ fn land_at(p: vec3<f32>) -> vec4<f32> {
     place = clamp(
         place / field.q1 - vec2<f32>(field.rest, field.len),
         vec2<f32>(0.0),
-        vec2<f32>(field.q0 - 1.001),
+        vec2<f32>(field.q0, field.caps) - 1.001,
     );
     let cell = vec2<u32>(place);
+    let block = cell / LAND_BLOCK;
+    if margin_field[4u * size * u32(field.caps) + block.y * (size / LAND_BLOCK) + block.x] == 0.0 {
+        return vec4<f32>(0.0, field.cell, 0.0, 0.0);
+    }
     let t = place - vec2<f32>(cell);
     let k = cell.y * size + cell.x;
     let low = mix(land_cell(k), land_cell(k + 1u), t.x);
     let high = mix(land_cell(k + size), land_cell(k + size + 1u), t.x);
     return mix(low, high, t.y);
+}
+
+// True if the ground at a place with these numbers does not change.
+fn land_idle(field: vec4<f32>) -> bool {
+    return field.y >= LAND_IDLE * ridge.segments[0].cell && field.z <= 0.0;
 }
 
 fn shelf_sum(stamp: Stamp, start: vec3<f32>, salt: u32, gain: f32) -> f32 {

@@ -2772,7 +2772,10 @@ impl GpuHeightmap {
             if self.used_margin_passes.load(Ordering::Relaxed) > 0 {
                 return false;
             }
-            queue.write_buffer(&self.margin_field, 0, bytemuck::cast_slice(&field.cells));
+            let cells: &[u8] = bytemuck::cast_slice(&field.cells);
+            queue.write_buffer(&self.margin_field, 0, cells);
+            let blocks = bytemuck::cast_slice(&field.blocks);
+            queue.write_buffer(&self.margin_field, cells.len() as u64, blocks);
             self.margin_field_id.store(field.id, Ordering::Relaxed);
         }
         self.used_slots
@@ -2794,11 +2797,11 @@ impl GpuHeightmap {
             n[0],
             n[1],
             n[2],
-            field.size as f64,
+            field.size[0] as f64,
             field.cell,
-            0.0,
-            0.0,
-            0.0,
+            field.size[1] as f64,
+            f64::from(field.most_km),
+            f64::from(field.near_km),
         ];
         let mut header: RidgeUniforms = bytemuck::Zeroable::zeroed();
         header.segments[0] = geometry.map(|v| v as f32);
