@@ -443,13 +443,13 @@ The mode has no Hardness and no Flow.
 
 #### Coastline
 
-Coastline makes a smooth painted coast rough. The fractal noise of Noise moves the shore, so the coast gets bays, capes, and small islands. Where the noise is positive, sea becomes land, and where it is negative, land becomes sea. The land behind the coast does not rise, and the deep sea floor does not drop. A second pass in the same stroke adds no more noise. At the end of the stroke, sea that the stroke cut off from the old sea goes back to sea level, so the stroke makes no holes of sea in the land.
+Coastline makes a smooth painted coast rough. Fractal noise moves the shore by a distance on the ground, so the coast gets bays, capes, and small islands. Some parts of the coast stay calm, and other parts are broken. The mode measures the distance of each place to the shore from the start of the stroke, so the slope of the ground has no effect on the move, and a second pass adds no more change. The land behind the coast does not rise, and the deep sea floor does not drop. New land does not grow in front of a river mouth. At the end of the stroke, a hole of sea in the land becomes low land. A lake from before the stroke stays, and so does a large bay that new land cuts off.
 
-- Land and Sea set how far the land and the sea can grow, as heights.
-- Scale sets the size of the largest features.
+- Land and Sea set the largest distance that the shore moves toward the sea and toward the land, in the display units of the world.
+- Scale sets the size of the largest features. It follows the brush size, and it is not smaller than Land and Sea. A new value locks it, and Lock scale off lets it follow the brush size again.
 - Detail sets the weight of each octave.
 - Grain works as for Noise.
-- Inlets is None, Rias, or Fjords. The inlets follow the rivers of the terrain from the start of the stroke, and they cut below sea level at the river mouth. Width, Depth, and Reach show while the inlets are on, and a choice of Rias or Fjords sets them to its defaults.
+- Inlets is None, Rias, or Fjords. The inlets follow the rivers of the terrain from the start of the stroke, and they cut below sea level at the river mouth. A larger river gets a wider and longer inlet. A ria is a funnel that is wide at the sea and shallow at its head, and a fjord keeps its width and its depth. Width, Depth, and Reach show while the inlets are on, and a choice of Rias or Fjords sets them to its defaults.
 - Seed.
 
 The mode needs a height layer, and it has no Strength.
