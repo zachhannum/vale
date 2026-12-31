@@ -9,6 +9,14 @@ const PLAIN_KM: f64 = 60.0;
 const SHELF_KM: f64 = 80.0;
 /// The depth of the edge of the shelf, in meters.
 const SHELF_M: f64 = 130.0;
+/// The half-width of the widest gulf that one stroke cuts and that stays
+/// shallow, in kilometers, and the distance from its shore to the slope
+/// relative to its half-width.
+const GULF_KM: f64 = 100.0;
+const GULF: f64 = 1.15;
+/// The largest height of the old relief that stays on a deep floor, in
+/// meters. Half of it is below the mean of the floor.
+const KEEP_M: f64 = 300.0;
 /// The slope below the edge of the widest shelf, in meters per kilometer.
 const SLOPE: f64 = 70.0;
 /// The slope of high land behind the lowland of a new shore, in meters per
@@ -34,6 +42,8 @@ pub(crate) struct Shelf {
 pub(crate) struct CoastProfile {
     /// The width of the shelf, in kilometers.
     pub shelf_km: f64,
+    /// The distance from the shore to the slope in a gulf, in kilometers.
+    gulf_km: f64,
     /// The distance over which the ground rises or falls to `SHORE_M`, in
     /// kilometers.
     edge_km: f64,
@@ -45,6 +55,7 @@ impl CoastProfile {
     pub fn new(size_km: f64, texel_km: f64) -> CoastProfile {
         CoastProfile {
             shelf_km: (0.5 * size_km).clamp(1.0, SHELF_KM),
+            gulf_km: GULF * size_km.min(GULF_KM),
             edge_km: texel_km,
         }
     }
@@ -75,11 +86,33 @@ impl CoastProfile {
     /// The height of the sea floor, in meters, `km` out to sea, where the
     /// old floor is at `old_m`. It is not below the old floor.
     pub fn floor_m(&self, km: f64, shelf: Shelf, old_m: f64) -> f64 {
-        let floor =
-            self.shelf_m(km, shelf) - SLOPE / self.share() * bend(km - self.shelf_km * shelf.wide);
+        self.slope_m(km, shelf, self.shelf_km * shelf.wide, old_m)
+    }
+
+    /// The same, where the slope starts at the distance `from_km`.
+    fn slope_m(&self, km: f64, shelf: Shelf, from_km: f64, old_m: f64) -> f64 {
+        let floor = self.shelf_m(km, shelf) - SLOPE / self.share() * bend(km - from_km);
         higher(old_m, floor, BLEND * old_m.abs())
             .min(-self.shore_m(km))
             .max(old_m)
+    }
+
+    /// The height of the sea floor, in meters, where a brush takes a shelf
+    /// away: `km` out to sea from the land that is left, and `edge_km`
+    /// inside the edge of the paint. The ground was at `old_m`, and the deep
+    /// floor is at `deep_m`.
+    pub fn cleared_m(&self, km: f64, shelf: Shelf, old_m: f64, edge_km: f64, deep_m: f64) -> f64 {
+        let edge = old_m.min(0.0) - SLOPE / self.share() * bend(edge_km);
+        // A floor that is deep already keeps most of its relief, and high
+        // ground goes down to one level.
+        let low_m = deep_m - 0.5 * KEEP_M;
+        let deep_m = low_m + KEEP_M * (1.0 - (-(old_m - low_m).max(0.0) / KEEP_M).exp());
+        // A narrow gulf stays shallow.
+        let gulf_km = self.gulf_km * (1.0 + 0.3 * (shelf.wide - 1.0).max(0.0));
+        let from_km = gulf_km.max(self.shelf_km * shelf.wide);
+        self.slope_m(km, shelf, from_km, deep_m)
+            .max(edge)
+            .min(-self.shore_m(km))
     }
 
     /// The height of old land, in meters, `km` inland from a new shore,
@@ -95,7 +128,10 @@ impl CoastProfile {
     /// `-most_m` to `most_m` changes, for a shelf up to `wide` times its
     /// width.
     pub fn reach_km(&self, most_m: f64, wide: f64) -> f64 {
-        self.shelf_km * wide + (1.0 + BLEND) * most_m * self.share() / SLOPE.min(RISE) + BEND_KM
+        let gulf_km = self.gulf_km * (1.0 + 0.3 * (wide - 1.0).max(0.0));
+        gulf_km.max(self.shelf_km * wide)
+            + (1.0 + BLEND) * most_m * self.share() / SLOPE.min(RISE)
+            + BEND_KM
     }
 }
 

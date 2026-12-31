@@ -2781,7 +2781,7 @@ impl GpuHeightmap {
             .store(ridge_slot + 1, Ordering::Relaxed);
         self.used_margin_passes.fetch_add(1, Ordering::Relaxed);
         let (c, e, n) = (field.plane.center, field.plane.east, field.plane.north);
-        // The order is that of `land_far` in `stamp/land.wgsl`.
+        // The order is that of `land_at` in `stamp/land.wgsl`.
         let geometry = [
             c[0],
             c[1],

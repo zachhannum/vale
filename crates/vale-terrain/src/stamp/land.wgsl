@@ -48,6 +48,9 @@ const COAST_SHORE_M = 2.0;
 const COAST_PLAIN_KM = 60.0;
 const COAST_SHELF_KM = 80.0;
 const COAST_SHELF_M = 130.0;
+const COAST_KEEP_M = 300.0;
+const COAST_GULF_KM = 100.0;
+const COAST_GULF = 1.15;
 const COAST_SLOPE = 70.0;
 const COAST_RISE = 80.0;
 const COAST_BEND_KM = 8.0;
@@ -144,9 +147,17 @@ fn land_inside(stamp: Stamp, d: f32, bays: Bays) -> bool {
     return d + most * (1.0 - x * x * x * x) * select(by, by * LAND_BAY_IN, by < 0.0) > 0.0;
 }
 
-// The distance to the shore at a place, in kilometers. `side` is 0 inside the
-// new shore, and 1 outside.
-fn land_far(p: vec3<f32>, side: u32) -> f32 {
+fn land_cell(k: u32) -> vec4<f32> {
+    return vec4<f32>(
+        margin_field[4u * k],
+        margin_field[4u * k + 1u],
+        margin_field[4u * k + 2u],
+        margin_field[4u * k + 3u],
+    );
+}
+
+// The numbers of the field at a place, in the order of `Channel`.
+fn land_at(p: vec3<f32>) -> vec4<f32> {
     let field = ridge.segments[0];
     let size = u32(field.q0);
     let flat = vec2<f32>(dot(p, field.m0), dot(p, field.m1));
@@ -162,9 +173,9 @@ fn land_far(p: vec3<f32>, side: u32) -> f32 {
     );
     let cell = vec2<u32>(place);
     let t = place - vec2<f32>(cell);
-    let k = 2u * (cell.y * size + cell.x) + side;
-    let low = mix(margin_field[k], margin_field[k + 2u], t.x);
-    let high = mix(margin_field[k + 2u * size], margin_field[k + 2u * size + 2u], t.x);
+    let k = cell.y * size + cell.x;
+    let low = mix(land_cell(k), land_cell(k + 1u), t.x);
+    let high = mix(land_cell(k + size), land_cell(k + size + 1u), t.x);
     return mix(low, high, t.y);
 }
 
@@ -208,9 +219,16 @@ fn coast_higher(a: f32, b: f32, k: f32) -> f32 {
 }
 
 // The level of a texel at `p`, from its level at the start of the stroke.
-// `new_side` is true inside the new shore, and `far` is the distance to the
-// shore in kilometers.
-fn land_level(stamp: Stamp, start: f32, p: vec3<f32>, new_side: bool, far: f32) -> f32 {
+// `new_side` is true inside the new shore, and `field` has the numbers of the
+// field there.
+fn land_level(
+    stamp: Stamp,
+    start: f32,
+    p: vec3<f32>,
+    new_side: bool,
+    field: vec4<f32>,
+) -> f32 {
+    let far = select(field.y, field.x, new_side);
     let subtract = stamp.ridged == 1u;
     let km = stamp.scale;
     let shelf_km = clamp(0.5 * stamp.radius * km, 1.0, COAST_SHELF_KM);
@@ -220,14 +238,29 @@ fn land_level(stamp: Stamp, start: f32, p: vec3<f32>, new_side: bool, far: f32) 
     let old_m = group.elevation.x + start / 65535.0 * range;
     var m = 0.0;
     if new_side == subtract {
-        // The sea: the shelf, and for Add the slope below it.
+        // The sea: the shelf, and the slope below it down to the deep floor.
         let shelf = land_shelf(stamp, p, shelf_km);
         let t = min(far / (shelf_km * shelf.x), 1.0);
         m = -edge_m
             - (COAST_SHELF_M - COAST_SHORE_M) * t * (1.5 - 0.5 * t) * share * shelf.y;
-        if !subtract {
-            m -= COAST_SLOPE / share * coast_bend(far - shelf_km * shelf.x);
-            m = max(min(coast_higher(old_m, m, COAST_BLEND * abs(old_m)), -edge_m), old_m);
+        var from_km = shelf_km * shelf.x;
+        if subtract {
+            // A narrow gulf stays shallow.
+            let gulf_km = COAST_GULF * min(stamp.radius * km, COAST_GULF_KM);
+            from_km = max(from_km, gulf_km * (1.0 + 0.3 * max(shelf.x - 1.0, 0.0)));
+        }
+        m -= COAST_SLOPE / share * coast_bend(far - from_km);
+        var deep = old_m;
+        if subtract {
+            let low = field.w - 0.5 * COAST_KEEP_M;
+            deep = low + COAST_KEEP_M * (1.0 - exp(-max(old_m - low, 0.0) / COAST_KEEP_M));
+        }
+        m = max(min(coast_higher(deep, m, COAST_BLEND * abs(deep)), -edge_m), deep);
+        if subtract {
+            // At the edge of the paint, the ground goes down from its old
+            // height.
+            m = max(m, min(old_m, 0.0) - COAST_SLOPE / share * coast_bend(field.z));
+            m = min(m, -edge_m);
         }
     } else if new_side {
         let q = p * (km / LAND_SWELL_KM);

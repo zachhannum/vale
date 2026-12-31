@@ -609,11 +609,16 @@ fn fs_land(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
     let start = start_at(at);
     let subtract = group.stamps[0].ridged == 1u;
     let one_side = group.sea == 0u || group.sea > 65535u;
-    if one_side || (u32(start) >= group.sea) != subtract {
+    let keeps_side = (u32(start) >= group.sea) != subtract;
+    if one_side || (keeps_side && !subtract) {
         return texel(now);
     }
     let p = normalize(texel_dir(group.face, at));
-    var new_side = (u32(now) >= group.sea) != subtract;
+    let field = land_at(p);
+    if keeps_side && field.z <= 0.0 {
+        return texel(now);
+    }
+    var new_side = keeps_side || (u32(now) >= group.sea) != subtract;
     var has_bays = false;
     var bays: Bays;
     for (var i = 0u; i < group.count && !new_side; i++) {
@@ -624,8 +629,7 @@ fn fs_land(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
         }
         new_side = land_inside(group.stamps[i], d, bays);
     }
-    let far = land_far(p, select(1u, 0u, new_side));
-    let level = limited(start, land_level(group.stamps[0], start, p, new_side, far));
+    let level = limited(start, land_level(group.stamps[0], start, p, new_side, field));
     return texel(select(max(now, level), min(now, level), subtract));
 }
 

@@ -238,6 +238,14 @@ fn save(out: &Path, seed: u32, [roughness, shelf_noise]: [f64; 2], real: &Real) 
             130.0,
             false,
         ),
+        // The end of the second part goes away again, with its shelf.
+        (
+            (480.0, -470.0 + swing(2.0, 170.0)),
+            (900.0, -480.0 + swing(2.0, 200.0)),
+            0.0,
+            330.0,
+            true,
+        ),
         // A gulf in the old land.
         (
             (760.0, 420.0),

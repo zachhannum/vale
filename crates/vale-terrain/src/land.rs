@@ -2,7 +2,8 @@
 //!
 //! Add makes the sea under the brush into land, and Subtract makes the land
 //! under it into sea. The new shore is the edge of the painted band, and with
-//! a roughness above 0, noise moves it.
+//! a roughness above 0, noise moves it. Subtract also takes away the shelf
+//! under the paint where no land is near.
 //!
 //! A stroke has two parts. The bands between the places of the pen, with the
 //! noise, give the side of each texel: land or sea. A grid of cells around
@@ -13,7 +14,7 @@
 //! have no effect on the result.
 
 use std::collections::HashMap;
-use std::f64::consts::FRAC_PI_2;
+use std::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -92,7 +93,7 @@ const TILE: usize = 32;
 const FIELD_TILES: usize = 16;
 /// The most floats of a field.
 #[cfg(feature = "gpu")]
-pub(crate) const LAND_FIELD_FLOATS: usize = 2 * (FIELD_TILES * TILE).pow(2);
+pub(crate) const LAND_FIELD_FLOATS: usize = CELL_FLOATS * (FIELD_TILES * TILE).pow(2);
 /// The most bands of one plan.
 pub(crate) const PLAN_BANDS: usize = 32;
 /// The largest distance between the bands of one plan, in brush radii.
@@ -105,6 +106,28 @@ const PLANE_REACH: f64 = 0.6;
 const ROUND: f64 = 0.35;
 /// The distance over which the steps of the cells get smooth, in cells.
 const SMOOTH: usize = 2;
+
+/// The floats of a cell of a field.
+const CELL_FLOATS: usize = 4;
+/// The deep floor where no deep sea is near, in meters, and its weight
+/// relative to a place of the nearest ring.
+const DEEP_M: f64 = -4000.0;
+const DEEP_WEIGHT: f64 = 0.02;
+/// The heights between which the sea floor counts more and more as deep, in
+/// meters.
+const DEEP_FROM_M: f64 = 1500.0;
+const DEEP_TO_M: f64 = 3000.0;
+/// The rings of places around a cell that give its deep floor, and the places
+/// on each ring. The first ring has the radius of the shelf, and each ring
+/// is two times as wide as the one before it.
+const DEEP_RINGS: i32 = 5;
+const DEEP_PLACES: usize = 12;
+/// The cells between two places with a deep floor. The cells between them get
+/// a mean.
+const DEEP_STEP: usize = 8;
+/// The height of the low hills of a new deep floor, in meters.
+const DEEP_SWELL_M: f64 = 160.0;
+const SALT_DEEP: u32 = 0x35c9_1e67;
 
 static FIELD_IDS: AtomicU64 = AtomicU64::new(1);
 
@@ -255,8 +278,50 @@ impl Shore {
     /// True if the stroke can change ground at `level`: Add changes only
     /// the sea, and Subtract changes only the land.
     fn takes(&self, level: u16) -> bool {
-        let sea = self.elevation.sea_level();
-        (1..=65535).contains(&sea) && (u32::from(level) >= sea) == self.land.subtract
+        self.two_sides() && self.is_land(level) == self.land.subtract
+    }
+
+    /// True if the range of the heightmap has land and sea.
+    fn two_sides(&self) -> bool {
+        (1..=65535).contains(&self.elevation.sea_level())
+    }
+
+    fn is_land(&self, level: u16) -> bool {
+        u32::from(level) >= self.elevation.sea_level()
+    }
+
+    /// The height of the deep sea floor around `p` before the stroke, in
+    /// meters.
+    fn deep_m(&self, map: &Heightmap, p: V3) -> f64 {
+        let plane = Plane::whole(p);
+        let (mut sum, mut total) = (DEEP_WEIGHT * DEEP_M, DEEP_WEIGHT);
+        for ring in 0..DEEP_RINGS {
+            let r = 2f64.powi(ring) * self.profile.shelf_km / self.land.world_km;
+            for k in 0..DEEP_PLACES {
+                let turn = (k as f64 + 0.5 * f64::from(ring % 2)) * TAU / DEEP_PLACES as f64;
+                let at = plane.dir_at(r.min(1.0) * turn.cos(), r.min(1.0) * turn.sin());
+                let m = self.elevation.meters(map.sample(at));
+                let weight = 0.5f64.powi(ring) * smoothstep(DEEP_FROM_M, DEEP_TO_M, -m);
+                sum += weight * m;
+                total += weight;
+            }
+        }
+        sum / total
+    }
+
+    /// The height of the low hills on a new deep floor, in meters. `cell` is
+    /// the width of a cell in radians.
+    fn hills_m(&self, p: V3, cell: f64) -> f64 {
+        let size = SWELL_KM / self.land.world_km;
+        let octaves = (size / (4.0 * cell)).max(1.0).log2() as u32 + 1;
+        let mut q = turned(scale(p, 1.0 / size));
+        let (mut sum, mut weight) = (0.0, DEEP_SWELL_M);
+        for octave in 0..octaves.min(10) {
+            sum += weight * noise3x(q, self.land.seed ^ SALT_DEEP ^ octave);
+            q = scale(turned(q), 2.0);
+            weight *= 0.5;
+        }
+        sum
     }
 
     fn bays(&self, p: V3) -> Bays {
@@ -338,9 +403,9 @@ impl Shore {
     }
 
     /// The level of a texel at `p` that was at `start` before the stroke.
-    /// `new` is true inside the new shore, and `far` is the distance to the
-    /// shore in kilometers.
-    fn level(&self, start: u16, p: V3, new: bool, far: f64) -> u16 {
+    /// `new` is true inside the new shore, and `at` gives the numbers of the
+    /// field there.
+    fn level(&self, start: u16, p: V3, new: bool, at: impl Fn(Channel) -> f64) -> u16 {
         let land = &self.land;
         let sea = self.elevation.sea_level();
         let old_m = self.elevation.meters(start);
@@ -354,12 +419,16 @@ impl Shore {
                 deep: 1.0 + bank,
             }
         };
+        let far = at(if new { Channel::Within } else { Channel::Out });
         let new_m = match (new, land.subtract) {
             (true, false) => {
                 let swell = noise(SWELL_KM, SALT_SWELL) + 0.4 * noise(0.4 * SWELL_KM, SALT_SWELL);
                 self.profile.plain_m(far, PLAIN_M + SWELL_M * swell)
             }
-            (true, true) => self.profile.shelf_m(far, shelf()),
+            (true, true) => {
+                let (edge, deep) = (at(Channel::Edge), at(Channel::Deep));
+                self.profile.cleared_m(far, shelf(), old_m, edge, deep)
+            }
             (false, false) => self.profile.floor_m(far, shelf(), old_m),
             (false, true) => self.profile.behind_m(far, old_m),
         };
@@ -374,6 +443,20 @@ impl Shore {
     }
 }
 
+/// The numbers of a cell of a field. The distances are in kilometers.
+#[derive(Clone, Copy, Debug)]
+enum Channel {
+    /// Inside the new shore, the distance out of it. For Subtract, the sea
+    /// from before the stroke is inside. Else 0.
+    Within,
+    /// Outside, the distance to the new ground. Else 0.
+    Out,
+    /// For Subtract, the distance out of the paint, or 0 outside the paint.
+    Edge,
+    /// For Subtract, the height of the deep sea floor, in meters.
+    Deep,
+}
+
 /// The distances to the new shore on a grid of cells around the pen.
 #[derive(Clone, Debug)]
 pub struct LandField {
@@ -386,21 +469,21 @@ pub struct LandField {
     /// radians.
     pub(crate) size: usize,
     pub(crate) cell: f64,
-    /// Two distances in kilometers for each cell, row by row: inside the new
-    /// shore, the distance out of it, and outside, the distance to the
-    /// new ground. Each one is 0 on its other side.
+    /// The numbers of `Channel` for each cell, row by row.
     pub(crate) cells: Vec<f32>,
 }
 
 impl LandField {
-    fn sample(&self, p: V3, side: usize) -> f64 {
+    fn sample(&self, p: V3, channel: Channel) -> f64 {
         let (x, y) = self.plane.to_plane(p);
         let last = (self.size - 1) as f64 - 1e-3;
         let x = (x / self.cell - self.origin[0]).clamp(0.0, last);
         let y = (y / self.cell - self.origin[1]).clamp(0.0, last);
         let (i, j) = (x as usize, y as usize);
         let (tx, ty) = (x - i as f64, y - j as f64);
-        let at = |i: usize, j: usize| f64::from(self.cells[2 * (j * self.size + i) + side]);
+        let at = |i: usize, j: usize| {
+            f64::from(self.cells[CELL_FLOATS * (j * self.size + i) + channel as usize])
+        };
         let low = at(i, j) * (1.0 - tx) + at(i + 1, j) * tx;
         let high = at(i, j + 1) * (1.0 - tx) + at(i + 1, j + 1) * tx;
         low * (1.0 - ty) + high * ty
@@ -422,7 +505,12 @@ impl LandPlan {
     /// its level now.
     fn level(&self, start: u16, now: u16, p: V3) -> u16 {
         let shore = &self.shore;
+        let at = |channel| self.field.sample(p, channel);
         if !shore.takes(start) {
+            // Subtract also takes away the shelf under the paint.
+            if shore.land.subtract && shore.two_sides() && at(Channel::Edge) > 0.0 {
+                return shore.level(start, p, true, at).min(now);
+            }
             return now;
         }
         let mut bays = None;
@@ -432,8 +520,7 @@ impl LandPlan {
                     *bays.get_or_insert_with(|| shore.bays(p))
                 })
             });
-        let far = self.field.sample(p, usize::from(!new));
-        let level = shore.level(start, p, new, far);
+        let level = shore.level(start, p, new, at);
         if shore.land.subtract {
             level.min(now)
         } else {
@@ -447,12 +534,15 @@ impl LandPlan {
 struct Tile {
     /// The number of bands of the stroke that the cells hold.
     bands: usize,
-    /// The stroke can change the ground of the cell.
+    /// The stroke can turn the cell into land, or into sea.
     old: Vec<bool>,
-    /// The cell is inside the new shore.
+    /// The cell is inside the new shore. With Subtract, a cell that was sea
+    /// is here if it is in the paint.
     new: Vec<bool>,
     /// The noise of each cell that needed it.
     bays: Vec<Option<Bays>>,
+    /// The deep floor of each cell in meters. It is empty for Add.
+    deep: Vec<f32>,
 }
 
 /// One land stroke.
@@ -614,12 +704,32 @@ impl LandStroke {
             );
             par::cells(size * size, |k| fine[k].min(round[k]))
         };
-        let (within, out) = par::both(|| side(&whole, true), || side(&new, false));
+        let subtract = shore.land.subtract;
+        let edge = || {
+            let paint = par::cells(size * size, |k| {
+                let (tile, c) = at(k);
+                tile.new[c]
+            });
+            side(&paint, true)
+        };
+        let ((within, out), edge) = par::both(
+            || par::both(|| side(&whole, true), || side(&new, false)),
+            || if subtract { edge() } else { Vec::new() },
+        );
         let km = cell * shore.land.world_km;
-        let mut cells = vec![0.0; 2 * size * size];
+        let mut cells = vec![0.0; CELL_FLOATS * size * size];
         par::fill(&mut cells, |k| {
-            let side = if k % 2 == 0 { &within } else { &out };
-            (side[k / 2] * km) as f32
+            let (cell, channel) = (k / CELL_FLOATS, k % CELL_FLOATS);
+            match channel {
+                0 => (within[cell] * km) as f32,
+                1 => (out[cell] * km) as f32,
+                2 if subtract => (edge[cell] * km) as f32,
+                3 if subtract => {
+                    let (tile, c) = at(cell);
+                    tile.deep[c]
+                }
+                _ => 0.0,
+            }
         });
         cells
     }
@@ -651,6 +761,21 @@ impl Tile {
                 .collect(),
             new: vec![false; TILE * TILE],
             bays: vec![None; TILE * TILE],
+            deep: if shore.land.subtract {
+                let height = |x: i32, y: i32| {
+                    let at = |tile: i32, k: i32| {
+                        f64::from(tile) * TILE as f64 + f64::from(k) * DEEP_STEP as f64
+                    };
+                    let (x, y) = (at(key.0, x), at(key.1, y));
+                    shore.deep_m(map, plane.dir_at(x * cell, y * cell))
+                };
+                let floor = deep_floor(height).into_iter().enumerate();
+                floor
+                    .map(|(c, m)| m + shore.hills_m(dir(c), cell) as f32)
+                    .collect()
+            } else {
+                Vec::new()
+            },
         });
         let middle = dir(TILE * TILE / 2 + TILE / 2);
         let corner = cell * TILE as f64;
@@ -663,10 +788,14 @@ impl Tile {
             return Some(tile);
         }
         for c in 0..TILE * TILE {
-            if tile.new[c] || !tile.old[c] {
+            if tile.new[c] || !(tile.old[c] || shore.land.subtract) {
                 continue;
             }
             let p = dir(c);
+            if !tile.old[c] {
+                tile.new[c] = shore.two_sides() && near.iter().any(|b| b.distance(p) > 0.0);
+                continue;
+            }
             let bays = &mut tile.bays[c];
             tile.new[c] = near.iter().any(|band| {
                 shore.inside(band.distance(p), || {
@@ -676,6 +805,36 @@ impl Tile {
         }
         Some(tile)
     }
+}
+
+/// The deep floor of the cells of a tile, from its height at each
+/// `DEEP_STEP`th cell. `height` gets the number of a place, from 1 step
+/// before the tile. The cells follow a smooth surface near the places, with
+/// no creases.
+fn deep_floor(height: impl Fn(i32, i32) -> f64) -> Vec<f32> {
+    let side = TILE / DEEP_STEP + 3;
+    let places: Vec<f64> = (0..side * side)
+        .map(|k| height((k % side) as i32 - 1, (k / side) as i32 - 1))
+        .collect();
+    // The weights of 4 places in a row, of a cubic B-spline.
+    let weights = |v: usize| {
+        let t = (v % DEEP_STEP) as f64 / DEEP_STEP as f64;
+        let (t2, t3) = (t * t, t * t * t);
+        [
+            (1.0 - 3.0 * t + 3.0 * t2 - t3) / 6.0,
+            (4.0 - 6.0 * t2 + 3.0 * t3) / 6.0,
+            (1.0 + 3.0 * t + 3.0 * t2 - 3.0 * t3) / 6.0,
+            t3 / 6.0,
+        ]
+    };
+    let cell = |c: usize| {
+        let (x, y) = (c % TILE, c / TILE);
+        let first = y / DEEP_STEP * side + x / DEEP_STEP;
+        let (wx, wy) = (weights(x), weights(y));
+        let places = (0..16).map(|k| wx[k % 4] * wy[k / 4] * places[first + k / 4 * side + k % 4]);
+        places.sum::<f64>() as f32
+    };
+    (0..TILE * TILE).map(cell).collect()
 }
 
 /// A noise place turned around a fixed axis. Without the turns, the octaves of a
@@ -874,7 +1033,35 @@ mod tests {
     }
 
     #[test]
-    fn add_keeps_the_land_and_subtract_keeps_the_sea() {
+    fn subtract_takes_away_land_with_its_shelf() {
+        let e = Elevation::default();
+        let before = flat(-4000.0);
+        let island = lay(8.0, settings(false, 0.5), &before);
+        let points = path(14.0);
+        let land = Land {
+            radius: 800.0 / KM,
+            ..settings(true, 0.0)
+        };
+        let after = stroke(&points, 1.0, 4, land, &island);
+        let mut deep = 0;
+        for ((p, old, new), (_, _, first)) in texels(&island, &after)
+            .into_iter()
+            .zip(texels(&island, &before))
+        {
+            if signed(&points, 1.0, 450.0 / KM, p) > 0.0 && old != first {
+                assert!(e.meters(new as u16) < -3000.0);
+                deep += 1;
+            }
+            // The sea floor outside the paint does not change.
+            if signed(&points, 1.0, land.radius, p) < -200.0 / KM {
+                assert_eq!(old, new);
+            }
+        }
+        assert!(deep > 50);
+    }
+
+    #[test]
+    fn add_keeps_the_land_and_subtract_only_lowers_the_sea() {
         let before = mixed();
         let sea = before.elevation().sea_level();
         for roughness in [0.0, 0.8] {
@@ -883,7 +1070,8 @@ mod tests {
                 let mut turned = 0;
                 for (_, old, new) in texels(&before, &after) {
                     if (old >= sea) != subtract {
-                        assert_eq!(old, new);
+                        // Subtract can only lower the sea floor.
+                        assert!(if subtract { new <= old } else { new == old });
                     } else if (new >= sea) == (old >= sea) {
                         // The blend near the shore goes toward the shore.
                         assert!(if subtract { new <= old } else { new >= old });
