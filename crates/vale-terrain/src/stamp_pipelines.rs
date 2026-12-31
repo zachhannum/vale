@@ -4,7 +4,9 @@ use std::num::NonZeroU64;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, OnceLock};
 
-use crate::gpu::{FORMAT, LINE_BYTES, MARGIN_FIELD_BYTES, PASS_BYTES, VOLCANO_SLOT_BYTES};
+use crate::gpu::{
+    FORMAT, LINE_BYTES, MARGIN_FIELD_BYTES, NODE_FORMAT, PASS_BYTES, VOLCANO_SLOT_BYTES,
+};
 use crate::stamp_kind::StampKind;
 use crate::tiles::{TILES_WGSL, tiles_layout};
 
@@ -44,7 +46,10 @@ struct Shared {
     make: MakePipeline,
     layout: wgpu::BindGroupLayout,
     tiles_layout: wgpu::BindGroupLayout,
+    nodes_layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
+    /// The layout of the kinds that read the nodes of a smooth stamp.
+    nodes_pipeline_layout: wgpu::PipelineLayout,
     shader: OnceLock<Result<wgpu::ShaderModule, String>>,
     /// The pipeline of each kind, or the text of its error.
     pipelines: [OnceLock<Result<wgpu::RenderPipeline, String>>; StampKind::ALL.len()],
@@ -60,12 +65,33 @@ impl StampPipelines {
             bind_group_layouts: &[Some(&layout), Some(&tiles_layout)],
             immediate_size: 0,
         });
+        let nodes_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("smooth nodes"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Uint,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let nodes_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("stamp smooth"),
+                bind_group_layouts: &[Some(&layout), Some(&tiles_layout), Some(&nodes_layout)],
+                immediate_size: 0,
+            });
         StampPipelines(Arc::new(Shared {
             device: device.clone(),
             make,
             layout,
             tiles_layout,
+            nodes_layout,
             pipeline_layout,
+            nodes_pipeline_layout,
             shader: OnceLock::new(),
             pipelines: [const { OnceLock::new() }; StampKind::ALL.len()],
         }))
@@ -112,6 +138,10 @@ impl StampPipelines {
         &self.0.tiles_layout
     }
 
+    pub(crate) fn nodes_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.0.nodes_layout
+    }
+
     fn pipeline(&self, kind: StampKind) -> &Result<wgpu::RenderPipeline, String> {
         let shared = &*self.0;
         shared.pipelines[kind as usize].get_or_init(|| {
@@ -133,11 +163,24 @@ impl StampPipelines {
 
 impl Shared {
     fn make_pipeline(&self, shader: &wgpu::ShaderModule, kind: StampKind) -> wgpu::RenderPipeline {
+        let layout = match kind {
+            StampKind::Smooth | StampKind::SmoothMean | StampKind::SmoothBlur => {
+                &self.nodes_pipeline_layout
+            }
+            _ => &self.pipeline_layout,
+        };
+        let format = match kind {
+            StampKind::SmoothFine
+            | StampKind::SmoothBlock
+            | StampKind::SmoothMean
+            | StampKind::SmoothBlur => NODE_FORMAT,
+            _ => FORMAT,
+        };
         (self.make)(
             &self.device,
             &wgpu::RenderPipelineDescriptor {
                 label: Some(kind.label()),
-                layout: Some(&self.pipeline_layout),
+                layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module: shader,
                     entry_point: Some("vs_main"),
@@ -148,7 +191,7 @@ impl Shared {
                     module: shader,
                     entry_point: Some(kind.entry_point()),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format: FORMAT,
+                        format,
                         blend: None,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
@@ -286,9 +329,25 @@ mod tests {
         ("fill_at", &[StampKind::Deposit]),
         ("fractal", &[StampKind::Noise, StampKind::Uplift]),
         ("smooth_change", &[StampKind::Smooth]),
+        ("tile_block_sum", &[StampKind::SmoothBlock]),
+        (
+            "node",
+            &[
+                StampKind::Smooth,
+                StampKind::SmoothMean,
+                StampKind::SmoothBlur,
+            ],
+        ),
         ("terrace_change", &[StampKind::Terrace]),
         ("shape_change", &[StampKind::Shape]),
-        ("level_before", &[StampKind::Smooth, StampKind::Shape]),
+        (
+            "level_before",
+            &[
+                StampKind::SmoothFine,
+                StampKind::SmoothBlock,
+                StampKind::Shape,
+            ],
+        ),
         ("ridge_level", &[StampKind::OceanRidge]),
         ("ridge_noise", &[StampKind::OceanRidge]),
         ("range_level", &[StampKind::Range]),

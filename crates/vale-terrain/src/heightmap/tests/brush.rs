@@ -34,7 +34,7 @@ fn stamp_results_do_not_change() {
             }
         }
     }
-    assert_eq!(sum, 18151904666013036291);
+    assert_eq!(sum, 9932189744419480299);
 }
 
 /// The rise of each texel column of face 0 after a raise stroke of
@@ -139,4 +139,64 @@ fn a_hard_brush_has_a_smooth_edge() {
     let area = amounts.iter().sum::<f64>();
     let circle = std::f64::consts::PI * 10.3 * 10.3;
     assert!((area - circle).abs() / circle < 0.01, "{area} {circle}");
+}
+
+/// A map of face 0 with the level of `level` at each texel.
+fn face_map(n: usize, level: impl Fn(usize, usize) -> u16) -> Heightmap {
+    let mut map = Heightmap::with_tile_size(n, 64, 20000);
+    let levels: Vec<u16> = (0..n * n).map(|i| level(i % n, i / n)).collect();
+    let face = TexelRect {
+        x0: 0,
+        y0: 0,
+        x1: n,
+        y1: n,
+    };
+    map.store_rect(0, face, &levels);
+    map
+}
+
+/// A smooth stamp with full flow at the middle of face 0, with a radius in
+/// texels.
+fn smooth_at_middle(n: usize, radius: f64) -> Stamp {
+    Stamp {
+        mode: Mode::Smooth,
+        hardness: 1.0,
+        ..raise([1.0, 0.0, 0.0], radius * FRAC_PI_2 / n as f64)
+    }
+}
+
+/// A single peak becomes one hill: the ground falls on each side of it.
+#[test]
+fn smooth_leaves_no_copies_of_a_peak() {
+    let (n, middle) = (256, 128);
+    for radius in [9.0, 24.0, 50.0] {
+        let mut map = face_map(n, |x, y| {
+            let far = x.abs_diff(middle).max(y.abs_diff(middle));
+            if far < 2 { 60000 } else { 20000 }
+        });
+        map.stamp(&smooth_at_middle(n, radius));
+        for (dx, dy) in [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (1, -1)] {
+            let far = (0.7 * radius) as i64;
+            let line: Vec<u16> = (0..far)
+                .map(|k| map.get(0, middle as i64 + k * dx, middle as i64 + k * dy))
+                .collect();
+            assert!(line[0] < 60000);
+            assert!(line.is_sorted_by(|a, b| a >= b), "{radius}: {line:?}");
+        }
+    }
+}
+
+/// Ripples at the old distance between the samples of the mode go away.
+#[test]
+fn smooth_removes_ripples_at_a_quarter_of_the_radius() {
+    let n = 256;
+    let mut map = face_map(n, |x, y| {
+        let wave = |x: usize| (TAU * x as f64 / 10.0).cos();
+        (30000.0 + 4000.0 * (wave(x) + wave(y))) as u16
+    });
+    map.stamp(&smooth_at_middle(n, 40.0));
+    let levels = (115..141).flat_map(|y| (115..141).map(move |x| (x, y)));
+    let levels: Vec<u16> = levels.map(|(x, y)| map.get(0, x, y)).collect();
+    let (low, high) = (levels.iter().min().unwrap(), levels.iter().max().unwrap());
+    assert!(high - low < 20, "from {low} to {high}");
 }

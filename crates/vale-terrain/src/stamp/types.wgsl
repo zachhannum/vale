@@ -60,7 +60,9 @@ const GROUP_STAMPS = 32;
 
 struct Group {
     face: u32,
-    unused: u32,
+    // The distance between two nodes of the filter of a smooth stamp, in
+    // texels.
+    smooth_step: u32,
     reach: i32,
     size: i32,
     count: u32,
@@ -106,6 +108,12 @@ struct Group {
     // The place of the table of the inlet curves of the bins of the pass in
     // `window_index`, for the channel lines and the window lines.
     inlet_tables: vec4<u32>,
+    // The first node of the filter that a smooth stamp reads, then the taps
+    // of the filter on the nodes.
+    smooth_nodes: vec2<i32>,
+    smooth_taps: i32,
+    // The variance of the filter on the nodes, in squared steps.
+    smooth_variance: f32,
     stamps: array<Stamp, GROUP_STAMPS>,
 }
 
@@ -150,6 +158,10 @@ const WARP_MARGIN = 3.0;
 @group(0) @binding(5) var fills: texture_2d_array<u32>;
 // The same levels on the cells of the window.
 @group(0) @binding(6) var window_fills: texture_2d<u32>;
+
+// The nodes that a pass of a smooth stamp reads: the fine means, the means,
+// or the filtered means. Each texel has the bits of a 32-bit float.
+@group(2) @binding(0) var smooth_levels: texture_2d<u32>;
 
 // The curve of one river node, as in `ChannelLines::to_gpu`.
 struct Curve {

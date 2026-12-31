@@ -19,7 +19,7 @@ use crate::cube::{Elevation, FACES, face_dir, unwarp};
 use crate::erode::{ErodeGrid, ErodeStep};
 use crate::flow::{ChannelMap, ChannelWindow, CoarseHeights, WINDOW_CELLS, Window};
 use crate::heightmap::{
-    Inlet, InletKind, Limits, Mode, Stamp, StampPlan, TILE_SIZE, TexelRect, grain_axis,
+    Blur, Inlet, InletKind, Limits, Mode, Stamp, StampPlan, TILE_SIZE, TexelRect, grain_axis,
     inlet_curves, inlet_ring, mode_octaves, noise_relief,
 };
 use crate::hotspot::HotspotPlan;
@@ -87,6 +87,12 @@ pub(crate) const VOLCANO_SLOT_BYTES: u32 = if SEAMOUNT_BYTES > (PLATEAU_FLOATS *
 const UNION_LIMIT: usize = 8;
 
 pub(crate) const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Uint;
+/// The format of the nodes of a smooth stamp: the bits of a 32-bit float. Each
+/// GPU can draw to it.
+pub(crate) const NODE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
+/// The most nodes of a smooth stamp along one side, with those that only the
+/// filter on the nodes reads.
+pub(crate) const MAX_NODES: u32 = 128;
 /// The format of the drop textures: the drop and the rise of a cell.
 const DROP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Uint;
 
@@ -220,7 +226,9 @@ impl FaceStamp {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Uniforms {
     face: u32,
-    unused: u32,
+    /// The distance between two nodes of the filter of a smooth stamp, in
+    /// texels.
+    smooth_step: u32,
     reach: i32,
     size: i32,
     count: u32,
@@ -268,6 +276,12 @@ struct Uniforms {
     /// the buffer of the window index, for the channel lines and for the
     /// window lines. `NO_TABLE` is no table.
     inlet_tables: [u32; 4],
+    /// The first node of the filter that a smooth stamp reads, then the taps
+    /// of the filter on the nodes.
+    smooth_nodes: [i32; 2],
+    smooth_taps: i32,
+    /// The variance of the filter on the nodes, in squared steps.
+    smooth_variance: f32,
     stamps: [FaceStamp; GROUP_STAMPS],
 }
 
@@ -521,6 +535,62 @@ struct Scratch {
     size: [usize; 2],
 }
 
+/// The nodes of a smooth stamp: the fine means of the ground, the means, and
+/// the filtered means.
+struct Nodes {
+    /// The number of fine nodes along one side.
+    fine: u32,
+    views: [wgpu::TextureView; 3],
+    groups: [wgpu::BindGroup; 3],
+}
+
+impl Nodes {
+    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, fine: u32) -> Nodes {
+        let views = [
+            ("smooth fine means", fine),
+            ("smooth means", MAX_NODES),
+            ("smooth levels", MAX_NODES),
+        ]
+        .map(|(label, side)| {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: side,
+                    height: side,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: NODE_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            texture.create_view(&wgpu::TextureViewDescriptor::default())
+        });
+        let groups = [0, 1, 2].map(|i| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("smooth nodes"),
+                layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&views[i]),
+                }],
+            })
+        });
+        Nodes {
+            fine,
+            views,
+            groups,
+        }
+    }
+
+    fn memory_bytes(&self) -> usize {
+        (self.fine.pow(2) + 2 * MAX_NODES.pow(2)) as usize * size_of::<u32>()
+    }
+}
+
 /// The largest number of faces that one brush circle touches.
 const BRUSH_FACES: usize = 3;
 
@@ -535,6 +605,7 @@ struct State {
     /// A warp stamp draws each face that it touches to its own target. Each
     /// other pass uses the first target.
     scratch: [Option<Scratch>; BRUSH_FACES],
+    nodes: Option<Nodes>,
 }
 
 /// The number of 32-bit numbers after the window lines in the buffer of the
@@ -846,6 +917,7 @@ impl GpuHeightmap {
                 starts: Vec::new(),
                 staging: None,
                 scratch: [const { None }; BRUSH_FACES],
+                nodes: None,
             }),
             tiles_layout,
             channels,
@@ -982,13 +1054,15 @@ impl GpuHeightmap {
     }
 
     /// The memory of the heightmap textures, in bytes: the table, the pool
-    /// of the tiles, and the render target of the brush.
+    /// of the tiles, the render target of the brush, and the nodes of the
+    /// smooth mode.
     pub fn memory_bytes(&self) -> usize {
         let state = self.state();
         let scratch = state.scratch.iter().flatten();
         let scratch: usize = scratch.map(|s| s.size[0] * s.size[1]).sum();
         let staging = state.staging.as_ref().map_or(0, |_| self.tile * self.tile);
-        state.pool.memory_bytes() + (scratch + staging) * size_of::<u16>()
+        let nodes = state.nodes.as_ref().map_or(0, Nodes::memory_bytes);
+        state.pool.memory_bytes() + (scratch + staging) * size_of::<u16>() + nodes
     }
 
     /// The six faces of the channel map as an array of 2D layers. Each texel
@@ -1413,6 +1487,13 @@ impl GpuHeightmap {
                 inlet_tables: self.write_inlet_tables(queue, &tables[face]),
                 ..bytemuck::Zeroable::zeroed()
             };
+            let blur = (mode == Mode::Smooth).then(|| Blur::new(first.reach));
+            if let Some(blur) = &blur {
+                uniforms.smooth_step = blur.step as u32;
+                uniforms.smooth_nodes = blur.nodes(rect).0.map(|node| node as i32);
+                uniforms.smooth_taps = blur.taps as i32;
+                uniforms.smooth_variance = blur.variance as f32;
+            }
             // A stamp with no rectangle on this face is not in the list.
             for plan in group {
                 if let Some(rect) = plan.rects[face] {
@@ -1428,6 +1509,9 @@ impl GpuHeightmap {
                 u64::from(offset),
                 &bytemuck::bytes_of(&uniforms)[..used],
             );
+            if let Some(blur) = &blur {
+                self.draw_nodes(enc, state, rect, blur, offset);
+            }
             if copy_last {
                 self.draw(kind, enc, state, i, rect, [offset, 0, 0]);
             } else {
@@ -1607,10 +1691,79 @@ impl GpuHeightmap {
         let group = self.bind().group.clone();
         pass.set_bind_group(0, &group, &offsets);
         pass.set_bind_group(1, state.pool.bind_group(), &[]);
+        if kind == StampKind::Smooth {
+            let nodes = state.nodes.as_ref().expect("the nodes come first");
+            pass.set_bind_group(2, &nodes.groups[2], &[]);
+        }
         let skip = self.skip_draws.load(Ordering::Relaxed);
         let width = if skip { 0 } else { size.width };
         pass.set_scissor_rect(0, 0, width, size.height);
         pass.draw(0..3, 0..1);
+    }
+
+    /// Adds the passes to `enc` that make the nodes of a smooth stamp for
+    /// a rectangle of one face. `offset` is the place of the uniforms.
+    fn draw_nodes(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        state: &mut State,
+        rect: TexelRect,
+        blur: &Blur,
+        offset: u32,
+    ) {
+        let size = blur.nodes(rect).1;
+        let means = size.map(|size| size + 2 * blur.taps);
+        assert!(
+            means.iter().all(|&size| size <= MAX_NODES as usize),
+            "{means:?}"
+        );
+        let fine = means.map(|means| blur.fine_nodes(means));
+        let side = (fine[0].max(fine[1]) as u32).next_multiple_of(MAX_NODES);
+        // Pressure changes the radius in a stroke, so the texture only grows.
+        if state.nodes.as_ref().is_none_or(|nodes| nodes.fine < side) {
+            let layout = self.pipelines.nodes_layout();
+            state.nodes = Some(Nodes::new(&self.device, layout, side));
+        }
+        let nodes = state.nodes.as_ref().expect("the nodes are set");
+        let group = self.bind().group.clone();
+        let first = if blur.reads_blocks() {
+            StampKind::SmoothBlock
+        } else {
+            StampKind::SmoothFine
+        };
+        let kinds = [
+            (first, fine),
+            (StampKind::SmoothMean, means),
+            (StampKind::SmoothBlur, size),
+        ];
+        for (i, (kind, size)) in kinds.into_iter().enumerate() {
+            let name = pass_name(kind);
+            let time = vale_gpu_time::pass(&self.device, name);
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(name),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &nodes.views[i],
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: time.as_ref().map(|t| t.render()),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(self.pipelines.get(kind));
+            pass.set_bind_group(0, &group, &[offset, 0, 0]);
+            pass.set_bind_group(1, state.pool.bind_group(), &[]);
+            if i > 0 {
+                pass.set_bind_group(2, &nodes.groups[i - 1], &[]);
+            }
+            pass.set_scissor_rect(0, 0, size[0] as u32, size[1] as u32);
+            pass.draw(0..3, 0..1);
+        }
     }
 
     /// Adds the copies of a rectangle from the render target `target` to the
