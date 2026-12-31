@@ -1,0 +1,189 @@
+//! The Gaussian filter of the smooth mode.
+//!
+//! The filter works on a grid of nodes, a few to each width of the filter. A
+//! node starts as the mean of all texels around it, with weights that fall in
+//! a straight line to zero at the next node. A Gaussian filter then goes over
+//! the nodes, and a cubic B-spline gives the level between them. The variance
+//! of the three parts adds up to that of the filter. `stamp/main.wgsl` does
+//! the same steps.
+
+use super::*;
+
+/// The nodes on each side of a texel that the spline reads go from
+/// `-SPLINE_BEFORE` to `SPLINE_AFTER`.
+const SPLINE_BEFORE: i64 = 1;
+const SPLINE_AFTER: i64 = 2;
+
+/// The width of the filter of a stamp, and its grid of nodes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Blur {
+    /// The distance between two nodes, in texels. A node is on each texel
+    /// with a coordinate that is a multiple of it.
+    pub step: usize,
+    /// The variance of the filter on the nodes, in squared steps.
+    pub variance: f64,
+    /// The number of nodes on each side that the filter on the nodes reads.
+    pub taps: usize,
+}
+
+impl Blur {
+    /// The filter of a smooth stamp with the reach `reach`. Its standard
+    /// deviation is about 0.8 times the reach.
+    pub fn new(reach: usize) -> Blur {
+        let variance = reach.pow(2) as f64 * 2.0 / 3.0;
+        let step = (variance.sqrt() / 2.0).round().max(1.0);
+        let mean = (step * step - 1.0) / 6.0;
+        let variance = (variance - mean) / (step * step) - 1.0 / 3.0;
+        Blur {
+            step: step as usize,
+            variance,
+            taps: (3.0 * variance.sqrt()).ceil() as usize,
+        }
+    }
+
+    /// The first node and the number of nodes along each side that the
+    /// texels of a rectangle read.
+    pub fn nodes(&self, rect: TexelRect) -> ([i64; 2], [usize; 2]) {
+        let node = |x: usize| (x / self.step) as i64;
+        let first = [rect.x0, rect.y0].map(|x| node(x) - SPLINE_BEFORE);
+        let last = [rect.x1, rect.y1].map(|x| node(x - 1) + SPLINE_AFTER);
+        (first, [0, 1].map(|i| (last[i] - first[i] + 1) as usize))
+    }
+}
+
+/// The filtered level at each node that a rectangle of a face reads.
+pub(super) struct Blurred {
+    step: usize,
+    first: [i64; 2],
+    width: usize,
+    levels: Vec<f64>,
+}
+
+impl Blurred {
+    pub fn new(map: &Heightmap, face: usize, rect: TexelRect, reach: usize) -> Blurred {
+        let blur = Blur::new(reach);
+        let (step, taps) = (blur.step, blur.taps);
+        let (first, size) = blur.nodes(rect);
+        // The means are on the nodes of the result and on those that the
+        // filter reads around them.
+        let [w, h] = size.map(|size| size + 2 * taps);
+        let texel = |first: i64| (first - taps as i64) * step as i64 - (step as i64 - 1);
+        let texels = |nodes: usize| (nodes - 1) * step + 2 * step - 1;
+        let (tw, th) = (texels(w), texels(h));
+        let texels = map.read_past_edges(face, texel(first[0]), texel(first[1]), tw, th);
+        let tent: Vec<f64> = (1..2 * step)
+            .map(|i| i.min(2 * step - i) as f64 / (step * step) as f64)
+            .collect();
+        let rows: Vec<f64> = texels
+            .chunks_exact(tw)
+            .flat_map(|row| (0..w).map(|i| weighted(&tent, |k| f64::from(row[i * step + k]))))
+            .collect();
+        let means: Vec<f64> = (0..h * w)
+            .map(|at| weighted(&tent, |k| rows[(at / w * step + k) * w + at % w]))
+            .collect();
+        let gauss: Vec<f64> = (0..=2 * taps)
+            .map(|k| (-0.5 * (k as f64 - taps as f64).powi(2) / blur.variance).exp())
+            .collect();
+        let sum: f64 = gauss.iter().sum();
+        let gauss: Vec<f64> = gauss.iter().map(|weight| weight / sum).collect();
+        let width = size[0];
+        let rows: Vec<f64> = (0..h * width)
+            .map(|at| weighted(&gauss, |k| means[at / width * w + at % width + k]))
+            .collect();
+        let levels = (0..size[1] * width)
+            .map(|at| weighted(&gauss, |k| rows[at + k * width]))
+            .collect();
+        Blurred {
+            step,
+            first,
+            width,
+            levels,
+        }
+    }
+
+    /// The filtered level at a texel of the rectangle.
+    pub fn level(&self, x: usize, y: usize) -> f64 {
+        let at = |x: usize, first: i64| ((x / self.step) as i64 - SPLINE_BEFORE - first) as usize;
+        let (i, j) = (at(x, self.first[0]), at(y, self.first[1]));
+        let part = |x: usize| spline((x % self.step) as f64 / self.step as f64);
+        let (across, down) = (part(x), part(y));
+        weighted(&down, |b| {
+            weighted(&across, |a| self.levels[(j + b) * self.width + i + a])
+        })
+    }
+}
+
+fn weighted(weights: &[f64], value: impl Fn(usize) -> f64) -> f64 {
+    let parts = weights.iter().enumerate();
+    parts.map(|(k, weight)| weight * value(k)).sum()
+}
+
+/// The weights of the uniform cubic B-spline at a place between two nodes,
+/// from 0 to 1.
+fn spline(t: f64) -> [f64; 4] {
+    let s = 1.0 - t;
+    [
+        s * s * s / 6.0,
+        (4.0 - 6.0 * t * t + 3.0 * t * t * t) / 6.0,
+        (4.0 - 6.0 * s * s + 3.0 * s * s * s) / 6.0,
+        t * t * t / 6.0,
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The three parts of the filter keep a mean and add up to the variance
+    /// of the reach.
+    #[test]
+    fn the_filter_has_the_width_of_its_reach() {
+        for reach in [1, 2, 3, 4, 7, 20, 90, 391] {
+            let blur = Blur::new(reach);
+            let step = blur.step as f64;
+            let taps = blur.taps as f64;
+            let weight = |k: f64| (-0.5 * k * k / blur.variance).exp();
+            let nodes = || (0..=2 * blur.taps).map(|k| k as f64 - taps);
+            let sum: f64 = nodes().map(weight).sum();
+            let nodes: f64 = nodes().map(|k| k * k * weight(k)).sum::<f64>() / sum;
+            let variance = (nodes + 1.0 / 3.0) * step * step + (step * step - 1.0) / 6.0;
+            let wanted = (reach * reach) as f64 * 2.0 / 3.0;
+            assert!(
+                (variance / wanted - 1.0).abs() < 0.05,
+                "reach {reach}: {variance} is not {wanted}"
+            );
+            let whole: f64 = spline(0.3).iter().sum();
+            assert!((whole - 1.0).abs() < 1e-12);
+        }
+    }
+
+    /// The nodes of each stamp have room in the textures of the GPU.
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn the_nodes_of_each_stamp_have_room() {
+        use crate::math::lonlat_to_dir;
+        let mut most = 0;
+        for n in [64, 1024, 8192, 16384] {
+            let map = Heightmap::new(n, 0);
+            let texel = FRAC_PI_2 / n as f64;
+            for (lon, lat) in [(0.0, 0.0), (40.0, 0.0), (43.0, 33.0), (45.0, 35.264)] {
+                for step in 0..200 {
+                    let stamp = Stamp {
+                        mode: Mode::Smooth,
+                        ..super::super::tests::raise(
+                            lonlat_to_dir(lon, lat),
+                            texel * 1.05f64.powi(step),
+                        )
+                    };
+                    let plan = map.stamp_plan(&stamp);
+                    let blur = Blur::new(plan.reach);
+                    for rect in plan.rects.into_iter().flatten() {
+                        let (_, size) = blur.nodes(rect);
+                        most = most.max(size[0].max(size[1]) + 2 * blur.taps);
+                    }
+                }
+            }
+        }
+        assert!(most <= crate::gpu::MAX_NODES as usize, "{most} nodes");
+    }
+}

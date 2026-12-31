@@ -1,5 +1,6 @@
 //! The stamps of the brush modes, the erosion steps, and the levels from before a stroke.
 
+use super::blur::Blurred;
 use super::*;
 use crate::par;
 
@@ -171,10 +172,11 @@ impl Heightmap {
         let falloff = Falloff::new(face, stamp, self.n);
         // The smooth mode and the shape mode read neighbors, so they need the
         // values from before.
+        let blurred = (stamp.mode == Mode::Smooth).then(|| Blurred::new(self, face, rect, reach));
         // Near a face edge, the neighbors are on the next face.
         let (bx, by) = (rect.x0 as i64 - reach as i64, rect.y0 as i64 - reach as i64);
         let (bw, bh) = (rect.x1 - rect.x0 + 2 * reach, rect.y1 - rect.y0 + 2 * reach);
-        let before = if matches!(stamp.mode, Mode::Smooth | Mode::Shape) {
+        let before = if stamp.mode == Mode::Shape {
             self.read_past_edges(face, bx, by, bw, bh)
         } else {
             Vec::new()
@@ -404,21 +406,8 @@ impl Heightmap {
                                 unreachable!("`stamp` sends it to `offset_stamp`")
                             }
                             Mode::Smooth => {
-                                // The place of the texel in `before`.
-                                let (x, y) = (x - rect.x0 + reach, y - rect.y0 + reach);
-                                let (xa, xb) = (x - reach, x + reach);
-                                let (ya, yb) = (y - reach, y + reach);
-                                let mean = (old_at(xa, ya)
-                                    + old_at(x, ya)
-                                    + old_at(xb, ya)
-                                    + old_at(xa, y)
-                                    + old_at(xb, y)
-                                    + old_at(xa, yb)
-                                    + old_at(x, yb)
-                                    + old_at(xb, yb)
-                                    + old)
-                                    / 9.0;
-                                old + (mean - old) * amount.min(1.0)
+                                let blurred = blurred.as_ref().expect("the mode is smooth");
+                                old + (blurred.level(x, y) - old) * amount.min(1.0)
                             }
                         };
                         let new = new.round().clamp(0.0, 65535.0);

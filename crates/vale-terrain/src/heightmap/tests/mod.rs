@@ -25,7 +25,7 @@ mod tiles;
 mod undo;
 mod weather;
 
-fn raise(center: V3, radius: f64) -> Stamp {
+pub(super) fn raise(center: V3, radius: f64) -> Stamp {
     Stamp {
         center,
         radius,

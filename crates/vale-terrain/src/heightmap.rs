@@ -27,12 +27,15 @@ use crate::scarp::ScarpPlan;
 use crate::seamount::SeamountPlan;
 use crate::trench::TrenchPlan;
 
+mod blur;
 mod features;
 mod history;
 mod noise;
 mod stamp;
 mod storage;
 
+#[cfg(feature = "gpu")]
+pub(crate) use blur::Blur;
 pub use noise::{
     COAST_DETAIL, COAST_EDGE, COAST_GAIN, COAST_OCTAVES, COAST_SPREAD, FJORD_HALO, FJORD_HEAD,
     FJORD_ISLANDS, FJORD_WALL, FJORD_WALL_OCTAVES, FJORD_WALL_SCALE, NOISE_OCTAVES, NOISE_RELIEF_M,
@@ -530,8 +533,8 @@ pub struct StampPlan {
     pub stamp: Stamp,
     /// The rectangle of each face that the brush circle can touch.
     pub rects: [Option<TexelRect>; FACES],
-    /// The distance from a texel to the neighbors that the smooth mode reads,
-    /// in texels.
+    /// The distance from a texel to the farthest neighbors that the shape mode
+    /// reads, in texels. In the smooth mode, it sets the width of the `Blur`.
     pub reach: usize,
     /// The elevation range of the heightmap.
     pub elevation: Elevation,

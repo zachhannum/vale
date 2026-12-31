@@ -114,19 +114,82 @@ fn fs_lower(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
     return texel(value);
 }
 
+// The passes of a smooth stamp. The steps are those of `heightmap/blur.rs`.
+
+// The node at a pixel of a target of nodes, from the first node.
+fn node_at(position: vec4<f32>) -> vec2<i32> {
+    return vec2<i32>(floor(position.xy));
+}
+
+fn node(at: vec2<i32>) -> f32 {
+    return bitcast<f32>(textureLoad(smooth_levels, at, 0).r);
+}
+
+fn node_bits(value: f32) -> vec4<u32> {
+    return vec4<u32>(bitcast<u32>(value), 0u, 0u, 0u);
+}
+
+// The mean of the texels around a node. The sum holds only the differences
+// from the level of the node, so it keeps its digits.
+@fragment
+fn fs_smooth_mean(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let step = i32(group.smooth_step);
+    let at = (node_at(position) + group.smooth_nodes - group.smooth_taps) * step;
+    let middle = level_before(at);
+    var sum = 0.0;
+    for (var j = 1 - step; j < step; j++) {
+        var row = 0.0;
+        for (var i = 1 - step; i < step; i++) {
+            row += f32(step - abs(i)) * (level_before(at + vec2<i32>(i, j)) - middle);
+        }
+        sum += f32(step - abs(j)) * (row / f32(step * step));
+    }
+    return node_bits(middle + sum / f32(step * step));
+}
+
+// The filter on the means.
+@fragment
+fn fs_smooth_blur(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = node_at(position);
+    let taps = group.smooth_taps;
+    let middle = node(at + taps);
+    var sum = 0.0;
+    var total = 0.0;
+    for (var j = -taps; j <= taps; j++) {
+        for (var i = -taps; i <= taps; i++) {
+            let weight = exp(-0.5 * f32(i * i + j * j) / group.smooth_variance);
+            sum += weight * (node(at + taps + vec2<i32>(i, j)) - middle);
+            total += weight;
+        }
+    }
+    return node_bits(middle + sum / total);
+}
+
+// The weights of the uniform cubic B-spline at a place between two nodes.
+fn spline_weights(t: f32) -> vec4<f32> {
+    let s = 1.0 - t;
+    return vec4<f32>(
+        s * s * s,
+        4.0 - 6.0 * t * t + 3.0 * t * t * t,
+        4.0 - 6.0 * s * s + 3.0 * s * s * s,
+        t * t * t,
+    ) / 6.0;
+}
+
 // The change of a smooth stamp.
 fn smooth_change(at: vec2<i32>, old: f32, amount: f32) -> f32 {
-    let r = group.reach;
-    let sum = level_before(at + vec2<i32>(-r, -r))
-        + level_before(at + vec2<i32>(0, -r))
-        + level_before(at + vec2<i32>(r, -r))
-        + level_before(at + vec2<i32>(-r, 0))
-        + level_before(at + vec2<i32>(r, 0))
-        + level_before(at + vec2<i32>(-r, r))
-        + level_before(at + vec2<i32>(0, r))
-        + level_before(at + vec2<i32>(r, r))
-        + old;
-    return (sum - 9.0 * old) / 9.0 * min(amount, 1.0);
+    let step = i32(group.smooth_step);
+    let first = at / step - 1 - group.smooth_nodes;
+    let part = vec2<f32>(at % step) / f32(step);
+    let across = spline_weights(part.x);
+    let down = spline_weights(part.y);
+    var change = 0.0;
+    for (var j = 0; j < 4; j++) {
+        for (var i = 0; i < 4; i++) {
+            change += across[i] * down[j] * (node(first + vec2<i32>(i, j)) - old);
+        }
+    }
+    return change * min(amount, 1.0);
 }
 
 @fragment

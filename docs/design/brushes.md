@@ -9,6 +9,8 @@ The brush is a circle on the sphere with a radius in kilometers and a soft edge.
 
 A pen sets the flow from pressure. A mouse uses a fixed flow. The brush size follows the zoom unless you lock it. The size lock holds the radius as an angle on the sphere.
 
+Smooth moves the ground toward a Gaussian filter of the ground around it. The standard deviation of the filter is a fifth of the brush radius. The filter reads each texel under it, so ground detail with a regular distance leaves no pattern. The filter works on a coarse grid of means and reads it with a cubic B-spline, so a large brush stays fast.
+
 Each mode has a largest radius, its cap. The cap is a distance on a world of the size of the Earth, and it comes from the size of the real feature of the mode. On a smaller world, the cap is an angle on the sphere: the angle that the mode can paint. The brush ring and the size controls stop at the cap. Trench has no cap, because its settings set its radius.
 
 | Mode | Cap on the Earth | Largest angle |
