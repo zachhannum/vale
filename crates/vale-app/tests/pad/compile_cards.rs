@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 
 use vale_app::globe::gpu::CompileState;
 use vale_app::ui::Workspace;
-use vale_app::ui::panels::{BRUSH_FAILED, COMPILING_BRUSH, COMPILING_GLOBE, GLOBE_FAILED};
+use vale_app::ui::panels::{
+    BRUSH_FAILED, COMPILING_BRUSH, COMPILING_GLOBE, GLOBE_FAILED, ROCK_FULL,
+};
 
 use crate::*;
 
@@ -277,6 +279,55 @@ fn a_failed_compile_shows_an_error_with_no_progress() {
     assert!(card(&h, GLOBE_FAILED).is_some());
     assert!(card(&h, BRUSH_FAILED).is_none());
     assert_eq!(spinners(&h), 0);
+}
+
+/// Rock with a full list of types, where the first tile has a cell of each
+/// type.
+fn full_rock(face_size: usize) -> vale_terrain::RockMap {
+    use std::io::Write;
+    const CELLS: usize = 256 * 256;
+    let types = (1..=u8::MAX).map(|k| (k, f64::from(k) / 1000.0 + 0.0005));
+    let mut rock =
+        vale_terrain::RockMap::with_types(face_size, 1, types.collect()).expect("valid types");
+    let mut blob = vec![2, 1];
+    blob.extend(255u32.to_le_bytes());
+    let mut deflate = flate2::write::DeflateEncoder::new(blob, flate2::Compression::fast());
+    let mut data = vec![0; CELLS];
+    data[..255].fill(1);
+    data.extend(1..=u8::MAX);
+    data.extend([100; 255]);
+    data.extend([0; 255]);
+    deflate.write_all(&data).unwrap();
+    assert!(rock.load_tile((0, 0, 0), Some(deflate.finish().unwrap().into())));
+    rock
+}
+
+#[test]
+fn a_full_list_of_rock_types_starts_no_stroke_and_shows_an_error() {
+    for mode in [Mode::Folds, Mode::Uplift, Mode::Range] {
+        full_list_refuses(mode);
+    }
+}
+
+fn full_list_refuses(mode: Mode) {
+    let mut h = brush_pad(BOARDS[0]);
+    let globe = &mut h.state_mut().globe;
+    globe.brush.mode = mode;
+    let rock = full_rock(globe.map.face_size());
+    globe.map.load_rock(Some(rock.clone()));
+    h.run_steps(2);
+    try_to_paint(&mut h);
+    assert!(card(&h, ROCK_FULL).is_some());
+    assert_eq!(spinners(&h), 0);
+    assert!(!h.state().globe.busy());
+    assert!(h.state().globe.map.rock() == Some(&rock));
+
+    // Another mode does not lay the set.
+    h.state_mut().globe.brush.mode = Mode::Raise;
+    h.run_steps(2);
+    assert!(card(&h, ROCK_FULL).is_none());
+    try_to_paint(&mut h);
+    assert!(card(&h, ROCK_FULL).is_none() && h.state().globe.busy());
 }
 
 #[test]

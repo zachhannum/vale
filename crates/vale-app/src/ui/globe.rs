@@ -2126,7 +2126,7 @@ fn compile_state(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) -> bool 
         CompileCard::Globe | CompileCard::GlobeFailed => {
             (rect.center(), egui::Align2::CENTER_CENTER)
         }
-        CompileCard::Brush | CompileCard::BrushFailed => (
+        CompileCard::Brush | CompileCard::BrushFailed | CompileCard::RockFull => (
             rect.center_bottom() - egui::vec2(0.0, 24.0),
             egui::Align2::CENTER_BOTTOM,
         ),
@@ -2145,7 +2145,10 @@ fn compile_state(ui: &egui::Ui, state: &mut AppState, rect: egui::Rect) -> bool 
                 });
             });
         });
-    matches!(card, CompileCard::Brush | CompileCard::BrushFailed)
+    matches!(
+        card,
+        CompileCard::Brush | CompileCard::BrushFailed | CompileCard::RockFull
+    )
 }
 
 /// The state of a stroke that works after the pen goes up, at the bottom of
@@ -2221,6 +2224,9 @@ pub(super) fn canvas_input(
         wind: world.wind_deg,
         shadow: world.rain_shadow.clamp(0.0, 1.0),
     };
+    let project = &state.doc.project;
+    globe.folds_rock = crate::rock_sets::resolve(project, globe.brush.folds_rock);
+    globe.strata_rock = globe.brush.strata_rock.strata(project);
     let rect = ui.available_rect_before_wrap();
     let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
     globe.rect = rect;

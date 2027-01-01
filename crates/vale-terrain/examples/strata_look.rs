@@ -6,8 +6,9 @@
 //! cargo run --release -p vale-terrain --example strata_look -- [brush=uplift] [rock=lay] [seed=1] [radius=110] [height=1500] [erosion=0.5] [long=0.5] [spacing=30] [uniformity=0] [detail=1] [zoom=1] [over=folds] [ground=hills] [particles] [then-erode] [name=look] [real=<png>]
 //! ```
 //!
-//! `brush` is `uplift` or `range`. With `rock=lay`, the stroke lays a set of
-//! layers. With `rock=keep`, it keeps the rock. With `rock=random`, random
+//! `brush` is `uplift` or `range`. With `rock=lay`, the stroke lays
+//! layers that it makes from the seed. With the id of a ready set, for example
+//! `rock=hard-cap`, it lays that set. With `rock=keep`, it keeps the rock. With `rock=random`, random
 //! layers come in below the ground, and the erosion does not read them. With
 //! `rock=none`, the ground has plain rock. With `ground=flat`, the stroke starts
 //! on a plain. With `particles`, the particles erode the stroke. The
@@ -27,9 +28,10 @@ use image::{Rgb, RgbImage};
 use vale_terrain::{
     BELT_BRANCHING, BELT_ERODE_GAIN, CoarseHeights, Elevation, ErodeBrush, Erosion,
     FOLDS_ASYMMETRY, FOLDS_EROSION, FOLDS_FOLD_M, FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH,
-    FoldsSpec, FoldsStroke, Heightmap, Mode, ParticleSettings, ROCK_LIFT_KM, RangeLine, RangeSpec,
-    RisingSpec, RisingStroke, RockReader, RockRule, Stamp, Strata, StrataShape, TexelRect, Window,
-    WindowHeights, erode_range, face_dir, talus_levels, unwarp,
+    FoldsSpec, FoldsStroke, Heightmap, Mode, ParticleSettings, READY_ROCK_SETS, ROCK_LIFT_KM,
+    RangeLine, RangeSpec, RisingSpec, RisingStroke, RockReader, RockRule, Stamp, Strata,
+    StrataRock, StrataShape, TexelRect, Window, WindowHeights, erode_range, face_dir, talus_levels,
+    unwarp,
 };
 
 const N: usize = 8192;
@@ -231,16 +233,15 @@ fn main() {
     } else {
         StrataShape::Dome(height)
     };
+    let ready = READY_ROCK_SETS.iter().find(|ready| ready.id == choice);
+    let lays = match (choice, ready) {
+        (_, Some(ready)) => StrataRock::Set(ready.set),
+        ("lay", _) => StrataRock::Automatic,
+        ("keep" | "random" | "none", _) => StrataRock::Keep,
+        _ => panic!("there is no rock {choice}"),
+    };
     let strata = (!matches!(choice, "random" | "none"))
-        .then(|| {
-            Strata::new(
-                before.snapshot(),
-                shape,
-                radius,
-                seed as u32,
-                choice == "lay",
-            )
-        })
+        .then(|| Strata::new(before.snapshot(), shape, radius, seed as u32, lays))
         .flatten();
     map.begin_stroke_with(rule, seed, ROCK_LIFT_KM / WORLD_KM);
     let rising = flag("particles").then(|| {
@@ -503,6 +504,7 @@ fn folds(map: &mut Heightmap, seed: u64, path: impl Fn(f64) -> [f64; 3]) {
         fold_m: FOLDS_FOLD_M,
         erosion: FOLDS_EROSION,
         taper: vale_terrain::Taper::ROUND,
+        rock: vale_terrain::RockSet::default(),
         seed: seed as u32,
         limits: Default::default(),
         rain: Default::default(),

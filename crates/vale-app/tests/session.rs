@@ -3185,8 +3185,13 @@ fn the_rock_of_each_cell_size_is_the_same_after_a_close_and_an_open() {
     }
 }
 
-/// Paints one belt of folds to the east.
+/// Paints one belt of folds to the east with the ready set.
 fn fold_belt(map: &mut Heightmap) {
+    fold_belt_with(map, 0.0, vale_terrain::RockSet::default());
+}
+
+/// Paints one belt of folds to the east at a latitude, with a set of layers.
+fn fold_belt_with(map: &mut Heightmap, lat: f64, rock: vale_terrain::RockSet) {
     let spec = FoldsSpec {
         radius: 0.1,
         intensity: 0.6,
@@ -3197,6 +3202,7 @@ fn fold_belt(map: &mut Heightmap) {
         fold_m: 600.0,
         erosion: 0.3,
         taper: vale_terrain::Taper::ROUND,
+        rock,
         seed: 3,
         limits: Default::default(),
         rain: Default::default(),
@@ -3204,7 +3210,7 @@ fn fold_belt(map: &mut Heightmap) {
     };
     map.begin_stroke_with(Mode::Folds.rock_rule(), 1, 0.003);
     let mut stroke = FoldsStroke::new(spec, map.snapshot(), CoarseHeights::new(map));
-    (0..=40).for_each(|k| stroke.push(lonlat_to_dir(f64::from(k), 0.0)));
+    (0..=40).for_each(|k| stroke.push(lonlat_to_dir(f64::from(k), lat)));
     stroke.end();
     while let Some(parts) = stroke.step() {
         for (face, rect, levels) in parts {
@@ -3250,6 +3256,76 @@ fn erode_reads_the_rock_of_a_belt_of_folds_after_a_close_and_an_open() {
     let map = state.globe.raster_map(id).unwrap();
     assert!(!rock.as_ref().unwrap().is_empty() && map.rock() == rock.as_ref());
     assert!(erode_belt(map) == before);
+}
+
+#[test]
+fn a_change_of_a_rock_set_keeps_the_rock_of_earlier_strokes() {
+    use vale_app::rock_sets::{self, RockSetRef};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.gpkg");
+    let (mut state, id) = rock_world(&path, 512, Some(1));
+    raise_land(&mut state.globe.map, 20.0, 0.0, 400.0);
+    state.globe.map.clear_rock();
+    let own = rock_sets::copy(&mut state.doc.project, RockSetRef::Ready("hard-cap"));
+    let set = RockSetRef::User(own);
+    let layers = rock_sets::resolve(&state.doc.project, set);
+    fold_belt_with(&mut state.globe.map, 0.0, layers);
+    let first = rock_of(&state, id);
+    state.save_waiting().unwrap();
+
+    let change = state.doc.project.rock_set_mut(own).unwrap();
+    change
+        .layers
+        .iter_mut()
+        .for_each(|layer| layer.hardness = 0.37);
+    state.save_waiting().unwrap();
+    assert!(rock_of(&state, id) == first);
+    drop(state);
+
+    let state = open_world(&path);
+    assert!(state.globe.raster_map(id).unwrap().rock() == first.as_ref());
+    let changed = rock_sets::resolve(&state.doc.project, set);
+    assert!(changed != layers && changed.layers().iter().all(|l| l.hardness == 0.37));
+}
+
+#[test]
+fn a_set_that_takes_the_place_of_old_types_keeps_the_rock_of_the_undo_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.gpkg");
+    let (mut state, id) = rock_world(&path, 512, Some(1));
+    raise_land(&mut state.globe.map, 20.0, 0.0, 400.0);
+    // A full list of types that no cell has.
+    let types = (1..=u8::MAX).map(|k| (k, f64::from(k) / 1000.0 + 0.0005));
+    state
+        .globe
+        .map
+        .set_rock(RockMap::with_types(512, 1, types.collect()));
+    state.save_waiting().unwrap();
+    let mut seen = vec![rock_of(&state, id).unwrap()];
+    assert_eq!(seen[0].types().len(), 255);
+    for hardness in [0.71, 0.33] {
+        let layer = vale_terrain::RockLayer {
+            thickness_m: 500.0,
+            hardness,
+        };
+        let set = vale_terrain::RockSet::new(&[layer]).unwrap();
+        fold_belt_with(&mut state.globe.map, 0.0, set);
+        state.save_waiting().unwrap();
+        let rock = rock_of(&state, id).unwrap();
+        assert!(rock.types().len() < 255 && rock.types().values().any(|&h| h == hardness));
+        seen.push(rock);
+    }
+    drop(state);
+    let mut state = open_world(&path);
+    assert!(rock_of(&state, id).as_ref() == seen.last());
+    for rock in seen[..2].iter().rev() {
+        state.undo();
+        assert!(rock_of(&state, id).as_ref() == Some(rock));
+    }
+    for rock in &seen[1..] {
+        state.redo();
+        assert!(rock_of(&state, id).as_ref() == Some(rock));
+    }
 }
 
 #[test]

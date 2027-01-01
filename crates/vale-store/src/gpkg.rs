@@ -1640,6 +1640,9 @@ fn write_edit(
     if old.is_none_or(|old| old.symbols != project.symbols) {
         write_symbols(tx, project)?;
     }
+    if old.is_none_or(|old| old.rock_sets != project.rock_sets) {
+        write_rock_sets(tx, project)?;
+    }
     if old.is_none_or(|old| old.snap_targets != project.snap_targets) {
         write_snap_targets(tx, project)?;
     }
@@ -1889,6 +1892,30 @@ fn write_atlas(tx: &Transaction, project: &Project) -> Result<(), StoreError> {
     }
     meta.execute(params!["layout_grid", atlas.grid.to_json()])?;
     Ok(())
+}
+
+/// The key of the sets of rock layers in `vale_meta`. A file with no sets has
+/// no such key.
+const ROCK_SETS: &str = "rock_sets";
+
+fn write_rock_sets(tx: &Transaction, project: &Project) -> Result<(), StoreError> {
+    tx.execute("DELETE FROM vale_meta WHERE key = ?1", [ROCK_SETS])?;
+    if !project.rock_sets.is_empty() {
+        let text = crate::rock_set::sets_text(&project.rock_sets);
+        tx.execute(
+            "INSERT INTO vale_meta (key, value) VALUES (?1, ?2)",
+            [ROCK_SETS, &text],
+        )?;
+    }
+    Ok(())
+}
+
+/// Reads the sets of rock layers.
+fn load_rock_sets(conn: &Connection) -> Result<Vec<crate::RockSetRecord>, StoreError> {
+    let Some(text) = optional_meta(conn, ROCK_SETS)? else {
+        return Ok(Vec::new());
+    };
+    crate::rock_set::parse_sets(&text).ok_or_else(|| corrupt(format!("rock sets {text:?}")))
 }
 
 /// Writes the symbols in their order.
@@ -2962,6 +2989,7 @@ fn load(conn: &Connection) -> Result<Project, StoreError> {
         world_collection,
         globe_collections,
         map_stacks,
+        rock_sets: load_rock_sets(conn)?,
         collapsed_collections,
         layer_target: None,
     };
@@ -6616,6 +6644,72 @@ mod tests {
         assert_eq!(names, ["Oak", "Castle", "Ash"]);
         assert_eq!(loaded.symbols()[2].svg, "<svg id=\"3\"/>");
         assert_eq!(loaded, project);
+    }
+
+    fn rock_layer(thickness_m: f64, hardness: f64) -> crate::RockSetLayer {
+        crate::RockSetLayer {
+            thickness_m,
+            hardness,
+        }
+    }
+
+    #[test]
+    fn rock_sets_survive_a_save_and_a_load_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = Project::new(World::default());
+        let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
+        let first = project.add_rock_set("Ridges", vec![rock_layer(260.0, 0.05)], &[]);
+        let layers = vec![rock_layer(400.0, 1.0), rock_layer(1000.0, 0.12)];
+        let second = project.add_rock_set("Ridges", layers.clone(), &[]);
+        file.save(&project).unwrap();
+        // A change of a set is not an edit.
+        assert!(!file.can_undo());
+        drop(file);
+
+        let (mut file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
+        assert_eq!(loaded, project);
+        let names: Vec<_> = loaded.rock_sets().iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Ridges", "Ridges 2"]);
+        assert_eq!(loaded.rock_sets()[1].layers, layers);
+        assert!(project.move_rock_set(second, 0));
+        file.save(&project).unwrap();
+        drop(file);
+        let (mut file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
+        assert_eq!(loaded.rock_sets()[0].id, second);
+        assert!(project.remove_rock_set(first) && project.remove_rock_set(second));
+        file.save(&project).unwrap();
+        drop(file);
+        let (_, loaded) = ProjectFile::open(&path(&dir)).unwrap();
+        assert!(loaded.rock_sets().is_empty());
+    }
+
+    #[test]
+    fn wrong_rock_sets_are_an_error() {
+        let id = "6f1c0a52-3f0e-4bd8-9d3c-0f7b1f7a4e11";
+        let set = |layers: &str| format!(r#"[{{"id":"{id}","name":"A","layers":[{layers}]}}]"#);
+        let layer = r#"{"thickness_m":100.0,"hardness":0.5}"#;
+        assert!(crate::rock_set::parse_sets(&set(layer)).is_some());
+        let hard = r#"{"thickness_m":100.0,"hardness":1.5}"#;
+        for text in ["", "{}", &set(""), &set(hard)] {
+            assert!(crate::rock_set::parse_sets(text).is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_change_of_a_rock_set_keeps_the_undo_and_redo_steps() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = Project::new(World::default());
+        let mut file = ProjectFile::create(&path(&dir), &project).unwrap();
+        project.world.name = "Renamed".into();
+        file.save(&project).unwrap();
+        file.undo().unwrap().unwrap();
+        let mut project = file.project().clone();
+        let id = project.add_rock_set("Ridges", vec![rock_layer(260.0, 0.05)], &[]);
+        file.save(&project).unwrap();
+        assert!(!file.can_undo() && file.can_redo());
+        file.redo().unwrap().unwrap();
+        assert_eq!(file.project().world.name, "Renamed");
+        assert_eq!(file.project().rock_sets()[0].id, id);
     }
 
     #[test]

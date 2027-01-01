@@ -11,6 +11,7 @@ mod fill;
 mod gpkg;
 mod image_tile;
 mod rock;
+mod rock_set;
 mod rock_tile;
 mod scale_bar;
 mod tile;
@@ -33,6 +34,7 @@ pub use gpkg::{
 };
 pub use image_tile::{IMAGE_TILE_SIZE, decode_tile, encode_tile, image_levels, level_size};
 pub use rock::{RasterRock, RockType};
+pub use rock_set::{RockSetLayer, RockSetRecord};
 pub use scale_bar::{
     DivisionSpacing, ScaleBarItem, ScaleBarKind, ScaleFit, ScalePosition, ScaleUnit, TickFrequency,
     UnitLabelStyle, UnitPosition,
@@ -853,6 +855,8 @@ pub struct Project {
     next_image_id: u32,
     pub atlas: Atlas,
     symbols: Vec<SymbolRecord>,
+    /// The sets of rock layers of the user, in the order of creation.
+    rock_sets: Vec<RockSetRecord>,
     /// The snap targets of each layer that has its own. A layer with no
     /// entry has the default targets.
     snap_targets: BTreeMap<LayerId, BTreeMap<LayerId, SnapTypes>>,
@@ -923,6 +927,7 @@ impl Project {
             rasters: Vec::new(),
             next_raster_id: 0,
             symbols: Vec::new(),
+            rock_sets: Vec::new(),
             images: Vec::new(),
             next_image_id: 0,
             snap_targets: BTreeMap::new(),
@@ -1308,6 +1313,53 @@ impl Project {
             svg,
         });
         name
+    }
+
+    /// The sets of rock layers of the user, in the order of creation.
+    pub fn rock_sets(&self) -> &[RockSetRecord] {
+        &self.rock_sets
+    }
+
+    /// Adds a set of rock layers. It gets the first free name of the form
+    /// "Ridges", "Ridges 2", and so on, which is not in `reserved`. A change of a set is not an edit, so it gets no
+    /// undo step. A set with no layers is not valid.
+    pub fn add_rock_set(
+        &mut self,
+        name: &str,
+        layers: Vec<RockSetLayer>,
+        reserved: &[&str],
+    ) -> Uuid {
+        assert!(!layers.is_empty(), "a set of rock has a layer");
+        let taken = |n: &str| reserved.contains(&n) || self.rock_sets.iter().any(|s| s.name == n);
+        let names = std::iter::once(name.to_owned()).chain((2..).map(|n| format!("{name} {n}")));
+        let name = (names.into_iter().find(|n| !taken(n))).expect("a number is free");
+        let id = Uuid::new_v4();
+        self.rock_sets.push(RockSetRecord { id, name, layers });
+        id
+    }
+
+    /// A set of rock layers for a change. The set must keep its ID and at
+    /// least one layer.
+    pub fn rock_set_mut(&mut self, id: Uuid) -> Option<&mut RockSetRecord> {
+        self.rock_sets.iter_mut().find(|set| set.id == id)
+    }
+
+    /// Moves a set of rock layers to this index of the list. An index past the
+    /// end is the end.
+    pub fn move_rock_set(&mut self, id: Uuid, to: usize) -> bool {
+        let Some(from) = self.rock_sets.iter().position(|set| set.id == id) else {
+            return false;
+        };
+        let set = self.rock_sets.remove(from);
+        self.rock_sets.insert(to.min(self.rock_sets.len()), set);
+        true
+    }
+
+    /// Removes a set of rock layers. The rock of the strokes stays.
+    pub fn remove_rock_set(&mut self, id: Uuid) -> bool {
+        let count = self.rock_sets.len();
+        self.rock_sets.retain(|set| set.id != id);
+        self.rock_sets.len() < count
     }
 
     /// Moves a layer to this index of the draw order. An index past the end

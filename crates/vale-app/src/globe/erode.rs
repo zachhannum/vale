@@ -1246,7 +1246,7 @@ mod tests {
         let mut map = map.snapshot();
         map.set_rock(layers(&map));
         let shape = vale_terrain::StrataShape::Dome(1500.0);
-        Strata::new(map, shape, 0.1, 1, false).unwrap()
+        Strata::new(map, shape, 0.1, 1, vale_terrain::StrataRock::Keep).unwrap()
     }
 
     fn rise(lift: &Lift) -> Rise {

@@ -487,7 +487,7 @@ mod tests {
     use crate::cube::Elevation;
     use crate::math::lonlat_to_dir;
     use crate::range::RangeSpec;
-    use crate::strata::StrataShape;
+    use crate::strata::{StrataRock, StrataShape};
 
     const N: usize = 1024;
     const WORLD_KM: f64 = 1000.0;
@@ -665,7 +665,7 @@ mod tests {
                 StrataShape::Dome(1500.0)
             };
             let mut strata = rock
-                .then(|| Strata::new(map.snapshot(), shape, RADIUS, 1, true))
+                .then(|| Strata::new(map.snapshot(), shape, RADIUS, 1, StrataRock::Automatic))
                 .flatten();
             assert_eq!(strata.is_some(), rock);
             let mut stroke = stroke(map, 0.5);

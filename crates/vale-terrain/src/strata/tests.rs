@@ -70,14 +70,25 @@ fn stamps(map: &Heightmap) -> Vec<Stamp> {
     (-5..=5).map(stamp).collect()
 }
 
-fn dome(map: &Heightmap, lay: bool) -> Strata {
+fn choice(lay: bool) -> StrataRock {
+    match lay {
+        true => StrataRock::Automatic,
+        false => StrataRock::Keep,
+    }
+}
+
+fn dome(map: &Heightmap, rock: StrataRock) -> Strata {
     let shape = StrataShape::Dome(1500.0);
-    Strata::new(map.snapshot(), shape, RADIUS, 4, lay).unwrap()
+    Strata::new(map.snapshot(), shape, RADIUS, 4, rock).unwrap()
 }
 
 /// The ground and the rock after an uplift with no erosion.
 fn uplift(map: &Heightmap, lay: bool) -> Heightmap {
-    let mut strata = dome(map, lay);
+    uplift_with(map, choice(lay))
+}
+
+fn uplift_with(map: &Heightmap, rock: StrataRock) -> Heightmap {
+    let mut strata = dome(map, rock);
     let mut after = map.snapshot();
     after.begin_stroke_with(Mode::Uplift.rock_rule(), 0, 0.0);
     for stamps in stamps(map).chunks(3) {
@@ -111,9 +122,13 @@ fn line(map: &Heightmap) -> RangeLine {
 
 /// The ground and the rock after a range with no erosion, in some parts.
 fn range(map: &Heightmap, lay: bool, parts: u32) -> Heightmap {
+    range_with(map, choice(lay), parts)
+}
+
+fn range_with(map: &Heightmap, rock: StrataRock, parts: u32) -> Heightmap {
     let line = line(map);
     let shape = StrataShape::Belt;
-    let mut strata = Strata::new(map.snapshot(), shape, RADIUS, 4, lay).unwrap();
+    let mut strata = Strata::new(map.snapshot(), shape, RADIUS, 4, rock).unwrap();
     let mut after = map.snapshot();
     after.begin_stroke_with(Mode::Range.rock_rule(), 0, 0.0);
     after.range(&line.plan_between(0.0..line.length()));
@@ -151,7 +166,7 @@ fn both(map: &Heightmap, lay: bool) -> [Heightmap; 2] {
 #[test]
 fn a_layer_with_no_rock_layers_has_no_strata() {
     let map = Heightmap::new(N, 9000);
-    assert!(Strata::new(map, StrataShape::Belt, RADIUS, 1, true).is_none());
+    assert!(Strata::new(map, StrataShape::Belt, RADIUS, 1, StrataRock::Automatic).is_none());
 }
 
 #[test]
@@ -178,7 +193,7 @@ fn keep_adds_no_rock_cells_on_plain_rock() {
     for after in both(&map, false) {
         assert!(after.rock().unwrap().is_empty());
     }
-    let mut strata = dome(&map, false);
+    let mut strata = dome(&map, choice(false));
     strata.uplift(&stamps(&map));
     assert!(!strata.lays() && strata.rock().is_empty());
 }
@@ -255,7 +270,7 @@ fn the_erosion_of_an_uplift_cuts_soft_rock_faster() {
         }
         let mut map = map.snapshot();
         map.set_rock(Some(one));
-        let mut strata = dome(&map, false);
+        let mut strata = dome(&map, choice(false));
         let stamps = stamps(&map);
         strata.uplift(&stamps);
         let center = map.texel_dir(0, 450, 512);
@@ -291,11 +306,18 @@ fn the_raised_ground_is_that_of_the_brush() {
         let texels = places().map(|(x, y)| map.get(0, x as i64, y as i64));
         texels.collect()
     };
-    let mut strata = dome(&map, true);
+    let mut strata = dome(&map, choice(true));
     strata.uplift(&stamps(&map));
     assert!(levels(&strata.raised) == levels(&uplift(&map, true)));
     let line = line(&map);
-    let mut strata = Strata::new(map.snapshot(), StrataShape::Belt, RADIUS, 4, true).unwrap();
+    let mut strata = Strata::new(
+        map.snapshot(),
+        StrataShape::Belt,
+        RADIUS,
+        4,
+        StrataRock::Automatic,
+    )
+    .unwrap();
     let middle = 0.4 * line.length();
     strata.range(&line, 0.0..middle);
     strata.range(&line, middle..line.length());
@@ -308,4 +330,45 @@ fn equal_strokes_give_equal_rock() {
     for (a, b) in both(&map, true).iter().zip(both(&map, true)) {
         assert!(a.rock() == b.rock());
     }
+}
+
+#[test]
+fn a_stroke_lays_the_chosen_set() {
+    let map = plain();
+    for ready in &crate::READY_ROCK_SETS {
+        let rock = StrataRock::Set(ready.set);
+        let own = LayerSet::of(&ready.set).hardnesses();
+        for after in [uplift_with(&map, rock), range_with(&map, rock, 4)] {
+            let types = after.rock().unwrap().types().clone();
+            let first = ready.set.layers()[0].hardness;
+            let mut laid = false;
+            for (x, y) in places() {
+                let pieces = pieces(&after, x, y);
+                let hard: Vec<f64> = (pieces.iter())
+                    .filter(|p| p.0 != PLAIN)
+                    .map(|p| types[&p.0])
+                    .collect();
+                assert!(
+                    hard.iter().all(|h| own.contains(h)),
+                    "{} {hard:?}",
+                    ready.name
+                );
+                laid |= hard.contains(&first);
+            }
+            assert!(laid, "{}", ready.name);
+        }
+    }
+}
+
+#[test]
+fn a_stroke_that_keeps_the_rock_needs_no_room_for_types() {
+    let shape = StrataShape::Belt;
+    let types = (1..=255u8).map(|k| (k, f64::from(k) / 1000.0 + 0.0005));
+    let mut rock = RockMap::with_types(N, 1, types.collect()).unwrap();
+    let full = rock.clone();
+    assert_eq!(StrataRock::Keep.make_room(&mut rock, shape, 1), Ok(()));
+    assert!(rock == full);
+    // No cell has the old types, so they go away.
+    assert_eq!(StrataRock::Automatic.make_room(&mut rock, shape, 1), Ok(()));
+    assert!(rock.types().is_empty());
 }

@@ -26,6 +26,7 @@ pub(crate) fn text(card: CompileCard) -> &'static str {
         CompileCard::GlobeFailed => panels::GLOBE_FAILED,
         CompileCard::Brush => panels::COMPILING_BRUSH,
         CompileCard::BrushFailed => panels::BRUSH_FAILED,
+        CompileCard::RockFull => panels::ROCK_FULL,
     }
 }
 
@@ -63,7 +64,7 @@ fn show(
 ) {
     let id = match card {
         CompileCard::Globe | CompileCard::GlobeFailed => "compile-globe",
-        CompileCard::Brush | CompileCard::BrushFailed => "compile-brush",
+        CompileCard::Brush | CompileCard::BrushFailed | CompileCard::RockFull => "compile-brush",
     };
     widgets::card_from(
         ctx,
@@ -131,7 +132,9 @@ pub(crate) fn globe(ctx: &egui::Context, state: &mut AppState, free: Rect) {
 /// the card of a held stroke. True if it shows.
 pub(super) fn brush(ctx: &egui::Context, state: &mut AppState, room: flyout::Room) -> bool {
     let card = match card(ctx, &mut state.globe) {
-        Some(card @ (CompileCard::Brush | CompileCard::BrushFailed)) => card,
+        Some(card @ (CompileCard::Brush | CompileCard::BrushFailed | CompileCard::RockFull)) => {
+            card
+        }
         _ => return false,
     };
     let rect = canvas_card_rect(state, room, size(ctx, card));

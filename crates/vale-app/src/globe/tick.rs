@@ -423,9 +423,10 @@ impl Globe {
                                 (self.world_km, self.world_seed, self.map.face_size());
                             active.ridge = line_of(&self.brush, km, seed, n, sample.radius);
                             active.layering = self.brush.strata_shape().and_then(|shape| {
-                                let lays = self.brush.lay_layers;
+                                let rock = self.strata_rock;
                                 let map = self.map.snapshot();
-                                let strata = Strata::new(map, shape, sample.radius, seed, lays)?;
+                                let strata = Strata::new(map, shape, sample.radius, seed, rock)?;
+                                let lays = strata.lays();
                                 Some(Layering {
                                     strata: Some(strata),
                                     lays,
@@ -440,7 +441,8 @@ impl Globe {
                             if self.brush.mode == Mode::Folds {
                                 let radius = sample.radius;
                                 let rain = self.world_rain;
-                                let spec = self.brush.folds_spec(radius, km, seed, rain);
+                                let rock = self.folds_rock;
+                                let spec = self.brush.folds_spec(radius, km, seed, rain, rock);
                                 // The heightmap holds the ground from before
                                 // the stroke.
                                 let ground = self.map.snapshot();

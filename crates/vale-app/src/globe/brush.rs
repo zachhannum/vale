@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::f64::consts::FRAC_PI_2;
 use std::time::Instant;
 
+use crate::rock_sets::{self, RockChoice, RockSetRef};
 use vale_terrain::{
     AbyssalHills, BASIN_DENSITY_KM, BasinSpec, CHANNEL_WIDTH_KM, CHANNEL_WIDTHS_KM, COMPRESS_CURVE,
     COMPRESS_CURVE_RANGE, COMPRESS_FEATHER_KM, COMPRESS_FEATHER_KM_RANGE, COMPRESS_TARGET_M,
@@ -18,11 +19,11 @@ use vale_terrain::{
     LAND_SHELF_NOISE_RANGE, LINE_SPACING, Land, Limits, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS,
     MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode, Momentum, MountainArea, MountainRock,
     MountainWater, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, ParticleSettings,
-    Plateau, Rain, RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM,
-    SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp, StampPlan,
-    StrataShape, TILT_ANGLE, TILT_ANGLE_RANGE, TILT_DIRECTION, TILT_EROSION, TILT_HEIGHT_M,
-    TILT_HEIGHT_RANGE, TRENCH_DIP_DEG, TRENCH_LINE_RADIUS, Taper, TaperCurve, TiltArea, Trench,
-    TrenchMargin, TrenchSide, talus_levels,
+    Plateau, Rain, RangeSpec, Ridge, RockSet, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS,
+    SCARP_WIDTH_KM, SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp,
+    StampPlan, StrataShape, TILT_ANGLE, TILT_ANGLE_RANGE, TILT_DIRECTION, TILT_EROSION,
+    TILT_HEIGHT_M, TILT_HEIGHT_RANGE, TRENCH_DIP_DEG, TRENCH_LINE_RADIUS, Taper, TaperCurve,
+    TiltArea, Trench, TrenchMargin, TrenchSide, talus_levels,
 };
 
 use super::PARTICLE_STEP_MYR;
@@ -535,8 +536,10 @@ pub struct BrushSettings {
     pub uplift_particles: bool,
     /// The range mode erodes with particles of water.
     pub range_particles: bool,
-    /// The uplift and range modes lay rock layers. If not, they keep the rock.
-    pub lay_layers: bool,
+    /// The Rock setting of the modes of `strata_shape`.
+    pub strata_rock: RockChoice,
+    /// The Rock setting of the folds mode.
+    pub folds_rock: RockSetRef,
     /// The height of the top of the plateau mode above the floor when the
     /// plateau forms, in meters.
     pub plateau_height_m: f64,
@@ -716,7 +719,8 @@ impl Default for BrushSettings {
             uplift_irregularity: 0.5,
             uplift_particles: false,
             range_particles: false,
-            lay_layers: true,
+            strata_rock: RockChoice::default(),
+            folds_rock: RockSetRef::default(),
             plateau_height_m: PLATEAU_HEIGHT_M,
             plateau_age_myr: PLATEAU_AGE_MYR,
             trench_depth_m: 2000.0,
@@ -1368,6 +1372,32 @@ impl BrushSettings {
         }
     }
 
+    /// The value of the Rock setting. If the project does not have its set, it
+    /// is the default of the mode. `None`: the mode has no Rock setting.
+    pub fn rock_choice(&self, project: &vale_store::Project) -> Option<RockChoice> {
+        match self.mode {
+            Mode::Folds => Some(RockChoice::Set(self.folds_rock.known(project))),
+            _ => (self.strata_shape()).map(|_| self.strata_rock.known(project)),
+        }
+    }
+
+    /// Changes the Rock setting of the mode.
+    pub fn set_rock_choice(&mut self, choice: RockChoice) {
+        match (self.mode, choice) {
+            (Mode::Folds, RockChoice::Set(set)) => self.folds_rock = set,
+            (Mode::Folds, _) => {}
+            _ => self.strata_rock = choice,
+        }
+    }
+
+    /// The choices of the Rock setting of the mode.
+    pub fn rock_choices(&self, project: &vale_store::Project) -> Vec<RockChoice> {
+        let others = [RockChoice::Keep, RockChoice::Automatic];
+        let others = others.into_iter().filter(|_| self.mode != Mode::Folds);
+        let sets = rock_sets::all(project).into_iter().map(RockChoice::Set);
+        others.chain(sets).collect()
+    }
+
     /// Whether the mode erodes with particles of water.
     pub fn has_particles(&self) -> bool {
         match self.mode {
@@ -1424,8 +1454,16 @@ impl BrushSettings {
     }
 
     /// The settings of a folds stroke with this brush radius, in radians.
-    /// `world_km` is the radius of the world.
-    pub fn folds_spec(&self, radius: f64, world_km: f64, seed: u32, rain: Rain) -> FoldsSpec {
+    /// `world_km` is the radius of the world, and `rock` has the layers of
+    /// `rock`.
+    pub fn folds_spec(
+        &self,
+        radius: f64,
+        world_km: f64,
+        seed: u32,
+        rain: Rain,
+        rock: RockSet,
+    ) -> FoldsSpec {
         FoldsSpec {
             radius,
             intensity: self.folds_intensity.clamp(0.0, 1.0),
@@ -1444,6 +1482,7 @@ impl BrushSettings {
                 width: self.folds_taper_width,
                 height: self.folds_taper_height,
             },
+            rock,
             seed,
             limits: self.limits(),
             rain,

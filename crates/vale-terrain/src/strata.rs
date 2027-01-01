@@ -17,7 +17,7 @@ use crate::heightmap::{Heightmap, Stamp, TILE_SIZE, hash, noise3, noise3x};
 use crate::line::{LinePlace, smoothstep, unit};
 use crate::math::{V3, angle, scale};
 use crate::range::{RangeLine, RangePlan};
-use crate::rock::{FoldPlace, LayerSet, RockMap, texel_past};
+use crate::rock::{FoldPlace, LayerSet, RockMap, RockSet, RockTypesFull, texel_past};
 
 type Key = (usize, usize, usize);
 
@@ -62,6 +62,13 @@ const CORE_SHIFT: f64 = 0.12;
 /// The lift of the layers at the outer edge of a sheet, in meters. At the
 /// inner edge it is 0.
 const SHEET_M: f64 = 1150.0;
+/// The lift of the core for a chosen set, as a part of the depth of its lowest
+/// layer. The lowest layer then comes to the surface only where the erosion is
+/// deep, and the layers above it show too.
+const SET_CORE: f64 = 0.6;
+/// The depth of the lowest automatic layer in meters. A thinner set gets a
+/// smaller lift of its sheets.
+const SHEET_SET_M: f64 = 2300.0;
 /// The change of the lift of a sheet along the range, in meters.
 const WAVE_M: f64 = 260.0;
 /// The sheets fade out if the ridges have less than this distance, in texels.
@@ -90,6 +97,50 @@ pub enum StrataShape {
     Belt,
 }
 
+/// What a stroke does to the rock layers.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum StrataRock {
+    /// It raises the layers that are there and lays none.
+    Keep,
+    /// It lays the layers of its shape. The seed changes them.
+    #[default]
+    Automatic,
+    /// It lays this set with no change.
+    Set(RockSet),
+}
+
+impl StrataRock {
+    fn layers(self, shape: StrataShape, seed: u32) -> LayerSet {
+        match self {
+            StrataRock::Keep => LayerSet::none(),
+            StrataRock::Automatic => automatic(shape, seed),
+            StrataRock::Set(set) => LayerSet::of(&set),
+        }
+    }
+
+    /// The lift of the core of a range in meters, and the part of the lift of
+    /// its sheets.
+    fn belt_lift(self) -> (f64, f64) {
+        let StrataRock::Set(set) = self else {
+            return (CORE_M, 1.0);
+        };
+        let (_, above) = set.layers().split_last().expect("a set has a layer");
+        let depth: f64 = above.iter().map(|layer| layer.thickness_m).sum();
+        let core = (SET_CORE * depth).min(CORE_M);
+        (core, (depth / SHEET_SET_M).min(1.0))
+    }
+
+    /// Makes room for the layers of a stroke, as `RockMap::make_room` does.
+    pub fn make_room(
+        self,
+        rock: &mut RockMap,
+        shape: StrataShape,
+        seed: u32,
+    ) -> Result<(), RockTypesFull> {
+        rock.make_room_for(&self.layers(shape, seed))
+    }
+}
+
 /// The rock of an open stroke.
 pub struct Strata {
     before: Heightmap,
@@ -101,6 +152,8 @@ pub struct Strata {
     line: Option<RangeLine>,
     old: RockMap,
     set: LayerSet,
+    /// The result of `StrataRock::belt_lift`.
+    belt_lift: (f64, f64),
     /// The rock with the uplift so far and with no erosion.
     rock: RockMap,
     means: HashMap<Key, MeanGround>,
@@ -154,48 +207,56 @@ fn alpine(height: f64) -> f64 {
     smoothstep(ALPINE_M[0], ALPINE_M[1], height)
 }
 
+/// The layers of a shape. High mountains have less contrast than a dome.
+fn automatic(shape: StrataShape, seed: u32) -> LayerSet {
+    let mut set = match shape {
+        StrataShape::Dome(_) => set(
+            &[
+                (420.0, 0.08),
+                (330.0, 0.95),
+                (620.0, 0.05),
+                (420.0, 0.9),
+                (520.0, 0.1),
+                (0.0, 0.48),
+            ],
+            seed,
+        ),
+        StrataShape::Belt => set(
+            &[
+                (380.0, 0.08),
+                (400.0, 0.92),
+                (620.0, 0.08),
+                (420.0, 0.92),
+                (480.0, 0.12),
+                (0.0, 0.62),
+            ],
+            seed,
+        ),
+    };
+    if let StrataShape::Dome(full) = shape {
+        let even = ALPINE_EVEN * alpine(full);
+        for (_, hard) in &mut set.layers {
+            *hard += even * (ALPINE_HARD - *hard);
+            *hard = (*hard * 20.0).round() / 20.0;
+        }
+    }
+    set
+}
+
 impl Strata {
-    /// Starts a stroke on the ground `before`. With `lay` false, the stroke
-    /// lays no layers. `None`: the ground has no rock layers.
+    /// Starts a stroke on the ground `before`. `None`: the ground has no rock
+    /// layers.
     pub fn new(
         before: Heightmap,
         shape: StrataShape,
         radius: f64,
         seed: u32,
-        lay: bool,
+        rock: StrataRock,
     ) -> Option<Strata> {
-        let old = before.rock()?.clone();
-        let mut set = match shape {
-            _ if !lay => LayerSet::none(),
-            StrataShape::Dome(_) => set(
-                &[
-                    (420.0, 0.08),
-                    (330.0, 0.95),
-                    (620.0, 0.05),
-                    (420.0, 0.9),
-                    (520.0, 0.1),
-                    (0.0, 0.48),
-                ],
-                seed,
-            ),
-            StrataShape::Belt => set(
-                &[
-                    (380.0, 0.08),
-                    (400.0, 0.92),
-                    (620.0, 0.08),
-                    (420.0, 0.92),
-                    (480.0, 0.12),
-                    (0.0, 0.62),
-                ],
-                seed,
-            ),
-        };
-        if let StrataShape::Dome(full) = shape {
-            let even = ALPINE_EVEN * alpine(full);
-            for (_, hard) in &mut set.layers {
-                *hard += even * (ALPINE_HARD - *hard);
-                *hard = (*hard * 20.0).round() / 20.0;
-            }
+        let mut old = before.rock()?.clone();
+        let set = rock.layers(shape, seed);
+        if old.make_room_for(&set).is_err() {
+            tracing::warn!("the list of the types of rock is full, so the stroke uses near types");
         }
         let mut raised = before.snapshot();
         raised.clear_changes();
@@ -208,6 +269,7 @@ impl Strata {
             before,
             old,
             set,
+            belt_lift: rock.belt_lift(),
             means: HashMap::new(),
             shape,
             seed,
@@ -445,7 +507,8 @@ impl Strata {
         let fine = smoothstep(SHEET_TEXELS[0], SHEET_TEXELS[1], texels);
         let [wave, ..] = noise(1.7 * spacing, 0x1b);
         let sheet = fine * along * SHEET_M * (1.0 - t) + WAVE_M * (0.6 * wave + 0.4 * b);
-        Some((ends * (CORE_M * core + sheet).max(0.0), part))
+        let (high, low) = self.belt_lift;
+        Some((ends * (high * core + low * sheet).max(0.0), part))
     }
 }
 

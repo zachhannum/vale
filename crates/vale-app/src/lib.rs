@@ -59,6 +59,7 @@ pub mod raster_values;
 pub mod recent_colors;
 pub mod region;
 pub mod resume;
+pub mod rock_sets;
 pub mod rule_edit;
 pub mod scale_bar;
 pub mod scatter;

@@ -35,6 +35,7 @@ use crate::globe::line::{DEFAULT_SMOOTHING, LineSettings};
 use crate::globe::snap;
 use crate::globe::sweep;
 use crate::globe::{Finish, Tool};
+use crate::rock_sets::{self, RockSetRef};
 use crate::session::{WorldFile, named_worlds};
 use crate::strip::{self, Slider};
 use crate::world;
@@ -78,6 +79,7 @@ pub mod ramp_editor;
 pub mod raster;
 pub mod readout;
 pub mod rock;
+pub mod rock_set;
 pub mod rules;
 pub mod selectable;
 pub mod stops;
@@ -493,8 +495,8 @@ impl From<FrameTab> for Panel {
 }
 
 /// A page of a panel. A raster layer has the pages of its style, a vector
-/// layer has the pages of its fields, and the Brush panel has the page of
-/// the taper.
+/// layer has the pages of its fields, and the Brush panel has the pages of
+/// the settings of a mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Ramps,
@@ -509,6 +511,10 @@ pub enum Page {
     Range,
     /// The rock layers of a height layer.
     Rock,
+    /// The sets of rock layers of the brush.
+    RockSets,
+    /// The set of the user with this ID.
+    RockSet(vale_store::Uuid),
     /// The field with this index.
     Field(usize),
     NewField,
@@ -576,6 +582,8 @@ pub struct PadState {
     pub page: Option<Page>,
     /// The page of a setting of the mode that the Brush panel shows.
     pub brush_page: Option<Page>,
+    /// The pages of the rock sets.
+    pub rock_set: rock_set::RockSetState,
     /// The page and the search of the Toolbox panel.
     pub toolbox: toolbox::ToolboxState,
     /// The texts of the open page of a field.
@@ -2631,6 +2639,9 @@ pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
     if panel == Panel::Layers && page != Some(Page::Ramps) {
         state.pad.style.ramp_list = list::ListState::default();
     }
+    if panel == Panel::Brush {
+        rock_set::leave(&mut state.pad.rock_set, page);
+    }
     if panel == Panel::Layers && !matches!(page, Some(Page::Field(_) | Page::NewField)) {
         state.pad.field = None;
     }
@@ -2642,6 +2653,12 @@ pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
         state.select(layer);
     }
     let name = name.as_deref().unwrap_or_default();
+    let set_name = match page {
+        Some(Page::RockSet(id)) => {
+            rock_sets::name(&state.doc.project, RockSetRef::User(id)).to_owned()
+        }
+        _ => String::new(),
+    };
     let (key, title, back): (&'static str, &str, Option<&str>) = match (panel, layer) {
         (Panel::Brush, _) if page == Some(Page::Taper) => {
             ("pad-taper", TAPER_PAGE, Some(panel_name(state, panel)))
@@ -2651,6 +2668,14 @@ pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
             panels::PROFILE,
             Some(panel_name(state, panel)),
         ),
+        (Panel::Brush, _) if page == Some(Page::RockSets) => (
+            "pad-rock-sets",
+            panels::ROCK,
+            Some(panel_name(state, panel)),
+        ),
+        (Panel::Brush, _) if matches!(page, Some(Page::RockSet(_))) => {
+            ("pad-rock-set", &set_name, Some(panels::ROCK))
+        }
         (Panel::Brush, _) => (panel.key(), panel_name(state, panel), None),
         (Panel::Layers, Some(_)) if page == Some(Page::Collections) => {
             ("pad-collections", collection::COLLECTIONS, Some(name))
@@ -2811,6 +2836,11 @@ pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
         _ => None,
     };
     let buttons = match (layer, page) {
+        (_, Some(page @ (Page::RockSets | Page::RockSet(_)))) => rock_set::buttons(state, page)
+            .map(|buttons| PageButtons {
+                buttons,
+                act: Box::new(move |state, name| rock_set::group(state, page, name)),
+            }),
         (Some(LayerRef::Vector(id)), None) => {
             let rule_buttons = rules::selection_buttons(state, id, rule_count);
             let rule_buttons = rule_buttons.map(|buttons| PageButtons {
@@ -2910,7 +2940,7 @@ pub(super) fn panel_title(
         None => {}
     }
     if back && panel == Panel::Brush {
-        state.pad.brush_page = None;
+        state.pad.brush_page = matches!(page, Some(Page::RockSet(_))).then_some(Page::RockSets);
     } else if back && page == Some(Page::Ramps) {
         let vector = matches!(layer, Some(LayerRef::Vector(_)));
         state.pad.page = Some(if vector { Page::Classify } else { Page::Stops });
@@ -3042,6 +3072,14 @@ pub(super) fn panel_body(
             ui.spacing_mut().item_spacing.y = 0.0;
             let units = state.doc.project.world.units;
             profile_rows(ui, controls, &mut state.globe.brush, units);
+        }
+        (Panel::Brush, _) if page == Some(Page::RockSets) => {
+            rock_set::sets_body(ui, state, controls);
+        }
+        (Panel::Brush, _) if matches!(page, Some(Page::RockSet(_))) => {
+            if let Some(Page::RockSet(id)) = page {
+                rock_set::set_body(ui, state, controls, id);
+            }
         }
         (Panel::Brush, _) => brush_body(ui, state, controls),
         (Panel::Snap, _) => snap_body(ui, state, controls),
@@ -3677,18 +3715,8 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         row(ui, controls, state, Slider::Uniformity);
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
-    if state.globe.lays_rock() {
-        let lay = &mut state.globe.brush.lay_layers;
-        let active = usize::from(*lay);
-        if let Some(index) = widgets::choice_row(
-            ui,
-            controls,
-            panels::ROCK,
-            &panels::ROCK_CHOICES,
-            Some(active),
-        ) {
-            *lay = index == 1;
-        }
+    if mode != Mode::Folds && state.globe.has_rock_setting() {
+        rock_set::open_row(ui, state, controls);
     }
     if mode == Mode::Folds {
         let brush = &mut state.globe.brush;
@@ -3711,6 +3739,7 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         ] {
             row(ui, controls, state, slider);
         }
+        rock_set::open_row(ui, state, controls);
         let value = match state.globe.brush.folds_taper {
             true => "On",
             false => "Off",
@@ -4555,12 +4584,18 @@ pub(super) fn brush_slider(
 
 /// The mode of the brush has a page of the Brush panel.
 fn has_brush_page(state: &AppState, page: Page) -> bool {
-    let mode = match page {
-        Page::Taper => Mode::Folds,
-        Page::Profile => Mode::Coastline,
-        _ => return false,
+    let brush = &state.globe.brush;
+    let own = match page {
+        Page::Taper => brush.mode == Mode::Folds,
+        Page::Profile => brush.mode == Mode::Coastline,
+        Page::RockSets => state.globe.has_rock_setting(),
+        Page::RockSet(id) => {
+            let set = RockSetRef::User(id);
+            state.globe.has_rock_setting() && set.known(&state.doc.project) == set
+        }
+        _ => false,
     };
-    brush_settings(state) && state.globe.brushing() && state.globe.brush.mode == mode
+    own && brush_settings(state) && state.globe.brushing()
 }
 
 /// The Profile page: the switch, the sides, the presets, the graph, and the

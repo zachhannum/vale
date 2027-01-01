@@ -164,3 +164,12 @@ pub(super) fn add_types<const N: usize>(
         }
     })
 }
+
+/// How many of the hardnesses are not in a table.
+pub(super) fn missing_types(types: &BTreeMap<u8, f64>, hardness: &[f64]) -> usize {
+    let new = |k: &usize| {
+        let same = |h: &f64| *h == hardness[*k];
+        !types.values().any(same) && !hardness[..*k].iter().any(same)
+    };
+    (0..hardness.len()).filter(new).count()
+}

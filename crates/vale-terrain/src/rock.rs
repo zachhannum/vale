@@ -18,6 +18,7 @@ mod erode;
 mod fold;
 mod lift;
 mod reader;
+mod set;
 mod source;
 mod stroke;
 mod tile;
@@ -27,6 +28,9 @@ use column::Column;
 pub(crate) use erode::{ErodeRock, rate};
 pub(crate) use fold::{FoldPlace, LayerSet};
 pub use reader::RockReader;
+pub use set::{
+    READY_ROCK_SETS, ROCK_LAYER_M, ROCK_SET_LAYERS, ReadyRockSet, RockLayer, RockSet, RockTypesFull,
+};
 use source::NEW_HARDNESS;
 pub(crate) use stroke::cell_ground;
 pub use stroke::{ROCK_LIFT_KM, RockRule};

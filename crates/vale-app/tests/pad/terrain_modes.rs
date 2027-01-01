@@ -1659,23 +1659,43 @@ fn the_particles_switch_of_the_uplift_and_range_modes_changes_their_settings() {
 }
 
 #[test]
-fn the_uplift_and_range_modes_have_the_rock_choice_on_rock_layers() {
+fn the_uplift_and_range_modes_have_the_rock_setting_on_rock_layers() {
+    use vale_app::rock_sets::{AUTOMATIC_ROCK, KEEP_ROCK, RockChoice, RockSetRef};
+    use vale_app::ui::pad::rock_set::{DELETE_SET, NEW_SET};
+    use vale_terrain::StrataRock;
     for board in [(1133.0, 744.0), BOARDS[0]] {
         for mode in ["Uplift", panels::RANGE] {
             let mut h = pad(board);
             choose_mode(&mut h, mode);
             tap(&mut h, "Brush settings");
-            assert!(row_of(&h, panels::ROCK_CHOICES[0]).is_none());
+            assert!(row_of(&h, panels::ROCK).is_none());
             let id = h.state().selected_raster().unwrap();
             assert_eq!(h.state_mut().set_rock_detail(id, Some(4)), Ok(true));
             h.run_steps(3);
-            assert!(h.state().globe.brush.lay_layers);
-            for (choice, lays) in panels::ROCK_CHOICES.into_iter().zip([false, true]) {
-                scroll_brush_to(&mut h, choice);
-                tap(&mut h, choice);
-                h.run_steps(3);
-                assert_eq!(h.state().globe.brush.lay_layers, lays, "{choice}");
+            let choice = |h: &Pad| h.state().globe.brush.strata_rock;
+            assert_eq!(choice(&h), RockChoice::Automatic);
+            scroll_brush_to(&mut h, panels::ROCK);
+            tap(&mut h, panels::ROCK);
+            tap(&mut h, KEEP_ROCK);
+            assert_eq!(choice(&h), RockChoice::Keep);
+            assert_eq!(h.state().globe.strata_rock, StrataRock::Keep);
+            for ready in &vale_terrain::READY_ROCK_SETS {
+                tap(&mut h, ready.name);
+                assert_eq!(h.state().globe.strata_rock, StrataRock::Set(ready.set));
             }
+            // The Folds mode keeps its own choice.
+            assert_eq!(h.state().globe.brush.folds_rock, RockSetRef::default());
+            screenshot::save(&mut h, &format!("pad-rock-choices-{mode}-{}", board.1));
+
+            // A set that is gone gives the default of the mode.
+            tap(&mut h, NEW_SET);
+            assert!(matches!(choice(&h), RockChoice::Set(RockSetRef::User(_))));
+            scroll_brush_to(&mut h, DELETE_SET);
+            tap(&mut h, DELETE_SET);
+            assert_eq!(h.state().globe.strata_rock, StrataRock::Automatic);
+            tap(&mut h, AUTOMATIC_ROCK);
+            assert_eq!(choice(&h), RockChoice::Automatic);
+            tap(&mut h, "Back to Brush");
             check_controls(&h, "the rock choice");
             screenshot::save(&mut h, &format!("pad-rock-choice-{mode}-{}", board.1));
         }
@@ -1753,6 +1773,191 @@ fn the_terrain_cell_has_the_folds_mode_and_its_settings() {
             assert!(control(&h, row).is_some(), "{row}");
         }
     }
+}
+
+/// Holds a row until it lifts, and moves it to another place.
+fn hold_drag(h: &mut Pad, from: Pos2, to: Pos2) {
+    let lifted = |h: &Pad| vale_app::ui::pad::list::lifted(&h.ctx);
+    touch(h, egui::TouchPhase::Start, from, None);
+    for _ in 0..200 {
+        h.step();
+        if lifted(h) {
+            break;
+        }
+    }
+    assert!(lifted(h), "no lift");
+    for i in 1..=6 {
+        touch(
+            h,
+            egui::TouchPhase::Move,
+            from.lerp(to, i as f32 / 6.0),
+            None,
+        );
+        h.step();
+    }
+    touch(h, egui::TouchPhase::End, to, None);
+    h.run_steps(3);
+}
+
+#[test]
+fn the_rock_setting_of_the_folds_mode_chooses_and_edits_a_set() {
+    use vale_app::rock_sets::RockSetRef;
+    use vale_app::ui::pad::rock_set::{
+        ADD_LAYER, DELETE_LAYER, DELETE_SET, HARDNESS, NEW_SET, SET_NAME, THICKNESS,
+    };
+    for board in [(1133.0, 744.0), BOARDS[0]] {
+        let mut h = pad(board);
+        choose_mode(&mut h, "Folds");
+        tap(&mut h, "Brush settings");
+        scroll_brush_to(&mut h, panels::ROCK);
+        tap(&mut h, panels::ROCK);
+        for ready in &vale_terrain::READY_ROCK_SETS {
+            tap(&mut h, ready.name);
+            let set = h.state().globe.brush.folds_rock;
+            assert_eq!(set, RockSetRef::Ready(ready.id));
+            assert!(h.state().globe.folds_rock == ready.set);
+        }
+        tap(&mut h, "Hard cap");
+        check_controls(&h, "the rock sets");
+        screenshot::save(&mut h, &format!("pad-rock-sets-{}", board.1));
+
+        // A new set is a copy of the chosen one.
+        tap(&mut h, NEW_SET);
+        let own = |h: &Pad| h.state().doc.project.rock_sets()[0].clone();
+        let layers = |h: &Pad| -> Vec<(f64, f64)> {
+            let set = own(h);
+            let layers = set.layers.iter();
+            layers.map(|l| (l.thickness_m, l.hardness)).collect()
+        };
+        assert_eq!(
+            h.state().globe.brush.folds_rock,
+            RockSetRef::User(own(&h).id)
+        );
+        assert_eq!(own(&h).name, "Hard cap 2");
+        assert_eq!(layers(&h), [(400.0, 1.0), (1000.0, 0.0)]);
+        type_value(&mut h, THICKNESS, "650");
+        type_value(&mut h, HARDNESS, "85");
+        assert_eq!(layers(&h), [(650.0, 0.85), (1000.0, 0.0)]);
+        scroll_brush_to(&mut h, ADD_LAYER);
+        tap(&mut h, ADD_LAYER);
+        assert_eq!(layers(&h), [(650.0, 0.85), (400.0, 0.1), (1000.0, 0.0)]);
+        check_controls(&h, "the form of a rock set");
+        screenshot::save(&mut h, &format!("pad-rock-set-{}", board.1));
+
+        // A hold lifts a layer to another place.
+        let [from, to] =
+            ["Rock layer 1", "Rock layer 2"].map(|name| control(&h, name).unwrap().center());
+        hold_drag(&mut h, from, to);
+        assert_eq!(layers(&h), [(400.0, 0.1), (650.0, 0.85), (1000.0, 0.0)]);
+        quick_tap(&mut h, "Rock layer 1");
+        type_value(&mut h, HARDNESS, "15");
+        assert_eq!(layers(&h)[0], (400.0, 0.15));
+        scroll_brush_to(&mut h, DELETE_LAYER);
+        tap(&mut h, DELETE_LAYER);
+        assert_eq!(layers(&h), [(650.0, 0.85), (1000.0, 0.0)]);
+        // The strokes get the layers of the form.
+        assert_eq!(h.state().globe.folds_rock.layers()[0].hardness, 0.85);
+
+        // The back button goes to the list, and then to the settings.
+        tap(&mut h, "Back to Rock");
+        assert!(control(&h, NEW_SET).is_some());
+        tap(&mut h, "Open Hard cap 2");
+        assert!(control(&h, SET_NAME).is_some());
+        scroll_brush_to(&mut h, DELETE_SET);
+        tap(&mut h, DELETE_SET);
+        assert!(h.state().doc.project.rock_sets().is_empty());
+        assert!(control(&h, NEW_SET).is_some());
+        assert!(h.state().globe.folds_rock == vale_terrain::RockSet::default());
+        tap(&mut h, "Back to Brush");
+        assert!(row_of(&h, "Brush skew").is_some());
+    }
+}
+
+/// Swipes a row of a list in the Brush panel.
+fn swipe_row(h: &mut Pad, name: &str, dx: f32) {
+    let row = control(h, name).unwrap_or_else(|| panic!("no row {name}"));
+    let from = row.center() - vec2(dx / 2.0, 0.0);
+    drag(h, from, from + vec2(dx, 0.0), None);
+}
+
+#[test]
+fn the_rock_lists_have_the_options_of_the_other_lists() {
+    use vale_app::ui::pad::list::{DESELECT_ALL, SELECT_ALL};
+    use vale_app::ui::pad::raster::DUPLICATE;
+    use vale_app::ui::pad::rock_set::{DELETE_LAYERS, DELETE_SETS};
+    use vale_app::ui::pad::widgets::RENAME;
+    let mut h = pad(BOARDS[0]);
+    choose_mode(&mut h, "Folds");
+    tap(&mut h, "Brush settings");
+    scroll_brush_to(&mut h, panels::ROCK);
+    tap(&mut h, panels::ROCK);
+    let names = |h: &Pad| -> Vec<String> {
+        let sets = h.state().doc.project.rock_sets().iter();
+        sets.map(|set| set.name.clone()).collect()
+    };
+
+    // A ready set has only Duplicate, and the chosen set stays.
+    swipe_row(&mut h, "Hard cap", -120.0);
+    assert!(control(&h, &format!("{RENAME} Hard cap")).is_none());
+    assert!(control(&h, "Delete Hard cap").is_none());
+    tap(&mut h, &format!("{DUPLICATE} Hard cap"));
+    swipe_row(&mut h, "Soft rock", -120.0);
+    tap(&mut h, &format!("{DUPLICATE} Soft rock"));
+    assert_eq!(names(&h), ["Hard cap 2", "Soft rock 2"]);
+    assert_eq!(h.state().globe.folds_rock, vale_terrain::RockSet::default());
+
+    // A name that another set has changes nothing.
+    for (text, name) in [("Mesa", "Mesa"), ("Ridges", "Mesa")] {
+        let row = names(&h)[0].clone();
+        swipe_row(&mut h, &row, -120.0);
+        screenshot::save(&mut h, "pad-rock-sets-swipe");
+        tap(&mut h, &format!("{RENAME} {row}"));
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(1);
+        h.event(egui::Event::Text(text.to_owned()));
+        h.run_steps(1);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert_eq!(names(&h)[0], name);
+    }
+
+    // A hold moves a set of the user, and not above the ready sets.
+    let [first, second, top] =
+        ["Mesa", "Soft rock 2", "Ridges"].map(|name| control(&h, name).unwrap().center());
+    hold_drag(&mut h, first, second);
+    assert_eq!(names(&h), ["Soft rock 2", "Mesa"]);
+    hold_drag(&mut h, second, top);
+    assert_eq!(names(&h), ["Mesa", "Soft rock 2"]);
+
+    // A ready set takes no selection.
+    swipe_row(&mut h, "Hard core", 120.0);
+    assert!(control(&h, DELETE_SETS).is_none());
+    swipe_row(&mut h, "Mesa", 120.0);
+    for name in [SELECT_ALL, DELETE_SETS, DESELECT_ALL] {
+        assert!(control(&h, name).is_some(), "{name}");
+    }
+    check_controls(&h, "the selected rock sets");
+    screenshot::save(&mut h, "pad-rock-sets-selected");
+    tap(&mut h, DELETE_SETS);
+    assert_eq!(names(&h), ["Soft rock 2"]);
+
+    // The layers of a set have the same options. A set keeps one layer.
+    tap(&mut h, "Open Soft rock 2");
+    let count = |h: &Pad| h.state().doc.project.rock_sets()[0].layers.len();
+    for _ in 0..2 {
+        swipe_row(&mut h, "Rock layer 1", -120.0);
+        tap(&mut h, &format!("{DUPLICATE} Rock layer 1"));
+    }
+    assert_eq!(count(&h), 3);
+    swipe_row(&mut h, "Rock layer 1", 120.0);
+    tap(&mut h, SELECT_ALL);
+    assert!(control(&h, DELETE_LAYERS).is_none());
+    tap(&mut h, DESELECT_ALL);
+    for name in ["Rock layer 1", "Rock layer 3"] {
+        swipe_row(&mut h, name, 120.0);
+    }
+    tap(&mut h, DELETE_LAYERS);
+    assert_eq!(count(&h), 1);
 }
 
 #[test]
