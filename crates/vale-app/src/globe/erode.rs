@@ -195,6 +195,8 @@ struct Work {
 
 /// The ground and the steps of an erode stroke, for its fine pass.
 struct Fine {
+    /// The ground from before the stroke.
+    before: Heightmap,
     /// The ground from before the stroke, with the steps before `sum`.
     map: Heightmap,
     /// The sum of the last steps. They have the same cells.
@@ -215,6 +217,7 @@ impl Fine {
             _ => None,
         };
         Fine {
+            before: map.snapshot(),
             map,
             sum: None,
             steps: FineErosion::default(),
@@ -597,9 +600,13 @@ impl Work {
         lift: Lift,
         settings: StepSettings,
     ) -> ErodeStep {
+        // The fine pass of the particles counts the time and not the rate.
+        let time = settings
+            .particles
+            .map(|brush| brush.runs as f64 * f64::from(brush.settings.time));
         let step = step(&mut self.erosion, brushes, rate, lift, settings);
         if let Some(fine) = &mut self.fine {
-            fine.push(brushes, rate, &step);
+            fine.push(brushes, time.unwrap_or(rate), &step);
         }
         step
     }
@@ -628,22 +635,23 @@ impl Work {
             erosion.set_rock(None);
             erosion.end_water();
         }
-        // The cells of a stroke with particles are already small.
-        if settings.particles.is_some() {
-            return;
-        }
         let face_size = fine.map.face_size();
-        let parts = fine.steps.parts(fine.cell, face_size);
-        if parts.is_empty() {
+        let (parts, tiles) = match settings.particles {
+            Some(brush) => {
+                let tiles = fine.steps.tiles(fine.cell, face_size, brush.world_km);
+                (Vec::new(), tiles)
+            }
+            None => (fine.steps.parts(fine.cell, face_size), Vec::new()),
+        };
+        if parts.is_empty() && tiles.is_empty() {
             return;
         }
         fine.settle();
         let global = fine.global.as_ref();
         let global = global.map(|global| OuterFlow::global(global, face_size));
         let outer = self.outer.as_ref().or(global.as_ref());
-        for part in &parts {
-            let _span = tracing::info_span!("erode.fine", cells = part.window().cells).entered();
-            let heights = WindowHeights::new(&fine.map, part.window());
+        let erosion = |map: &Heightmap, window: Window| {
+            let heights = WindowHeights::new(map, window);
             let mut erosion = match outer {
                 Some(outer) => Erosion::window_in(&heights, outer),
                 None => Erosion::window_alone(&heights),
@@ -654,7 +662,23 @@ impl Work {
             erosion.set_branching(settings.branching.0, settings.branching.1);
             erosion.set_deposition(settings.deposition);
             erosion.set_rock(settings.rock.clone());
-            let step = erosion.fine(part);
+            erosion.set_water_device(settings.water.clone());
+            erosion
+        };
+        for tile in &tiles {
+            let brush = settings.particles.as_ref().expect("the particles");
+            let window = tile.window();
+            let _span = tracing::info_span!("erode.fine", cells = window.cells).entered();
+            let before = WindowHeights::new(&fine.before, window);
+            let step = erosion(&fine.map, window).fine_tile(tile, &before, brush);
+            fine.map.erode(&step);
+            if !send(step) {
+                return;
+            }
+        }
+        for part in &parts {
+            let _span = tracing::info_span!("erode.fine", cells = part.window().cells).entered();
+            let step = erosion(&fine.map, part.window()).fine(part);
             fine.map.erode(&step);
             if !send(step) {
                 return;
@@ -699,7 +723,8 @@ fn work(jobs: mpsc::Receiver<Job>, done: mpsc::Sender<Done>, newest: &AtomicU64)
             Job::Fine(stroke, settings) => {
                 if let Some((_, work)) = work.as_mut().filter(|(id, _)| *id == stroke) {
                     work.refine(settings, |step| {
-                        done.send(Done::Step(stroke, Arc::new(step), false)).is_ok()
+                        newest.load(Ordering::Relaxed) == stroke
+                            && done.send(Done::Step(stroke, Arc::new(step), false)).is_ok()
                     });
                 }
                 if done.send(Done::End(stroke)).is_err() {
@@ -1636,6 +1661,54 @@ mod tests {
         assert!(on_rock[0].drops() != now[0].drops());
         // The cells of a small brush are texels, so it has no fine pass.
         let (cell, steps) = run(60.0, true, None);
+        assert_eq!((cell, steps.len()), (1, 0));
+    }
+
+    #[test]
+    fn a_large_stroke_with_particles_has_a_fine_pass_on_each_worker() {
+        let n = 2048;
+        let map = hill_of(n);
+        let center = lonlat_to_dir(0.0, 0.0);
+        let particles = ParticleBrush {
+            settings: vale_terrain::ParticleSettings::default(),
+            // A texel is 1.2 km wide.
+            world_km: 1564.0,
+            runs: 1,
+        };
+        let run = |radius_texels: f64, sync: bool| {
+            let radius = radius_texels * FRAC_PI_2 / n as f64;
+            let window = particle_window(center, radius, n, particles.world_km);
+            let mut eroder = Eroder::new(sync);
+            let ground = Ground::Nested {
+                heights: WindowHeights::new(&map, window),
+                view: None,
+                global: CoarseHeights::new(&map),
+            };
+            eroder.begin_fine(ground, map.snapshot());
+            eroder.set_particles(Some(particles));
+            let brush = ErodeBrush {
+                center,
+                radius,
+                hardness: 0.5,
+                flow: 1.0,
+            };
+            eroder.request(vec![brush], 4.0, Lift::None, Limits::default());
+            wait(&mut eroder);
+            eroder.request_fine(Limits::default());
+            let fine = rising_steps(&mut eroder);
+            (window.cell, fine)
+        };
+        let [(cell, now), (_, later)] = [true, false].map(|sync| run(400.0, sync));
+        assert!(cell > 1 && !now.is_empty() && now.len() == later.len());
+        assert!(now.iter().any(|step| !step.is_empty()));
+        for (now, later) in now.iter().zip(&later) {
+            let ErodeGrid::Window(window) = now.grid() else {
+                panic!("the fine pass has no window");
+            };
+            assert_eq!(window.cell, 1);
+            assert!(now.drops() == later.drops() && now.rises() == later.rises());
+        }
+        let (cell, steps) = run(60.0, true);
         assert_eq!((cell, steps.len()), (1, 0));
     }
 
