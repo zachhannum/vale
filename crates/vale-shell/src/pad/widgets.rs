@@ -88,8 +88,11 @@ pub fn begin_groups(ui: &egui::Ui) {
 }
 
 /// Adds a row to the groups, if `begin_groups` collects the rows of its
-/// layer.
+/// layer and the row shows.
 pub fn note_row(ui: &egui::Ui, rect: Rect) {
+    if !ui.is_visible() {
+        return;
+    }
     ui.ctx().data_mut(|d| {
         let groups = d.get_temp_mut_or_default::<Groups>(groups_id());
         if groups.layer == Some(ui.layer_id()) {

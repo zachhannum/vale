@@ -6,6 +6,7 @@ mod desk {
     mod compile_cards;
     mod docking;
     mod frame;
+    mod frame_editors;
     mod geometry;
     mod keys;
     mod layers;

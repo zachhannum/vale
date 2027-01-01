@@ -14,9 +14,9 @@ use vale_shell::pad::widgets::Controls;
 
 use super::docks::{PanelId, Side};
 use super::geometry::{MARGIN, Rects};
-use crate::ui::AppState;
 use crate::ui::pad::raster::{self, CardRoom};
 use crate::ui::pad::{self, Head, Panel, color_page, widgets};
+use crate::ui::{AppState, Workspace};
 
 /// The corner radius of the card of the attributes.
 const CARD_RADIUS: f32 = 8.0;
@@ -115,7 +115,10 @@ pub fn body(ui: &mut egui::Ui, state: &mut AppState, panel: PanelId, rect: Rect,
             pad_panel(&mut child, state, Panel::Layers, strip);
         }
         PanelId::Pages => super::atlas::pages_panel(&mut child, state),
-        PanelId::Frame => super::atlas::frame_panel(&mut child, state),
+        PanelId::Frame => {
+            let rect = with_rail(state, rect);
+            super::atlas::frame_panel(&mut child, state, rect, strip);
+        }
         PanelId::Tool => pad_panel(&mut child, state, Panel::Brush, strip),
         PanelId::Attributes => attributes(&mut child, state, strip),
         PanelId::Table => super::table_dock::body(&mut child, state),
@@ -180,9 +183,29 @@ pub fn folds(state: &AppState, panel: PanelId) -> bool {
 /// A panel of the iPad layout: the buttons of its header in the tab strip,
 /// the back row of a page, the rows that do not scroll, and the body.
 fn pad_panel(ui: &mut egui::Ui, state: &mut AppState, panel: Panel, strip: Rect) {
+    pad_panel_in(ui, state, panel, Some(strip));
+}
+
+/// A panel of the iPad layout, as [`pad_panel`]. With no `strip`, the
+/// buttons of the header of a page with no back row have a row of their
+/// own at the top, if the page has any.
+pub(super) fn pad_panel_in(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    panel: Panel,
+    strip: Option<Rect>,
+) {
     let mut controls = take_controls(ui, state);
     let mut head = state.head(panel);
-    strip_buttons(ui, state, &mut controls, &mut head, strip);
+    match strip {
+        Some(strip) => strip_buttons(ui, state, &mut controls, &mut head, strip),
+        None if head.back.is_none() && has_buttons(state, &head) => {
+            let size = vec2(ui.available_width(), BACK_ROW);
+            let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+            strip_buttons(ui, state, &mut controls, &mut head, row);
+        }
+        None => {}
+    }
     if head.back.is_some() {
         back_row(ui, state, &mut controls, &mut head);
     }
@@ -194,6 +217,11 @@ fn pad_panel(ui: &mut egui::Ui, state: &mut AppState, panel: Panel, strip: Rect)
             cards(ui, |ui| state.body(ui, &mut controls, &mut head))
         });
     state.desk.panels.controls = controls;
+}
+
+/// True if the header of the page of `head` has a button.
+fn has_buttons(state: &AppState, head: &Head) -> bool {
+    head.action.is_some() || head.buttons.is_some() || pad::has_collections_button(state, head)
 }
 
 /// The buttons of the header of an iPad panel, from the right end of the
@@ -292,10 +320,15 @@ pub fn overlays(ctx: &egui::Context, state: &mut AppState, rects: &Rects) {
         fold: None,
         beside: true,
     };
-    raster::band_card(ctx, state, &mut controls, &room);
-    color_page::frame(ctx, state);
-    raster::reset_card(ctx, state, &mut controls, &room);
-    raster::ramp_card(ctx, state, &mut controls, &room, None);
+    if state.workspace == Workspace::Atlas {
+        pad::atlas::raster_cards(ctx, state, &mut controls, &room);
+        color_page::frame(ctx, state);
+    } else {
+        raster::band_card(ctx, state, &mut controls, &room);
+        color_page::frame(ctx, state);
+        raster::reset_card(ctx, state, &mut controls, &room);
+        raster::ramp_card(ctx, state, &mut controls, &room, None);
+    }
     state.pad.add_rect = None;
     match state.pad.add_button {
         Some(button) if state.pad.add => add_menu(ctx, state, &mut controls, rects, button),
