@@ -20,7 +20,7 @@ use crate::erode::{ErodeGrid, ErodeStep};
 use crate::flow::{ChannelMap, ChannelWindow, CoarseHeights, WINDOW_CELLS, Window};
 use crate::heightmap::{
     Blur, Inlet, InletKind, Limits, Mode, ShoreField, ShoreTile, Stamp, StampPlan, TILE_SIZE,
-    TexelRect, grain_axis, inlet_curves, inlet_ring, irregularity_of, mode_octaves, noise_relief,
+    TexelRect, grain_axis, inlet_curves, inlet_ring, noise_relief, stamp_octaves,
 };
 use crate::hotspot::HotspotPlan;
 use crate::land::{LAND_FIELD_FLOATS, LandPlan};
@@ -166,8 +166,10 @@ struct FaceStamp {
     /// The level of 0 m for the relief of the noise mode. It can be out of
     /// the range.
     relief_base: f32,
-    /// The irregularity of the uplift mode, from 0 to 1.
+    /// The irregularity of the outline, from 0 to 1.
     irregularity: f32,
+    outline_seed: u32,
+    pad: [u32; 3],
 }
 
 impl FaceStamp {
@@ -208,7 +210,7 @@ impl FaceStamp {
             ridged: u32::from(stamp.ridged) * (1 + u32::from(stamp.invert)),
             relief: stamp.relief.clamp(0.0, 1.0) as f32,
             relief_span: noise_relief(plan.elevation).1 as f32,
-            octaves: mode_octaves(stamp.mode, stamp.scale, size as usize),
+            octaves: stamp_octaves(stamp, size as usize),
             lower: stamp.lower as f32,
             grain_axis: grain_axis(stamp).map_or([0.0; 3], |a| a.map(|c| c as f32)),
             grain: if grain_axis(stamp).is_some() {
@@ -226,7 +228,9 @@ impl FaceStamp {
             inlet_reach: stamp.inlet.reach as f32,
             inlet_rings: rings,
             relief_base: noise_relief(plan.elevation).0 as f32,
-            irregularity: irregularity_of(stamp.irregularity) as f32,
+            irregularity: stamp.irregularity.amount() as f32,
+            outline_seed: stamp.irregularity.seed,
+            pad: [0; 3],
         }
     }
 }

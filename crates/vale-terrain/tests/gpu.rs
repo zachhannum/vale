@@ -294,7 +294,7 @@ fn stamp(center: V3, radius: f64, hardness: f64, mode: Mode) -> Stamp {
         channel: vale_terrain::ChannelShape::default(),
         invert: false,
         inlet: vale_terrain::Inlet::default(),
-        irregularity: 0.0,
+        irregularity: Default::default(),
         profile: None,
         limits: Limits::default(),
     }
@@ -2830,7 +2830,7 @@ fn gpu_coastline_profile_matches_cpu() {
             run(
                 &mut plain,
                 &[Stamp {
-                    irregularity: 0.0,
+                    irregularity: Default::default(),
                     profile: None,
                     ..stamp
                 }; 6],
@@ -2974,7 +2974,7 @@ fn without_inlets(map: &Heightmap, stamp: &Stamp) -> Vec<u16> {
     let mut map = map.snapshot();
     map.stamp(&Stamp {
         inlet: Inlet::default(),
-        irregularity: 0.0,
+        irregularity: Default::default(),
         profile: None,
         ..*stamp
     });
@@ -3150,7 +3150,10 @@ fn gpu_uplift_matches_cpu() {
                 let before = levels(&cpu);
                 let stamp = Stamp {
                     mode: Mode::Uplift,
-                    irregularity,
+                    irregularity: vale_terrain::Irregularity {
+                        amount: irregularity,
+                        seed: 11,
+                    },
                     ..noise(lonlat_to_dir(lon, lat), radius, 0.3, false, relief)
                 };
                 let difference = run(&mut cpu, &[stamp]).difference;
@@ -3161,6 +3164,80 @@ fn gpu_uplift_matches_cpu() {
                      irregularity {irregularity}: {difference}"
                 );
             }
+        }
+    }
+}
+
+/// An irregular stamp of each mode that has an outline but no other noise.
+fn irregular(mode: Mode, center: V3, radius: f64, hardness: f64, amount: f64) -> Stamp {
+    let (level, strength, flow) = match mode {
+        Mode::Terrace => (1500, 0.0, 0.3),
+        Mode::Paint => (50_000, 0.8, 0.5),
+        Mode::Flatten => (30_000, 0.0, 0.3),
+        _ => (0, 2000.0, 0.5),
+    };
+    Stamp {
+        mode,
+        level,
+        strength,
+        flow,
+        irregularity: vale_terrain::Irregularity { amount, seed: 11 },
+        ..noise(center, radius, hardness, false, 1.0)
+    }
+}
+
+/// The edge of a hard irregular stamp is 2 texels wide, so a small difference
+/// of the place on a 32-bit device can move a level by 2.
+const IRREGULAR_TOLERANCE: u16 = 2;
+
+const OUTLINE_MODES: [Mode; 5] = [
+    Mode::Raise,
+    Mode::Lower,
+    Mode::Flatten,
+    Mode::Terrace,
+    Mode::Paint,
+];
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_irregular_stamp_matches_cpu() {
+    for mode in OUTLINE_MODES {
+        for (place, lon, lat) in WARP_PLACES {
+            for (n, radius) in [(1024, 0.01), (256, 0.06), (256, 0.3)] {
+                for (hardness, amount) in [(0.3, 0.1), (0.3, 1.0), (0.8, 0.5), (1.0, 1.0)] {
+                    let mut cpu = smooth_ground(n);
+                    let before = levels(&cpu);
+                    let stamp = irregular(mode, lonlat_to_dir(lon, lat), radius, hardness, amount);
+                    let difference = run(&mut cpu, &[stamp]).difference;
+                    assert!(levels(&cpu) != before, "{mode:?} at the {place}");
+                    assert!(
+                        difference <= IRREGULAR_TOLERANCE,
+                        "{mode:?} at the {place}, radius {radius}, hardness {hardness}, \
+                         irregularity {amount}: {difference}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn gpu_irregular_stroke_matches_cpu() {
+    for mode in OUTLINE_MODES {
+        for hardness in [0.3, 1.0] {
+            let stamps: Vec<_> = (0..40)
+                .map(|i| lonlat_to_dir(35.0 + 0.5 * f64::from(i), 12.0))
+                .map(|center| irregular(mode, center, 0.07, hardness, 1.0))
+                .collect();
+            let mut cpu = smooth_ground(256);
+            let before = levels(&cpu);
+            let difference = run(&mut cpu, &stamps).difference;
+            assert!(changes(&before, &levels(&cpu)) > 300, "{mode:?}");
+            assert!(
+                difference <= NOISE_STROKE_TOLERANCE,
+                "{mode:?}, hardness {hardness}: {difference}"
+            );
         }
     }
 }

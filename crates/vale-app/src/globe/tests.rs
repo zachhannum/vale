@@ -378,7 +378,7 @@ fn a_seamounts_stroke_has_one_step_at_a_time_and_one_step_after_the_pen_up() {
             channel: Default::default(),
             invert: false,
             inlet: Default::default(),
-            irregularity: 0.0,
+            irregularity: Default::default(),
             profile: None,
             limits: Default::default(),
         })

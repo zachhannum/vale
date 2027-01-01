@@ -479,6 +479,64 @@ fn manual_pictures_of_a_held_tilt() {
     }
 }
 
+/// Pictures of the area brushes with an irregular edge, for a person to look
+/// at. Each picture has two strokes at one place of the globe, one above the
+/// other. The seed of the world changes both edges.
+#[test]
+#[ignore = "manual"]
+fn manual_pictures_of_irregular_areas() {
+    use vale_app::globe::view::GlobeView;
+    use vale_app::headless;
+    use vale_terrain::Elevation;
+    let setup = egui_kittest::wgpu::default_wgpu_setup();
+    let mut h = headless::ui_harness(state(), (1100.0, 900.0), 1.0, setup);
+    h.set_render_every_step(true);
+    h.state_mut().add_height();
+    h.state_mut().globe.tool = Tool::Brush;
+    h.state_mut().globe.view = GlobeView {
+        zoom: 5.0,
+        ..GlobeView::centered(0.0, 0.0)
+    };
+    for (mode, name, ground) in [
+        (Mode::Mountains, "mountains", 150.0),
+        (Mode::Island, "island", -3000.0),
+        (Mode::Basin, "basin", 150.0),
+        (Mode::Tilt, "tilt", 150.0),
+        (Mode::Compress, "compress", 2500.0),
+    ] {
+        let globe = &mut h.state_mut().globe;
+        globe.map.fill(Elevation::default().level(ground));
+        globe.brush.mode = mode;
+        if mode == Mode::Compress {
+            globe.brush.compress_target_m = 800.0;
+        }
+        for seed in 1..=3 {
+            h.state_mut().doc.project.world.seed = seed;
+            for irregularity in [0.0, 0.5, 1.0] {
+                let brush = &mut h.state_mut().globe.brush;
+                *brush.irregularity_mut().expect("an area brush") = irregularity;
+                h.run_steps(4);
+                for y in [2.6, -2.6] {
+                    let place = |i: i32| {
+                        let x = f64::from(i) * 0.25;
+                        (x, y + 0.8 * (0.9 * x).sin())
+                    };
+                    pen_places(&mut h, (-16..=16).map(place));
+                }
+                for _ in 0..400 {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    h.step();
+                }
+                let percent = (irregularity * 100.0) as u32;
+                let name = format!("area-{name}-{seed}-{percent}");
+                crate::screenshot::save(&mut h, &name);
+                h.state_mut().globe.discard_held();
+                h.run_steps(4);
+            }
+        }
+    }
+}
+
 #[test]
 fn brush_settings_and_b_open_the_tool_panel() {
     let mut h = desk();

@@ -65,6 +65,7 @@ impl Heightmap {
                 scale,
                 relief,
                 inlet,
+                irregularity: outline_of(&Stamp { radius, ..*stamp }, self.n),
                 ..*stamp
             },
             rects,
@@ -224,7 +225,9 @@ impl Heightmap {
             let (lines, bin) = lines(x, y, p, false)?;
             Some(lines.lowered(bin, p, old, rate, &cut))
         };
-        let octaves = mode_octaves(stamp.mode, stamp.scale, self.n);
+        let octaves = stamp_octaves(stamp, self.n);
+        // The uplift mode has its outline in its rate.
+        let irregular = stamp.mode != Mode::Uplift && stamp.irregularity.amount > 0.0;
         let (relief_base, relief_span) = noise_relief(elevation);
         // The ridge height at a texel. The window comes first. With no
         // channel map, no river is near, so the ridge has its full height.
@@ -298,16 +301,25 @@ impl Heightmap {
                     let fv = self.flat[y];
                     for x in rect.x0.max(tx * t)..rect.x1.min((tx + 1) * t) {
                         let fu = self.flat[x];
-                        let Some(amount) = falloff.texel(x, y, &self.flat) else {
+                        let Some(mut amount) = falloff.texel(x, y, &self.flat) else {
                             continue;
                         };
+                        if irregular {
+                            let p = face_dir(face, fu, fv);
+                            let by = stamp.irregularity;
+                            let bend = outline_bend(p, stamp.radius, by, octaves);
+                            amount = stamp.flow * outline_weight(p, stamp, bend, self.n);
+                        }
                         let offset = (y - ty * t) * t + (x - tx * t);
                         let old_level = texels.get(offset, base);
                         let old = f64::from(old_level);
                         let new = match stamp.mode {
-                            Mode::Uplift if stamp.relief > 0.0 || stamp.irregularity > 0.0 => {
+                            Mode::Uplift
+                                if stamp.relief > 0.0 || stamp.irregularity.amount > 0.0 =>
+                            {
                                 let p = face_dir(face, fu, fv);
-                                let rate = UpliftRate::new(p, stamp, octaves).at(p, stamp);
+                                let rate =
+                                    UpliftRate::new(p, stamp, octaves).at(p, stamp, face_size);
                                 old + amount * stamp.strength * rate
                             }
                             Mode::Raise | Mode::Uplift => old + amount * stamp.strength,

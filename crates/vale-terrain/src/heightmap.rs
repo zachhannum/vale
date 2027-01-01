@@ -40,21 +40,21 @@ mod storage;
 pub(crate) use blur::Blur;
 pub use noise::{
     COAST_DETAIL, COAST_GAIN, COAST_OCTAVES, NOISE_OCTAVES, NOISE_RELIEF_M, SHAPE_BEND,
-    talus_levels, uplift_shape,
+    stamp_shape, talus_levels,
 };
 use noise::{
     COVERAGE_BAND, COVERAGE_REACH, COVERAGE_SAMPLES, SMALL_BRUSH, SMALL_BRUSH_SAMPLES, lines_at,
-    push_offset, texel_index, warp_offset,
+    outline_of, push_offset, texel_index, warp_offset,
 };
 pub(crate) use noise::{
-    UpliftRate, brush_rect, coast_gain, coast_noise, coast_step, coast_target, falloff, floor,
-    fractal, hash, inlet_curves, mode_octaves, noise_relief, noise3, noise3x, shape_level,
-    terrace_level,
+    UPLIFT_OCTAVES, UpliftRate, brush_rect, coast_gain, coast_noise, coast_step, coast_target,
+    falloff, floor, fractal, hash, inlet_curves, mode_octaves, noise_relief, noise3, noise3x,
+    outline_bend, outline_weight, shape_level, stamp_octaves, terrace_level,
 };
 #[cfg(test)]
 use noise::{WARP_MARGIN, noise_octaves};
 #[cfg(feature = "gpu")]
-pub(crate) use noise::{grain_axis, inlet_ring, irregularity_of};
+pub(crate) use noise::{grain_axis, inlet_ring};
 #[cfg(feature = "gpu")]
 pub(crate) use shore::ShoreTile;
 pub(crate) use shore::{Shore, ShoreField};
@@ -199,6 +199,16 @@ pub enum Mode {
     Coastline,
 }
 
+impl Mode {
+    /// Whether a stamp of the mode can have an irregular outline.
+    pub fn has_outline(self) -> bool {
+        matches!(
+            self,
+            Mode::Raise | Mode::Lower | Mode::Flatten | Mode::Paint | Mode::Terrace | Mode::Uplift
+        )
+    }
+}
+
 /// The elevation limits of a stamp, in 16-bit steps. A stamp changes only
 /// the texels from the floor to the ceiling, and it does not move them past
 /// a limit. A texel below the floor or above the ceiling does not change.
@@ -246,6 +256,23 @@ impl Limits {
         let down = high - f64::from(self.floor);
         let up = f64::from(self.ceiling) - low;
         (down.min(up) * 0.25).floor()
+    }
+}
+
+/// How the outline of a stroke differs from the outline of the brush circle.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Irregularity {
+    /// The size of the spurs and the bays, from 0 to 1. At 0, the outline is
+    /// the circle.
+    pub amount: f64,
+    /// The seed of the noise. Each stroke has its own.
+    pub seed: u32,
+}
+
+impl Irregularity {
+    /// The amount in its limits.
+    pub(crate) fn amount(self) -> f64 {
+        self.amount.clamp(0.0, 1.0)
     }
 }
 
@@ -300,9 +327,8 @@ pub struct Stamp {
     /// `COAST_DETAIL`, or 0 for `COAST_GAIN`. In the uplift mode, the largest
     /// change of the rate of the uplift, as a part of the rate.
     pub relief: f64,
-    /// How far the outline of the uplift mode goes in from the brush circle,
-    /// from 0 to 1. At 0, the outline is the circle.
-    pub irregularity: f64,
+    /// The outline of a mode that `Mode::has_outline`.
+    pub irregularity: Irregularity,
     /// The grain of the noise mode. The features of the noise are `1 + grain`
     /// times longer along the great circle of `motion` than across it. With
     /// zero grain or zero motion, the noise has no direction.

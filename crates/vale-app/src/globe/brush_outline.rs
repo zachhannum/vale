@@ -1,7 +1,7 @@
-//! The outline of the ground that an irregular Uplift brush raises.
+//! The outline of the ground that a brush with an irregular outline changes.
 
 use eframe::egui::Pos2;
-use vale_terrain::{Mode, Stamp, uplift_shape};
+use vale_terrain::{Stamp, stamp_shape};
 
 use super::Globe;
 use super::brush::{BrushSettings, FIXED_FLOW, Sample, Stroke, set_world};
@@ -11,11 +11,11 @@ use crate::mask::trace::trace;
 /// The samples along one side of the grid over the brush circle.
 const SIDE: usize = 65;
 
-/// The outline goes where the uplift has this part of its full strength. The
-/// ground outside it rises too little to see.
+/// The outline goes where the brush has this part of its full effect. The
+/// ground outside it changes too little to see.
 const EDGE: f32 = 0.05;
 
-/// The rings around the ground that `stamp` raises. A stamp on some places
+/// The rings around the ground that `stamp` changes. A stamp on some places
 /// has more than one ring.
 fn rings(stamp: &Stamp, face_size: usize) -> Vec<Vec<V3>> {
     let c = stamp.center;
@@ -42,7 +42,7 @@ fn rings(stamp: &Stamp, face_size: usize) -> Vec<Vec<V3>> {
     let grid: Vec<f32> = (0..SIDE * SIDE)
         .map(|i| {
             let p = dir((i % SIDE) as f64 + 0.5, (i / SIDE) as f64 + 0.5);
-            uplift_shape(p, stamp, face_size) as f32
+            stamp_shape(p, stamp, face_size) as f32
         })
         .collect();
     let rings = trace(&grid, SIDE, SIDE, EDGE, f32::INFINITY);
@@ -57,6 +57,7 @@ fn tap(
     radius: f64,
     face_size: usize,
     world: (f64, u32),
+    outline_seed: u32,
 ) -> Option<Stamp> {
     let sample = Sample {
         dir: Some(dir),
@@ -67,21 +68,36 @@ fn tap(
     Stroke::default().add_sample(brush, face_size, sample, |_| 0, &mut stamps);
     let mut stamp = stamps.pop()?;
     set_world(&mut stamp, brush, face_size, world.0, world.1);
+    stamp.irregularity.seed = outline_seed;
     Some(stamp)
 }
 
 impl Globe {
-    /// The lines on screen around the ground that an irregular Uplift brush
-    /// raises at the screen position `pos`. `None`: the brush is a circle.
-    pub fn uplift_outline(&self, pos: Pos2) -> Option<Vec<Vec<Pos2>>> {
-        if self.brush.mode != Mode::Uplift || self.brush.uplift_irregularity <= 0.0 {
+    /// The seed of the outline of the stroke that the pen paints, or of the
+    /// next stroke. Each stroke has its own.
+    pub(super) fn outline_seed(&self) -> u32 {
+        self.world_seed ^ self.outlines.wrapping_mul(0x9e37_79b9)
+    }
+
+    /// The lines on screen around the ground that a brush with an irregular
+    /// outline changes at the screen position `pos`. `None`: the brush is a
+    /// circle, or it paints an area.
+    pub fn brush_outline(&self, pos: Pos2) -> Option<Vec<Vec<Pos2>>> {
+        if !self.brush.mode.has_outline() || self.brush.outline(0).amount <= 0.0 {
             return None;
         }
         let dir = self.unproject(pos)?;
         let face_size = self.map.face_size();
         let radius = self.brush.radius(self.radius());
         let world = (self.world_km, self.world_seed);
-        let stamp = tap(&self.brush, dir, radius, face_size, world)?;
+        let stamp = tap(
+            &self.brush,
+            dir,
+            radius,
+            face_size,
+            world,
+            self.outline_seed(),
+        )?;
         let rings = rings(&stamp, face_size);
         Some(rings.iter().flat_map(|r| self.ring_lines(r)).collect())
     }
@@ -91,7 +107,7 @@ impl Globe {
 mod tests {
     use super::*;
     use crate::globe::math::{dir_to_lonlat, dot, lonlat_to_dir};
-    use vale_terrain::Heightmap;
+    use vale_terrain::{Heightmap, Mode};
 
     #[test]
     fn the_outline_goes_around_the_ground_that_a_tap_raises() {
@@ -104,7 +120,7 @@ mod tests {
         };
         for (lon, lat) in [(0.0, 0.0), (20.0, -10.0), (-25.0, 15.0)] {
             let center = lonlat_to_dir(lon, lat);
-            let mut stamp = tap(&brush, center, 0.2, N, (6371.0, 3)).unwrap();
+            let mut stamp = tap(&brush, center, 0.2, N, (6371.0, 3), 4).unwrap();
             let rings = rings(&stamp, N);
             stamp.strength = 20_000.0;
             stamp.flow = 1.0;
@@ -154,12 +170,41 @@ mod tests {
     }
 
     #[test]
+    fn the_outline_of_each_mode_is_one_piece_with_no_holes() {
+        for mode in [
+            Mode::Raise,
+            Mode::Lower,
+            Mode::Flatten,
+            Mode::Terrace,
+            Mode::Paint,
+            Mode::Uplift,
+        ] {
+            let mut brush = BrushSettings {
+                mode,
+                ..Default::default()
+            };
+            *brush.irregularity_mut().unwrap() = 1.0;
+            for (hardness, seed) in [0.0, 0.3, 1.0]
+                .into_iter()
+                .flat_map(|h| (0..40).map(move |seed| (h, seed)))
+            {
+                brush.hardness = hardness;
+                let center = lonlat_to_dir(20.0, -10.0);
+                let stamp = tap(&brush, center, 0.05, 8192, (6371.0, 3), seed).unwrap();
+                let count = rings(&stamp, 8192).len();
+                assert_eq!(count, 1, "{mode:?}, hardness {hardness}, seed {seed}");
+            }
+        }
+    }
+
+    #[test]
     fn manual_time_of_the_outline() {
         let brush = BrushSettings {
             mode: Mode::Uplift,
+            uplift_irregularity: 0.5,
             ..Default::default()
         };
-        let stamp = tap(&brush, lonlat_to_dir(3.0, 4.0), 0.02, 8192, (6371.0, 0)).unwrap();
+        let stamp = tap(&brush, lonlat_to_dir(3.0, 4.0), 0.02, 8192, (6371.0, 0), 4).unwrap();
         let start = std::time::Instant::now();
         for _ in 0..100 {
             std::hint::black_box(rings(&stamp, 8192));

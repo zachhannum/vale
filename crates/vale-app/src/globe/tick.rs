@@ -235,6 +235,7 @@ impl Globe {
     #[tracing::instrument(name = "globe.read_inputs", skip_all)]
     fn read_inputs(&mut self) {
         while let Some(&input) = self.inputs.front() {
+            let outline_seed = self.outline_seed();
             match input {
                 Input::Down => {
                     // A new stroke on a held basin changes its area or draws
@@ -450,9 +451,11 @@ impl Globe {
                             }
                             if let Some(mountains) = &mut active.mountains {
                                 mountains.paint.radius = sample.radius;
+                                mountains.paint.edge = self.brush.outline(outline_seed);
                             }
                             if let Some(basin) = &mut active.basin {
                                 basin.paint.radius = sample.radius;
+                                basin.paint.edge = self.brush.outline(outline_seed);
                             }
                             // The first stroke of the Mountains mode or of
                             // the Island mode starts a held area.
@@ -542,6 +545,7 @@ impl Globe {
                                     self.world_km,
                                     self.world_seed,
                                 );
+                                stamp.irregularity.seed = outline_seed;
                                 // The relief of the noise mode needs heights.
                                 if !self.height {
                                     stamp.relief = 0.0;
@@ -633,6 +637,7 @@ impl Globe {
                                 self.world_km,
                                 self.world_seed,
                             );
+                            stamp.irregularity.seed = outline_seed;
                             if !self.height {
                                 stamp.relief = 0.0;
                             }
@@ -644,6 +649,7 @@ impl Globe {
                         } else if let Some(layering) = &mut active.layering {
                             layering.stamps.extend(stamps);
                         }
+                        self.outlines = self.outlines.wrapping_add(1);
                     }
                 }
             }

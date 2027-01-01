@@ -39,35 +39,55 @@ fn an_uplift_stamp_gives_the_levels_of_a_raise_stamp() {
 }
 
 #[test]
-fn an_irregular_uplift_stays_in_the_brush_circle_and_is_equal_for_equal_input() {
+fn an_irregular_stamp_stays_in_the_brush_circle_and_is_equal_for_equal_input() {
     let center = lonlat_to_dir(44.0, 34.0);
     let base = 20_000;
-    let lifted = |irregularity: f64, seed: u32| {
-        let mut map = Heightmap::new(64, base);
-        let stamp = Stamp {
-            mode: Mode::Uplift,
-            hardness: 0.3,
-            irregularity,
-            seed,
-            ..raise(center, 0.2)
+    let modes = [
+        Mode::Uplift,
+        Mode::Raise,
+        Mode::Lower,
+        Mode::Flatten,
+        Mode::Terrace,
+        Mode::Paint,
+    ];
+    for (mode, hardness) in modes.into_iter().flat_map(|m| [(m, 0.3), (m, 1.0)]) {
+        let painted = |irregularity: f64, seed: u32, radius: f64| {
+            let mut map = Heightmap::new(64, base);
+            let stamp = Stamp {
+                mode,
+                hardness,
+                level: if mode == Mode::Terrace { 7_000 } else { 30_000 },
+                strength: if mode == Mode::Paint { 1.0 } else { 9_000.0 },
+                irregularity: Irregularity {
+                    amount: irregularity,
+                    seed,
+                },
+                ..raise(center, radius)
+            };
+            assert!(stroke(&mut map, stamp), "{mode:?}");
+            let after = texels(&map);
+            assert!(map.undo() && !map.can_undo(), "{mode:?}");
+            assert!(texels(&map).iter().all(|&level| level == base));
+            after
         };
-        assert!(stroke(&mut map, stamp));
-        texels(&map)
-    };
-    let circle = lifted(0.0, 1);
-    for irregularity in [0.5, 1.0] {
-        let bent = lifted(irregularity, 1);
-        assert!(bent != circle);
-        // Each texel that the circle does not raise stays.
-        assert!(
-            bent.iter()
-                .zip(&circle)
-                .all(|(&b, &c)| c > base || b == base)
-        );
-        assert!(bent == lifted(irregularity, 1));
-        assert!(bent != lifted(irregularity, 2));
+        let circle = painted(0.0, 1, 0.2);
+        for irregularity in [0.5, 1.0] {
+            let bent = painted(irregularity, 1, 0.2);
+            assert!(bent != circle, "{mode:?}");
+            // Each texel that the circle does not change stays.
+            assert!(
+                bent.iter()
+                    .zip(&circle)
+                    .all(|(&b, &c)| c != base || b == base),
+                "{mode:?}"
+            );
+            assert!(bent == painted(irregularity, 1, 0.2), "{mode:?}");
+            assert!(bent != painted(irregularity, 2, 0.2), "{mode:?}");
+        }
+        assert!(circle == painted(0.0, 2, 0.2), "{mode:?}");
+        // A brush of some texels is a circle.
+        assert!(painted(1.0, 1, 0.05) == painted(0.0, 1, 0.05), "{mode:?}");
     }
-    assert!(circle == lifted(0.0, 2));
 }
 
 #[test]

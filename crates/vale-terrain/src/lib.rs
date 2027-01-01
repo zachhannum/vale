@@ -27,6 +27,7 @@ mod folds;
 mod gpu;
 mod heightmap;
 mod hotspot;
+mod irregular;
 mod island;
 mod islands;
 mod lake;
@@ -105,9 +106,9 @@ pub use gpu::{GROUP_STAMPS, GpuHeightmap, RIDGE_SLOTS, Readback, SEAMOUNT_SLOTS,
 pub use heightmap::{
     COAST_DETAIL, COAST_GAIN, COAST_OCTAVES, CoastPreset, CoastProfile, CoastSide, FJORD_DEPTH_M,
     FJORD_REACH_M, FJORD_WIDTH_KM, Heightmap, INLET_LEAST_WIDTH, INLET_REFERENCE_KM2, Inlet,
-    InletKind, Limits, MAX_BRUSH_RADIUS, Mode, NOISE_OCTAVES, NOISE_RELIEF_M, PresetSide,
-    RIA_DEPTH_M, RIA_REACH_M, RIA_WIDTH_KM, RangeMode, Stamp, StampPlan, TILE_SIZE, TexelRect,
-    UNDO_MEMORY_LIMIT, range_levels, talus_levels, uplift_shape,
+    InletKind, Irregularity, Limits, MAX_BRUSH_RADIUS, Mode, NOISE_OCTAVES, NOISE_RELIEF_M,
+    PresetSide, RIA_DEPTH_M, RIA_REACH_M, RIA_WIDTH_KM, RangeMode, Stamp, StampPlan, TILE_SIZE,
+    TexelRect, UNDO_MEMORY_LIMIT, range_levels, stamp_shape, talus_levels,
 };
 pub use hotspot::{
     HOTSPOT_CHAIN_AGE_MYR, HOTSPOT_CHAIN_AGE_RANGE, HOTSPOT_ERODE_RATE, HOTSPOT_ERODE_STEPS,
@@ -116,6 +117,7 @@ pub use hotspot::{
     HotspotPlan, HotspotWindows, IslandErosion, SWELL_REACH, erode_hotspot, erode_islands,
     hotspot_window, hotspot_windows,
 };
+pub use irregular::BandGrid;
 pub use island::{
     ISLAND_FOLLOW, ISLAND_FOLLOW_RANGE, Island, IslandArea, erode_island, island_fine_window,
     island_window, refine_island,

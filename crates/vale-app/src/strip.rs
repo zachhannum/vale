@@ -180,8 +180,15 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
         Mode::Plateau => out.push(Age),
         Mode::Scarp => out.push(Width),
         Mode::Land => out.push(Roughness),
-        Mode::Uplift => out.push(Irregularity),
         _ => {}
+    }
+    if mode.has_outline()
+        || matches!(
+            mode,
+            Mode::Mountains | Mode::Island | Mode::Basin | Mode::Tilt | Mode::Compress
+        )
+    {
+        out.push(Irregularity);
     }
     if matches!(
         mode,

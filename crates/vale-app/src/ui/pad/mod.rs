@@ -3852,7 +3852,7 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         widgets::switch_row(ui, controls, BASIN_UPLIFT, "Uplift", uplift);
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
-    if mode == Mode::Uplift {
+    if state.globe.brush.irregularity_mut().is_some() {
         row(ui, controls, state, Slider::Irregularity);
     }
     let brush = &mut state.globe.brush;
@@ -4488,9 +4488,12 @@ pub(super) fn brush_slider(
                 set(number, &mut brush.branching);
             }
             Slider::Irregularity => {
-                let number = fraction(brush.uplift_irregularity, IRREGULARITY)
-                    .default(defaults.uplift_irregularity);
-                set(number, &mut brush.uplift_irregularity);
+                let default = BrushSettings { mode, ..defaults }
+                    .irregularity_mut()
+                    .map_or(0.0, |v| *v);
+                if let Some(value) = brush.irregularity_mut() {
+                    set(fraction(*value, IRREGULARITY).default(default), value);
+                }
             }
             Slider::RainShadow => {
                 let mut shadow = project.world.rain_shadow;

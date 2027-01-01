@@ -2526,8 +2526,7 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         seed(ui, state);
     }
     let globe = &mut state.globe;
-    if globe.brush.mode == Mode::Uplift {
-        let irregularity = &mut globe.brush.uplift_irregularity;
+    if let Some(irregularity) = globe.brush.irregularity_mut() {
         number::slider("Irregularity", irregularity, IRREGULARITY)
             .percent()
             .show(ui);
