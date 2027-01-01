@@ -89,7 +89,8 @@ pub use cube::{
 };
 pub use equirect::{Equirect, EquirectGrid, LonLatBounds};
 pub use erode::{
-    ErodeBrush, ErodeGrid, ErodeStep, Erosion, FineErosion, FinePart, OuterFlow, ParticleBrush,
+    ErodeBrush, ErodeGrid, ErodeStep, Erosion, FineErosion, FinePart, FineTile, OuterFlow,
+    ParticleBrush,
 };
 pub use flow::{
     CHANNEL_SCALE, ChannelMap, ChannelWindow, CoarseHeights, FLOW_REACH, FLOW_SIZE, FlowMap,

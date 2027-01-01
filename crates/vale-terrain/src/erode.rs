@@ -6,11 +6,13 @@
 //! drains through the cell and with the slope to the receiver. The cells are
 //! the cells of the coarse copy of the heightmap or the cells of a window.
 
+mod fine_tiles;
 mod particle_step;
 
 use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
 
+pub use fine_tiles::FineTile;
 pub use particle_step::ParticleBrush;
 pub(crate) use particle_step::Uneven;
 
@@ -2838,17 +2840,15 @@ impl FineErosion {
 }
 
 impl Erosion {
-    /// Erodes the cells of the window of `part`, as one part of the fine
-    /// pass of a stroke. The strength at a cell follows the sum of the rates
-    /// that the stroke gave it.
-    pub fn fine(&mut self, part: &FinePart) -> ErodeStep {
+    /// The sum of the rates that the touches of a stroke gave each cell.
+    fn sum_touches(&self, touches: &[Touch]) -> Vec<f32> {
         let side = self.side;
         let face = self.faces().start;
         let mut cells = vec![0.0f32; self.levels.len()];
         par::rows(&mut cells, side, |y, row| {
             let flat = [&self.flat_u[..], &self.flat_v[y..=y]];
             let mut near = vec![0.0f64; side];
-            for step in part.touches.chunk_by(|a, b| a.step == b.step) {
+            for step in touches.chunk_by(|a, b| a.step == b.step) {
                 let (mut first, mut last) = (side, 0);
                 for touch in step {
                     let brush = [touch.brush];
@@ -2869,6 +2869,17 @@ impl Erosion {
                     near[x] = 0.0;
                 }
             }
+        });
+        cells
+    }
+
+    /// Erodes the cells of the window of `part`, as one part of the fine
+    /// pass of a stroke. The strength at a cell follows the sum of the rates
+    /// that the stroke gave it.
+    pub fn fine(&mut self, part: &FinePart) -> ErodeStep {
+        let side = self.side;
+        let mut cells = self.sum_touches(&part.touches);
+        par::rows(&mut cells, side, |y, row| {
             for (x, cell) in row.iter_mut().enumerate() {
                 let edge = x.min(y).min(side - 1 - x).min(side - 1 - y);
                 let rate = (f64::from(*cell) * FINE_PART / FINE_MOST).min(1.0);

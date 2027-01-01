@@ -183,8 +183,21 @@ impl Erosion {
     /// of the erosion have no effect, except the branching, which gives the
     /// noise that turns the water, the limits, and the rock.
     pub fn particle_step(&mut self, brushes: &[ErodeBrush], brush: &ParticleBrush) -> ErodeStep {
+        self.particles_under(self.weights(brushes), brushes, brush, None)
+    }
+
+    /// The step of `particle_step` with the `weights` of the brushes. With
+    /// `given`, the water does not move after the first runs, and the ground
+    /// between the valleys first rises by these heights, in meters.
+    pub(super) fn particles_under(
+        &mut self,
+        weights: Weights,
+        brushes: &[ErodeBrush],
+        brush: &ParticleBrush,
+        given: Option<&[f32]>,
+    ) -> ErodeStep {
         let mut step = self.empty_step();
-        let Weights { cells, spans, hits } = self.weights(brushes);
+        let Weights { cells, spans, hits } = weights;
         if brush.settings.time <= 0.0 || spans.iter().all(Option::is_none) {
             return step;
         }
@@ -241,6 +254,9 @@ impl Erosion {
             particles.settle(runs);
             water.settled = true;
         }
+        if let Some(given) = given {
+            water.particles.give_back(given);
+        }
         let rock = self.rock.as_ref().filter(|rock| !rock.map().is_empty());
         for _ in 0..brush.runs {
             let level = water.particles.level();
@@ -249,7 +265,11 @@ impl Erosion {
             });
             let hidden = || self.hidden_rock.clone();
             water.particles.set_rock(factors.unwrap_or_else(hidden));
-            water.particles.step();
+            if given.is_some() {
+                water.particles.step_still();
+            } else {
+                water.particles.step();
+            }
         }
         let level = water.particles.level();
         let limits = self.limits;

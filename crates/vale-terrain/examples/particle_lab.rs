@@ -16,7 +16,7 @@
 //! each place gets in a stroke, and `strokes` is the number of equal strokes.
 //! `method=stream` paints with the stream power of Erode, and
 //! `rate` is its strength. `coarse` is the size of a cell of the particles in
-//! texels, and `near` is the size of the part in the picture, in km.
+//! texels, `fine=no` leaves out the fine pass, and `near` is the size of the part in the picture, in km.
 //!
 //! `look=gradient` colors only the elevation, with a gradient of high contrast.
 //! It has no hillshade, no rivers, and no lakes.
@@ -215,7 +215,8 @@ fn dir_at(x: f64, y: f64) -> [f64; 3] {
     face_dir(0, flat(x), flat(y))
 }
 
-/// Paints one stroke the way the app does.
+/// Paints one stroke the way the app does. `cells` is the width of a cell of
+/// the particles in texels, and whether the fine pass runs.
 fn paint(
     map: &mut Heightmap,
     path: &[[f64; 2]],
@@ -223,7 +224,7 @@ fn paint(
     steps: usize,
     stream: Option<f64>,
     particles: &ParticleBrush,
-    coarse: usize,
+    (coarse, refine): (usize, bool),
 ) {
     let radius = radius_km / WORLD_KM;
     let outer = OuterFlow::global(&CoarseHeights::new(map), N);
@@ -243,6 +244,7 @@ fn paint(
     }
     let mut erosion: Option<(Window, Erosion)> = None;
     let mut fine = FineErosion::default();
+    let before = map.snapshot();
     for place in path {
         let center = dir_at(place[0], place[1]);
         let near = |window: &Window| {
@@ -274,9 +276,24 @@ fn paint(
                     fine.push(&brush, rate);
                     work.brush_step(&brush, rate)
                 }
-                None => work.particle_step(&brush, particles),
+                None => {
+                    fine.push(&brush, f64::from(particles.settings.time));
+                    work.particle_step(&brush, particles)
+                }
             };
             map.erode(&step);
+        }
+    }
+    if stream.is_none() && refine {
+        for tile in fine.tiles(cell, N, WORLD_KM) {
+            let heights = WindowHeights::new(map, tile.window());
+            let mut work = Erosion::window_in(&heights, &outer);
+            work.set_branching(1, 0.5);
+            map.erode(&work.fine_tile(
+                &tile,
+                &WindowHeights::new(&before, tile.window()),
+                particles,
+            ));
         }
     }
     if stream.is_some() {
@@ -401,7 +418,10 @@ fn main() {
                 steps,
                 stream,
                 &brush,
-                number("coarse", 1.0) as usize,
+                (
+                    number("coarse", 1.0) as usize,
+                    find("fine").as_deref() != Some("no"),
+                ),
             );
         }
         let spent = start.elapsed().as_secs_f64();
