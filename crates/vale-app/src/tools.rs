@@ -1078,6 +1078,7 @@ mod tests {
         globe.brush.tilt_particles = true;
         globe.brush.basin_particles = true;
         globe.brush.uplift_irregularity = 0.85;
+        globe.brush.uplift_shape = UpliftShape::Hills;
         globe.brush.uplift_particles = true;
         globe.brush.range_particles = true;
         globe.brush.mountains_particles = true;

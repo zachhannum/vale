@@ -121,8 +121,14 @@ The rate of the uplift changes from place to place, from a seeded noise with fea
 The outline comes from a second noise, with features of 1.1 brush radii and smaller. The noise moves each place sideways before the brush takes its distance from the center. It follows the place and the seed of the world, so all the stamps of a stroke agree on each spur and each bay. The spurs fade out at the brush circle, and no land rises outside it. The erosion works in the full circle.
 
 - Uplift takes the place of Strength and sets the rate of the uplift.
-- Irregularity bends the outline of the brush into spurs and bays. At 0 percent, the outline is the circle. The default is 50 percent. Above 50 percent, gaps also open in the ground, and at 100 percent they cut it into separate pieces. The brush ring shows the outline at the place of the pen, before and during the stroke. A second, fainter ring shows the full circle, where the erosion works.
-- Erosion sets the rate of the erosion. At 0 percent, with an Irregularity of 0 percent, the result is that of Raise. Below 50 percent, the change of the uplift rate fades out.
+- Shape sets the kind of land. Each shape has its own rise, as a part of Uplift, and its own erosion, as a part of Erosion.
+  - Round is the brush circle with an even edge. It is the default.
+  - Range is a long body along the stroke, with pointed ends. Its width changes from place to place. A tap has an axis from its place and the seed of the world.
+  - Plateau has a flat top and a steep edge. A stroke rises by the same height at its sides as in its middle.
+  - Swell is a low, wide rise with little erosion.
+  - Hills makes blocks with flat ground between them.
+- Irregularity bends the outline of the shape into spurs and bays. At 0 percent, the outline of Round is the circle. The default is 50 percent. Above 50 percent, low ground also opens in the land as passes and basins. A part of the uplift stays there, so the land and its rock do not break. Only Hills has gaps with no uplift, at each Irregularity. The brush ring shows the outline at the place of the pen, before and during the stroke. A second, fainter ring shows the full circle, where the erosion works.
+- Erosion sets the rate of the erosion. At 0 percent, with the shape Round and an Irregularity of 0 percent, the result is that of Raise. Below 50 percent, the change of the uplift rate fades out.
 - Angle, Branching, Wind, and Rain shadow work as for Weather and Erode. Uplift has no Deposition, because the deposit buries the new land.
 - Particles erodes the new land with the particles of Erode. It is off by default. River size and Bends work as in Erode, and the modes share their values. Wind and Rain shadow have no effect with Particles, so the panel does not show them.
 
@@ -138,7 +144,7 @@ The rock shapes the peaks and the valleys of an uplift with Particles. Hard rock
 
 On a layer with rock layers, the brush has the setting Rock:
 
-- Add rock puts hard and soft layers on the mean of the ground, and the uplift bends them. A low uplift makes a dome with rings of hard ridges and soft valleys around an older core, as in the Black Hills. From 300 m to 1500 m of Uplift, the dome becomes high mountains, as in the Alps. Their layers are in tight folds, and the hardness changes less from one layer to the next. This is the default.
+- Add rock puts hard and soft layers on the mean of the ground, and the uplift bends them. A low uplift makes a dome with rings of hard ridges and soft valleys around an older core, as in the Black Hills. From 300 m to 1500 m of Uplift, the dome becomes high mountains, as in the Alps. Their layers are in tight folds, and the hardness changes less from one layer to the next. This is the default. The rock bends at the outline of the land, and not at the low ground in it. The layers of a Plateau stay flat and go up with the ground.
 - Keep rock adds no layers. On plain rock, the stroke gives the ground of a layer with no rock layers, and it adds no rock.
 
 With both choices, older layers go up with the ground, and the erosion of the stroke cuts soft rock faster than hard rock. New layers go only into plain rock of 160 m or more, as for Folds. `heightmap.md` describes how the rock changes.

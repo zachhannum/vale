@@ -237,7 +237,10 @@ fn main() {
     let shape = if range {
         StrataShape::Belt
     } else {
-        StrataShape::Dome(height * form.rise())
+        match form {
+            UpliftShape::Plateau => StrataShape::Table,
+            _ => StrataShape::Dome(height * form.rise()),
+        }
     };
     let strata = (!matches!(choice, "random" | "none"))
         .then(|| {

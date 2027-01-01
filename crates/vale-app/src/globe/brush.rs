@@ -1369,6 +1369,7 @@ impl BrushSettings {
     /// stroke of the mode does not set the rock of its uplift.
     pub fn strata_shape(&self) -> Option<StrataShape> {
         match self.mode {
+            Mode::Uplift if self.uplift_shape == UpliftShape::Plateau => Some(StrataShape::Table),
             Mode::Uplift => Some(StrataShape::Dome(
                 self.strength_m * self.uplift_shape.rise(),
             )),

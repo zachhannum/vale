@@ -1076,8 +1076,10 @@ fn the_brush_panel_has_the_floor_and_the_ceiling() {
         Some("Warp"),
         Some("Push"),
     ] {
-        // The portrait iPad has the height for all the rows of each mode.
-        let mut h = pad(BOARDS[1]);
+        // The portrait iPad has the height for all the rows of each mode but
+        // Uplift.
+        let tall = if mode == Some("Uplift") { 200.0 } else { 0.0 };
+        let mut h = pad((BOARDS[1].0, BOARDS[1].1 + tall));
         tap(&mut h, "Brush settings");
         if let Some(mode) = mode {
             choose_mode(&mut h, mode);

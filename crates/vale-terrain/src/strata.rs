@@ -86,6 +86,8 @@ pub enum StrataShape {
     /// The dome of an uplift. The number is the rise of the ground of one pass
     /// of the brush with no erosion, in meters.
     Dome(f64),
+    /// Flat layers that go up with a plateau.
+    Table,
     /// The core and the sheets of a range.
     Belt,
 }
@@ -169,7 +171,7 @@ impl Strata {
         let old = before.rock()?.clone();
         let mut set = match shape {
             _ if !lay => LayerSet::none(),
-            StrataShape::Dome(_) => set(
+            StrataShape::Dome(_) | StrataShape::Table => set(
                 &[
                     (420.0, 0.08),
                     (330.0, 0.95),
@@ -381,14 +383,13 @@ impl Strata {
         let dir = self.before.texel_dir(face, x, y);
         let key = (face, x / TILE_SIZE, y / TILE_SIZE);
         let mean = self.means.get(&key)?;
+        // The rise with no gaps. A gap is not an edge of the mountains, so the
+        // layers do not bend around it.
+        let gaps = self.stamp.map_or(1.0, |s| gap_part(dir, &s, &self.before));
+        let whole = up / gaps.max(0.05);
         let (lift, part) = match self.shape {
+            StrataShape::Table => (whole, smoothstep(DOME_EDGE_M[0], DOME_EDGE_M[1], whole)),
             StrataShape::Dome(full) => {
-                // The rise with no gaps. A gap is not an edge of the
-                // mountains, so the layers do not bend around it.
-                let whole = up
-                    / self
-                        .stamp
-                        .map_or(1.0, |stamp| gap_part(dir, &stamp, &self.before));
                 let gain = (DOME_M / full.max(1.0)).max(1.0);
                 let size = 0.45 * self.radius * FRAC_PI_2 / self.before.face_size() as f64;
                 let rough = self.fractal(dir, size, 0x2f);

@@ -1,4 +1,4 @@
-//! Paints Uplift strokes with the brush circle and with an irregular outline,
+//! Paints Uplift strokes of one shape,
 //! and saves them beside real uplifted land for a comparison by eye.
 //!
 //! ```sh
@@ -8,9 +8,10 @@
 //! METHOD is `raise` (no erosion), `stream` (the default erosion of Uplift),
 //! or `particles`. `shape` is `round`, `range`, `plateau`, `swell`, or `hills`.
 //! The picture of each seed (1, 2, and 3 if none is given) is
-//! `target/uplift-look/METHOD-SEED.png`. The columns have the circle, an
-//! irregularity of 50, 75, and 100 percent, and real land at the same scale. The top row has one tap that holds the brush in place.
-//! The bottom row has one bent stroke. The radius is 90 km in both rows. The
+//! `target/uplift-look/SHAPE-METHOD-SEED.png`. The columns have an irregularity
+//! of 0, 50, 75, and 100 percent, and real land at the same scale. The top row
+//! has one tap that holds the brush in place. The bottom row has one bent
+//! stroke. The radius is 90 km in both rows. The
 //! strokes run on the CPU, with no fine pass and no rock layers. The real
 //! heights are the Terrain Tiles of the AWS Open Data program, and `curl`
 //! fetches the tiles that are not in `target/uplift-look/tiles`.
