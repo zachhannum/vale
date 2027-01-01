@@ -88,6 +88,16 @@ pub enum ErodeGrid {
     Window(Window),
 }
 
+/// The weights of a quadratic B-spline for 3 cells, at the distance `t` from
+/// the center of the middle one.
+fn spline_weights(t: f64) -> [f64; 3] {
+    [
+        0.5 * (0.5 - t) * (0.5 - t),
+        0.75 - t * t,
+        0.5 * (0.5 + t) * (0.5 + t),
+    ]
+}
+
 /// The change of one step.
 #[derive(Clone)]
 pub struct ErodeStep {
@@ -96,6 +106,10 @@ pub struct ErodeStep {
     /// The number of levels that each cell goes up, in the order of `drops`.
     /// Empty if no cell goes up.
     rises: Vec<u16>,
+    /// The level of each cell of a window after the step, in the order of
+    /// `drops`, if the fine relief of the texels wears down with the cells.
+    /// Empty: the texels keep their fine relief.
+    levels: Vec<u16>,
     rects: [Option<TexelRect>; FACES],
     limits: Limits,
     /// With `lines`, the drops of the cells away from the rivers. A river
@@ -213,10 +227,26 @@ impl ErodeStep {
         ErodeStep {
             drops: self.drops.iter().map(share).collect(),
             rises: self.rises.iter().map(share).collect(),
+            levels: self.levels_after(end, count),
             hill: self.hill.iter().map(share).collect(),
             lines: lines.then(|| self.lines.clone()).flatten(),
             ..*self
         }
+    }
+
+    /// The levels after the first `end` of `count` equal parts of the step.
+    fn levels_after(&self, end: u32, count: u32) -> Vec<u16> {
+        let rest = |change: u16| {
+            let change = u32::from(change);
+            change - change * end / count
+        };
+        let cells = self.levels.iter().zip(&self.drops).enumerate();
+        cells
+            .map(|(i, (&level, &drop))| {
+                let rise = self.rises.get(i).copied().unwrap_or(0);
+                (u32::from(level) + rest(drop)).saturating_sub(rest(rise)) as u16
+            })
+            .collect()
     }
 
     /// Adds the drops and the rises of `other` to those of this step, and
@@ -237,6 +267,9 @@ impl ErodeStep {
             }
         }
         self.net();
+        if !other.is_empty() {
+            self.levels.clone_from(&other.levels);
+        }
         for (rect, add) in self.rects.iter_mut().zip(other.rects) {
             *rect = match (*rect, add) {
                 (Some(a), Some(b)) => Some(a.union(b)),
@@ -307,6 +340,7 @@ impl ErodeStep {
             grid: ErodeGrid::Window(whole),
             drops,
             rises,
+            levels: Vec::new(),
             rects,
             limits: first.map_or(limits, |p| p.limits),
             hill: Vec::new(),
@@ -392,11 +426,67 @@ impl ErodeStep {
         (blend.max(channel), rise)
     }
 
-    /// The number of levels that a texel goes down: the drop less the rise,
-    /// rounded half up.
-    pub(crate) fn net_at(&self, n: usize, face: usize, x: usize, y: usize) -> f64 {
+    /// Whether the step has the levels of its cells.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn has_levels(&self) -> bool {
+        !self.levels.is_empty()
+    }
+
+    /// The level of a cell of the window after the step. Past the side of the
+    /// window, it is that of the nearest cell.
+    pub(crate) fn cell_level(&self, x: i64, y: i64) -> u16 {
+        let ErodeGrid::Window(window) = self.grid else {
+            unreachable!("only a step on a window has levels");
+        };
+        let last = window.cells as i64 - 1;
+        let (x, y) = (x.clamp(0, last) as usize, y.clamp(0, last) as usize);
+        self.levels[y * window.cells + x]
+    }
+
+    /// The smooth surface of the cells at a texel after the step, in levels.
+    /// The weights are those of `blend_at`.
+    fn surface_at(&self, n: usize, face: usize, x: usize, y: usize) -> Option<f64> {
+        let (u, v) = self.place(n, face, x, y)?;
+        let (i, j) = ((u + 0.5).floor(), (v + 0.5).floor());
+        let (wu, wv) = (spline_weights(u - i), spline_weights(v - j));
+        let mut surface = 0.0;
+        for (dv, wv) in wv.into_iter().enumerate() {
+            for (du, wu) in wu.into_iter().enumerate() {
+                let level = self.cell_level(i as i64 + du as i64 - 1, j as i64 + dv as i64 - 1);
+                surface += wu * wv * f64::from(level);
+            }
+        }
+        Some(surface)
+    }
+
+    /// The number of levels that a texel goes down, rounded half up. `old`
+    /// gives the level of the texel before the step.
+    ///
+    /// Without `levels`, it is the drop less the rise. With `levels`, the
+    /// height of the texel above or below the surface of the cells gets
+    /// smaller by the drop and by the rise. Without this, the part of a
+    /// steep slope that is in one cell stays when the cell wears down. Its
+    /// high side is then a wall, and its low side is a pit.
+    pub(crate) fn net_at(
+        &self,
+        n: usize,
+        face: usize,
+        x: usize,
+        y: usize,
+        old: impl FnOnce() -> u16,
+    ) -> f64 {
         let (drop, rise) = self.change_at(n, face, x, y);
-        (drop - rise + 0.5).floor()
+        let mut net = drop - rise;
+        if drop + rise > 0.0
+            && !self.levels.is_empty()
+            && let Some(after) = self.surface_at(n, face, x, y)
+        {
+            let old = f64::from(old());
+            let above = old - (after + net);
+            let left = (above.abs() - drop - rise).max(0.0).copysign(above);
+            net = old - (after + left);
+        }
+        (net + 0.5).floor()
     }
 
     /// The blends of the drops and of the rises of the cells around a texel.
@@ -422,14 +512,7 @@ impl ErodeStep {
             return (blend(|c| c.0), blend(|c| c.1));
         }
         let (i, j) = ((u + 0.5).floor(), (v + 0.5).floor());
-        let weights = |t: f64| {
-            [
-                0.5 * (0.5 - t) * (0.5 - t),
-                0.75 - t * t,
-                0.5 * (0.5 + t) * (0.5 + t),
-            ]
-        };
-        let (wu, wv) = (weights(u - i), weights(v - j));
+        let (wu, wv) = (spline_weights(u - i), spline_weights(v - j));
         let (mut drop, mut rise) = (0.0, 0.0);
         for (dv, wv) in wv.into_iter().enumerate() {
             for (du, wu) in wu.into_iter().enumerate() {
@@ -2037,6 +2120,7 @@ impl Erosion {
             grid: self.grid(),
             drops,
             rises: Vec::new(),
+            levels: Vec::new(),
             rects: self.rects(brushes, &vec![true; brushes.len()]),
             limits: self.limits,
             hill: Vec::new(),
@@ -2265,6 +2349,7 @@ impl Erosion {
             grid: self.grid(),
             drops: vec![0; self.heights.len()],
             rises: Vec::new(),
+            levels: Vec::new(),
             rects: [None; FACES],
             limits: self.limits,
             hill: Vec::new(),
@@ -3175,6 +3260,7 @@ mod tests {
             grid: ErodeGrid::Global { size: m },
             drops: drops.collect(),
             rises: Vec::new(),
+            levels: Vec::new(),
             rects: [Some(all); FACES],
             limits: Limits::default(),
             hill: Vec::new(),
@@ -4735,6 +4821,7 @@ mod tests {
             grid: ErodeGrid::Window(window),
             drops: (0..64 * 64).map(|i| (i % 97) as u16).collect(),
             rises: Vec::new(),
+            levels: Vec::new(),
             rects: [None; FACES],
             limits: Limits::default(),
             hill: Vec::new(),

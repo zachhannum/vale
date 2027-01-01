@@ -241,6 +241,8 @@ struct Uniforms {
     smooth_step: u32,
     reach: i32,
     size: i32,
+    /// The number of stamps. In an erode pass, 1 if the step has the levels
+    /// of its cells.
     count: u32,
     /// The level of the sea.
     sea: u32,
@@ -1077,9 +1079,9 @@ impl GpuHeightmap {
         }
     }
 
-    /// Writes the changes of the cells of a window to the index buffer of the
-    /// erode lines, because a step on a window has no lines. The write runs
-    /// at the next submit.
+    /// Writes the changes of the cells of a window, and then their levels if
+    /// the step has them, to the index buffer of the erode lines, because a
+    /// step on a window has no lines. The write runs at the next submit.
     ///
     /// The changes are not in a texture. On an iPhone with an A20 Pro, the
     /// first read of a texture after a write to a part of it can give wrong
@@ -1089,7 +1091,7 @@ impl GpuHeightmap {
         let bytes = size_of_val(changes) as u64;
         if bind.lines[2][1].size() < bytes {
             // A stroke changes more cells from step to step.
-            let size = (2 * bytes).min((DROP_CELLS * DROP_CELLS * 4) as u64);
+            let size = (2 * bytes).min((DROP_CELLS * DROP_CELLS * 8) as u64);
             bind.lines[2][1] = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("erode window drops"),
                 size,
@@ -2087,14 +2089,31 @@ impl GpuHeightmap {
         };
         // The cells of a window that change, as a rectangle.
         let window_cells = window.and_then(|window| {
-            let cells = step.changed_cells(window.cells)?;
+            let mut cells = step.changed_cells(window.cells)?;
+            if step.has_levels() {
+                // A texel that changes reads the levels of cells up to 2 cells
+                // away from a cell that changes.
+                cells = TexelRect {
+                    x0: cells.x0.saturating_sub(2),
+                    y0: cells.y0.saturating_sub(2),
+                    x1: (cells.x1 + 2).min(window.cells),
+                    y1: (cells.y1 + 2).min(window.cells),
+                };
+            }
             let changes = (cells.y0..cells.y1).flat_map(|y| {
                 (cells.x0..cells.x1).map(move |x| {
                     let (drop, rise) = step.cell_change(window.face, x as i64, y as i64);
                     u32::from(drop) | u32::from(rise) << 16
                 })
             });
-            self.write_window_drops(queue, &changes.collect::<Vec<u32>>());
+            let mut values: Vec<u32> = changes.collect();
+            if step.has_levels() {
+                values.extend((cells.y0..cells.y1).flat_map(|y| {
+                    (cells.x0..cells.x1)
+                        .map(move |x| u32::from(step.cell_level(x as i64, y as i64)))
+                }));
+            }
+            self.write_window_drops(queue, &values);
             Some(cells)
         });
         self.write_lines(queue, 2, step.lines(), None);
@@ -2130,6 +2149,7 @@ impl GpuHeightmap {
             let uniforms = Uniforms {
                 face: face as u32,
                 size: self.face_size as i32,
+                count: u32::from(step.has_levels()),
                 window_on: u32::from(window.is_some()),
                 window_face: window.map_or(0, |w| w.face as u32),
                 window_origin: window.map_or([0; 2], |w| [w.x0 as i32, w.y0 as i32]),

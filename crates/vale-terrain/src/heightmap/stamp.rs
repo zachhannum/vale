@@ -451,7 +451,7 @@ impl Heightmap {
     }
 
     /// Changes the texels by the drops and the rises of one step of the erode
-    /// brush, as `ErodeStep::change_at` gives them. The levels stay in 0 to
+    /// brush, as `ErodeStep::net_at` gives them. The levels stay in 0 to
     /// 65535. A texel does not go below the floor or above the ceiling of the
     /// step, and a texel outside the limits of the step stays. Returns the
     /// number of texels that changed.
@@ -463,7 +463,7 @@ impl Heightmap {
             let Some(rect) = rect else { continue };
             assert!(rect.x1 <= n && rect.y1 <= n, "the face size");
             let before = changed;
-            let nets = net_drops(step, n, face, rect);
+            let nets = net_drops(self, step, face, rect);
             let width = rect.x1 - rect.x0;
             for ty in rect.y0 / t..=(rect.y1 - 1) / t {
                 for tx in rect.x0 / t..=(rect.x1 - 1) / t {
@@ -616,14 +616,16 @@ impl Heightmap {
 /// uses threads.
 const THREAD_TEXELS: usize = 1 << 16;
 
-/// The net drops of `step` at the texels of `rect` on `face`, row by row.
+/// The net drops of `step` at the texels of `rect` of `map`, row by row.
 /// A large rectangle uses all threads.
-fn net_drops(step: &ErodeStep, n: usize, face: usize, rect: TexelRect) -> Vec<i32> {
+fn net_drops(map: &Heightmap, step: &ErodeStep, face: usize, rect: TexelRect) -> Vec<i32> {
+    let n = map.n;
     let rows: Vec<usize> = (rect.y0..rect.y1).collect();
     let nets = move |ys: &[usize]| {
         let mut out = Vec::with_capacity(ys.len() * (rect.x1 - rect.x0));
         for &y in ys {
-            out.extend((rect.x0..rect.x1).map(|x| step.net_at(n, face, x, y) as i32));
+            let net = |x| step.net_at(n, face, x, y, || map.texel(face, x, y)) as i32;
+            out.extend((rect.x0..rect.x1).map(net));
         }
         out
     };

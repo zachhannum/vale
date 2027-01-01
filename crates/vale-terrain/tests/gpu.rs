@@ -9,7 +9,7 @@ use vale_terrain::{
     ErodeStep, Erosion, FACES, FIELD_WGSL, FLOODPLAINS_KM, FlowMap, GROUP_STAMPS, GpuHeightmap,
     GpuParticles, GpuPyramid, GpuTiles, Heightmap, Hotspot, HotspotLine, HotspotPlan, Inlet,
     InletKind, LINE_SEGMENTS, LINE_SPACING, Land, LandStroke, Limits, LinePlan, Margin,
-    MarginStroke, Mode, Momentum, MountainArea, MountainWater, Mountains, OuterFlow,
+    MarginStroke, Mode, Momentum, MountainArea, MountainWater, Mountains, OuterFlow, ParticleBrush,
     ParticleSettings, Particles, PenPlace, Plateau, PlateauStroke, Pyramid, RIDGE_SLOTS, Rain,
     RangeLine, RangeMode, RangePlan, RangeSpec, Readback, Ridge, RidgeLine, RidgePlan, RunWater,
     SEAMOUNT_SLOTS, STAMP_SLOTS, Scarp, ScarpStroke, SeamountStroke, Seamounts, Stamp, StampPlan,
@@ -2445,6 +2445,37 @@ fn gpu_erode_in_a_window_matches_cpu() {
     eprintln!("erode in a window, largest difference: {difference}, {changed:?}");
     assert!(changed[0] > 1000, "{changed:?}");
     assert_eq!(changed.iter().sum::<usize>(), changed[0]);
+    assert!(difference <= TOLERANCE, "{difference}");
+}
+
+/// The cells are 2 texels wide, so the fine relief of the texels wears down
+/// with the cells.
+#[test]
+#[ignore = "gpu"]
+fn gpu_erode_with_particles_on_wide_cells_matches_cpu() {
+    let mut cpu = window_land();
+    let mut erosion = window_erosion(&cpu);
+    let brushes = [erode_brush(41.0, 3.0, 0.1)];
+    let particles = ParticleBrush {
+        settings: ParticleSettings::default(),
+        world_km: 6371.0,
+        runs: 1,
+    };
+    let gpu = gpu();
+    let map = gpu.copy_of(&cpu);
+    let before = levels(&cpu);
+    for _ in 0..3 {
+        let step = erosion.particle_step(&brushes, &particles);
+        let mut enc = gpu.encoder();
+        assert!(map.erode(&gpu.queue, &mut enc, &step));
+        gpu.submit(enc);
+        map.begin_batch();
+        assert!(cpu.erode(&step) > 0);
+    }
+    let difference = max_difference(&cpu, &gpu.read_all(&map));
+    let changed = changes(&before, &levels(&cpu));
+    eprintln!("particles on wide cells, largest difference: {difference}, {changed}");
+    assert!(changed > 1000, "{changed}");
     assert!(difference <= TOLERANCE, "{difference}");
 }
 
