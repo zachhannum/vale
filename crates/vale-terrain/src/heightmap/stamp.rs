@@ -85,7 +85,7 @@ impl Heightmap {
                 | Mode::Tilt
                 | Mode::Mountains
                 | Mode::Island
-                | Mode::Compress
+                | Mode::Levels
                 | Mode::Land
                 | Mode::Basin
                 | Mode::Seamounts
@@ -329,7 +329,7 @@ impl Heightmap {
                             | Mode::Tilt
                             | Mode::Mountains
                             | Mode::Island
-                            | Mode::Compress
+                            | Mode::Levels
                             | Mode::Land
                             | Mode::Basin
                             | Mode::Seamounts

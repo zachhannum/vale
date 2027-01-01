@@ -181,6 +181,22 @@ fn a_curve_adds_moves_and_removes_points() {
 }
 
 #[test]
+fn a_rising_curve_never_goes_down() {
+    let mut curve = TaperCurve::new(&[[0.0, 0.4], [0.3, 0.8], [0.6, 0.1]]).rising();
+    assert_eq!(curve.points(), [[0.0, 0.0], [0.3, 0.8], [0.6, 0.8]]);
+    curve.move_rising(0, [0.0, 0.5]);
+    curve.move_rising(1, [0.3, 0.9]);
+    assert_eq!(curve.points(), [[0.0, 0.0], [0.3, 0.8], [0.6, 0.8]]);
+    curve.move_rising(1, [0.2, 0.5]);
+    curve.move_rising(2, [0.7, 0.1]);
+    assert_eq!(curve.points(), [[0.0, 0.0], [0.2, 0.5], [0.7, 0.5]]);
+    let all: Vec<f64> = (0..=1000)
+        .map(|k| curve.at(f64::from(k) / 1000.0))
+        .collect();
+    assert!(all.windows(2).all(|w| w[1] >= w[0] - 1e-12));
+}
+
+#[test]
 fn equal_strokes_with_a_taper_are_equal_in_all_batches() {
     let spec = FoldsSpec {
         taper: ends(2.5),

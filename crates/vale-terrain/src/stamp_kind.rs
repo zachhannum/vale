@@ -156,7 +156,7 @@ impl StampKind {
             | Mode::Tilt
             | Mode::Mountains
             | Mode::Island
-            | Mode::Compress
+            | Mode::Levels
             | Mode::Basin
             | Mode::IslandChain => &[],
         }
@@ -190,7 +190,7 @@ impl StampKind {
             | Mode::Tilt
             | Mode::Mountains
             | Mode::Island
-            | Mode::Compress
+            | Mode::Levels
             | Mode::Land
             | Mode::Basin
             | Mode::Seamounts

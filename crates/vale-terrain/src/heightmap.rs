@@ -143,9 +143,9 @@ pub enum Mode {
     /// The mode of the island brush. A stamp of this mode changes nothing.
     /// `Heightmap::island` makes the change.
     Island,
-    /// The mode of the compress brush. A stamp of this mode changes
-    /// nothing. `Heightmap::compress` makes the change.
-    Compress,
+    /// The mode of the levels brush. A stamp of this mode changes
+    /// nothing. `Heightmap::lay_levels` makes the change.
+    Levels,
     /// The mode of the land brush. A stamp of this mode changes nothing.
     /// `Heightmap::land` makes the change.
     Land,

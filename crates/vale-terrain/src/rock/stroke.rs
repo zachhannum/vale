@@ -36,7 +36,7 @@ impl Mode {
             Mode::Basin
             | Mode::Island
             | Mode::IslandChain
-            | Mode::Compress
+            | Mode::Levels
             | Mode::Margin
             | Mode::OceanRidge
             | Mode::AbyssalHills

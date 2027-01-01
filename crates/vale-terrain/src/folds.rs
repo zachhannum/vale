@@ -101,6 +101,26 @@ impl TaperCurve {
         self.points[index] = [x, y.clamp(0.0, 1.0)];
     }
 
+    /// The curve with its start at (0, 0) and with no point below the point
+    /// before it, so the curve never goes down.
+    pub fn rising(mut self) -> TaperCurve {
+        self.points[0][1] = 0.0;
+        for k in 1..self.count {
+            self.points[k][1] = self.points[k][1].max(self.points[k - 1][1]);
+        }
+        self
+    }
+
+    /// Moves a point of a rising curve as `move_to` does, and keeps the curve
+    /// rising. The start stays.
+    pub fn move_rising(&mut self, index: usize, [x, y]: [f64; 2]) {
+        if index == 0 || index + 1 >= self.count {
+            return;
+        }
+        let (low, high) = (self.points[index - 1][1], self.points[index + 1][1]);
+        self.move_to(index, [x, y.min(high).max(low)]);
+    }
+
     /// Adds a point on the curve. `None`: there is no room for it.
     pub fn add(&mut self, x: f64) -> Option<usize> {
         let index = self.points[..self.count].partition_point(|p| p[0] <= x);
