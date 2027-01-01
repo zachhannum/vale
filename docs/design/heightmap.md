@@ -33,7 +33,7 @@ New layers come from painting. At the end of a stroke, the rock changes by the g
 - The other modes change only the surface. If the ground falls, rock goes from the top, and the layers below stay at their elevations. If it rises, plain rock comes in on top.
 
 - Folds bends the layers that are there, and they go up with the folds and with the uplift of the belt. The layers of its rock set are its own layers. Below the older layers, they come in at the bottom. In plain rock, it lays its own layers on the mean of the ground and bends them. If a cell has older layers, the stroke puts its own layers only in the parts of plain rock that are 160 m thick or more. They have the same elevations as in a cell of plain rock, so they continue around the older layers. They are weaker near the edge of the belt. Cracks cross the belt, and hard rock is weaker there, so rivers cut gaps through the ridges. The erosion of the stroke then takes rock from the top.
-- Uplift and Range raise the layers that are there with the ground. With the choice Add rock, their own layers come in below them and in thick plain rock, by the rules of Folds. With the choice Keep rock, plain rock comes in below them, and plain ground gets no layers. The rock goes up by the uplift with no erosion, and then the erosion of the stroke takes rock from the top. An erosion worker holds the raised rock during the stroke, and it gives the rock of the stroke after the ground is in the heightmap. Thus one undo step has both.
+- Uplift and Range raise the layers that are there with the ground. The layers of the Rock setting come in below them and in thick plain rock, by the rules of Folds. With the choice Keep rock, plain rock comes in below them, and plain ground gets no layers. The rock goes up by the uplift with no erosion, and then the erosion of the stroke takes rock from the top. An erosion worker holds the raised rock during the stroke, and it gives the rock of the stroke after the ground is in the heightmap. Thus one undo step has both.
 - Tilt sets the rock of its area. The older layers tilt from their old elevations and go up with the ground. The layers of the stroke fill the plain rock above, between, and below them. The erosion of the stroke then takes rock from the top.
 - Mountains sets the rock of its area. The older layers go up by a part of the relief, and the layers of the stroke fill the plain rock. The valleys then take rock from the top. Equal strokes in one world lay equal rock, because the ground follows the rock.
 
@@ -63,7 +63,7 @@ The rock is in the same tiles as the heights. In memory, each tile is a compress
 
 The format has these limits:
 
-- A height layer has at most 255 types of rock, and plain rock. If the list has no room for the rock set of a stroke, the types that no cell has go out of the list. The undo step of the stroke puts them back. If the list still has no room, the stroke does not start.
+- A height layer has at most 255 types of rock, and plain rock. If the list has no room for the layers of a Folds, Uplift, or Range stroke, the types that no cell has go out of the list. The undo step of the stroke puts them back. If the list still has no room, the stroke does not start.
 - The app writes at most 12 layers for each cell. If a stack gets more, the thinnest layer joins the layer next to it. The format can hold 255.
 - A layer is at most 65,535 m thick.
 - A cell has one stack from the top down. A stack can hold the same layers two times, as at a thrust fault, but it does not hold the shape of a fold that leans over itself.
