@@ -64,7 +64,10 @@ fn tap(
         flow: FIXED_FLOW,
     };
     let mut stamps = Vec::new();
-    Stroke::default().add_sample(brush, face_size, sample, |_| 0, &mut stamps);
+    // The first stamp of a long brush waits for its direction.
+    let mut stroke = Stroke::default();
+    stroke.add_sample(brush, face_size, sample, |_| 0, &mut stamps);
+    stroke.finish(brush, face_size, &mut stamps);
     let mut stamp = stamps.pop()?;
     set_world(&mut stamp, brush, face_size, world.0, world.1);
     Some(stamp)
@@ -72,16 +75,20 @@ fn tap(
 
 impl Globe {
     /// The lines on screen around the ground that an irregular Uplift brush
-    /// raises at the screen position `pos`. `None`: the brush is a circle.
+    /// raises at the screen position `pos`. `None`: the mode is not Uplift.
     pub fn uplift_outline(&self, pos: Pos2) -> Option<Vec<Vec<Pos2>>> {
-        if self.brush.mode != Mode::Uplift || self.brush.uplift_irregularity <= 0.0 {
+        if self.brush.mode != Mode::Uplift {
             return None;
         }
         let dir = self.unproject(pos)?;
         let face_size = self.map.face_size();
         let radius = self.brush.radius(self.radius());
         let world = (self.world_km, self.world_seed);
-        let stamp = tap(&self.brush, dir, radius, face_size, world)?;
+        let mut stamp = tap(&self.brush, dir, radius, face_size, world)?;
+        // The outline follows the pen during a stroke.
+        if let Some(active) = self.stroke.as_ref().filter(|a| !a.ended) {
+            stamp.motion = active.stroke.heading;
+        }
         let rings = rings(&stamp, face_size);
         Some(rings.iter().flat_map(|r| self.ring_lines(r)).collect())
     }

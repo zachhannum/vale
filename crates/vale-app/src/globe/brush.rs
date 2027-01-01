@@ -22,11 +22,11 @@ use vale_terrain::{
     SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp, StampPlan,
     StrataShape, TILT_ANGLE, TILT_ANGLE_RANGE, TILT_DIRECTION, TILT_EROSION, TILT_HEIGHT_M,
     TILT_HEIGHT_RANGE, TRENCH_DIP_DEG, TRENCH_LINE_RADIUS, Taper, TaperCurve, TiltArea, Trench,
-    TrenchMargin, TrenchSide, talus_levels,
+    TrenchMargin, TrenchSide, UpliftShape, talus_levels,
 };
 
 use super::PARTICLE_STEP_MYR;
-use super::math::{V3, add, angle, arc_motion, normalize, scale};
+use super::math::{V3, add, angle, arc_motion, dot, normalize, scale};
 
 /// The distance between stamps, as a part of the brush radius.
 pub const STAMP_SPACING: f64 = 0.12;
@@ -201,6 +201,10 @@ const UPLIFT_FULL_EROSION: f64 = 0.5;
 
 /// The size of the massifs of an uplift, in brush radii.
 const UPLIFT_MASSIF: f64 = 0.7;
+
+/// The part of its direction that a long brush keeps from one stamp to the
+/// next, so a shaky pen does not turn it.
+const UPLIFT_STEADY: f64 = 0.8;
 /// The limits of the distance that the shore moves in the coastline mode, in
 /// kilometers.
 pub const COAST_KM: std::ops::RangeInclusive<f64> = 0.0..=100.0;
@@ -531,6 +535,8 @@ pub struct BrushSettings {
     /// How much the outline of the uplift mode differs from the circle, from
     /// 0 to 1.
     pub uplift_irregularity: f64,
+    /// The shape of the ground that the uplift mode raises.
+    pub uplift_shape: UpliftShape,
     /// The uplift mode erodes with particles of water.
     pub uplift_particles: bool,
     /// The range mode erodes with particles of water.
@@ -714,6 +720,7 @@ impl Default for BrushSettings {
             tilt_erosion: TILT_EROSION,
             tilt_particles: false,
             uplift_irregularity: 0.5,
+            uplift_shape: UpliftShape::Round,
             uplift_particles: false,
             range_particles: false,
             lay_layers: true,
@@ -1362,7 +1369,10 @@ impl BrushSettings {
     /// stroke of the mode does not set the rock of its uplift.
     pub fn strata_shape(&self) -> Option<StrataShape> {
         match self.mode {
-            Mode::Uplift => Some(StrataShape::Dome(self.strength_m)),
+            Mode::Uplift if self.uplift_shape == UpliftShape::Plateau => Some(StrataShape::Table),
+            Mode::Uplift => Some(StrataShape::Dome(
+                self.strength_m * self.uplift_shape.rise(),
+            )),
             Mode::Range => Some(StrataShape::Belt),
             _ => None,
         }
@@ -1836,7 +1846,10 @@ pub struct Stroke {
     level: Option<u16>,
     /// The center of the last stamp of the line.
     last_center: Option<V3>,
-    /// The first stamp of a line of noise with grain. It waits for the
+    /// The direction of an uplift stroke, as a move that is square to the
+    /// last stamp.
+    pub(super) heading: V3,
+    /// The first stamp of a line with grain. It waits for the
     /// second stamp, which gives its direction.
     held: Option<Stamp>,
 }
@@ -1952,6 +1965,10 @@ impl Tip<'_> {
                 Mode::Uplift => clamped(self.brush.uplift_irregularity, IRREGULARITY),
                 _ => 0.0,
             },
+            shape: match self.brush.mode {
+                Mode::Uplift => self.brush.uplift_shape,
+                _ => UpliftShape::Round,
+            },
             profile: None,
             limits: self.brush.limits(),
         }
@@ -2025,9 +2042,17 @@ impl Stroke {
     /// Adds a stamp at `center` to `out`.
     fn put(&mut self, tip: &Tip, center: V3, flow: f64, out: &mut Vec<Stamp>) {
         let last = self.last_center.replace(center);
-        let motion = last.map_or([0.0; 3], |last| arc_motion(last, center));
+        let mut motion = last.map_or([0.0; 3], |last| arc_motion(last, center));
+        if tip.brush.mode == Mode::Uplift {
+            // A stroke that goes back keeps its axis.
+            let back = dot(self.heading, motion) < 0.0;
+            let keep = if back { -UPLIFT_STEADY } else { UPLIFT_STEADY };
+            let sum = add(scale(self.heading, keep), motion);
+            motion = add(sum, scale(center, -dot(sum, center)));
+            self.heading = motion;
+        }
         let stamp = tip.stamp(center, flow, motion);
-        if last.is_none() && stamp.grain > 0.0 {
+        if last.is_none() && (stamp.grain > 0.0 || stamp.shape.follows()) {
             self.held = Some(stamp);
             return;
         }
@@ -2086,6 +2111,7 @@ impl Stroke {
         let Some(dir) = sample.dir else {
             self.finish(brush, face_size, out);
             (self.last, self.end, self.last_center) = (None, None, None);
+            self.heading = [0.0; 3];
             return;
         };
         let level = match (self.level, brush.target_level()) {
@@ -2235,7 +2261,7 @@ mod tests {
     use vale_terrain::{Elevation, Heightmap};
 
     use super::*;
-    use crate::globe::math::{dot, length, lonlat_to_dir};
+    use crate::globe::math::{length, lonlat_to_dir};
 
     #[test]
     fn the_specs_of_the_hills_carry_their_scale_and_fit() {
@@ -3594,6 +3620,7 @@ mod tests {
             invert: false,
             inlet: vale_terrain::Inlet::default(),
             irregularity: 0.0,
+            shape: Default::default(),
             profile: None,
             limits: Limits::default(),
         })

@@ -241,6 +241,7 @@ fn stamp(mode: Mode, center: [f64; 3], radius: f64, flow: f64, strength: f64) ->
         channel: ChannelShape::default(),
         inlet: vale_terrain::Inlet::default(),
         irregularity: 0.0,
+        shape: Default::default(),
         profile: None,
         limits: Limits::default(),
     }

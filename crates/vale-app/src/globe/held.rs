@@ -199,7 +199,7 @@ impl Globe {
         if uplift.rising.is_some() {
             return self.uplift_with_particles();
         }
-        let erosion = self.brush.erosion.clamp(0.0, 1.0);
+        let erosion = self.brush.erosion.clamp(0.0, 1.0) * self.brush.uplift_shape.erosion();
         if let Some(step) = self.eroder.poll() {
             if !step.is_empty() {
                 for (touched, rect) in active.touched.iter_mut().zip(step.rects()) {
@@ -343,7 +343,7 @@ impl Globe {
             rising.begun = true;
             let spec = RisingSpec {
                 settings: self.brush.particle_settings(PARTICLE_STEP_MYR),
-                erosion: self.brush.erosion.clamp(0.0, 1.0),
+                erosion: self.brush.erosion.clamp(0.0, 1.0) * self.brush.uplift_shape.erosion(),
                 branching: (self.world_seed, self.brush.branching),
                 limits: self.brush.limits(),
                 world_km: self.world_km,

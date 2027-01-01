@@ -13,7 +13,7 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use std::ops::Range;
 
 use crate::folds::MeanGround;
-use crate::heightmap::{Heightmap, Stamp, TILE_SIZE, hash, noise3, noise3x};
+use crate::heightmap::{Heightmap, Stamp, TILE_SIZE, gap_part, hash, noise3, noise3x};
 use crate::line::{LinePlace, smoothstep, unit};
 use crate::math::{V3, angle, scale};
 use crate::range::{RangeLine, RangePlan};
@@ -86,6 +86,8 @@ pub enum StrataShape {
     /// The dome of an uplift. The number is the rise of the ground of one pass
     /// of the brush with no erosion, in meters.
     Dome(f64),
+    /// Flat layers that go up with a plateau.
+    Table,
     /// The core and the sheets of a range.
     Belt,
 }
@@ -108,6 +110,8 @@ pub struct Strata {
     /// The brush radius in texels.
     radius: f64,
     seed: u32,
+    /// The last stamp of an uplift. Its gaps are the gaps of the stroke.
+    stamp: Option<Stamp>,
 }
 
 /// A set of a stroke: layers with the mean thickness in meters and the mean
@@ -167,7 +171,7 @@ impl Strata {
         let old = before.rock()?.clone();
         let mut set = match shape {
             _ if !lay => LayerSet::none(),
-            StrataShape::Dome(_) => set(
+            StrataShape::Dome(_) | StrataShape::Table => set(
                 &[
                     (420.0, 0.08),
                     (330.0, 0.95),
@@ -211,6 +215,7 @@ impl Strata {
             means: HashMap::new(),
             shape,
             seed,
+            stamp: None,
         })
     }
 
@@ -227,6 +232,7 @@ impl Strata {
     /// Raises the rock by the next stamps of an uplift.
     pub fn uplift(&mut self, stamps: &[Stamp]) {
         self.raised.uplift_all(stamps);
+        self.stamp = stamps.last().copied().or(self.stamp);
         self.raise(None);
     }
 
@@ -377,7 +383,12 @@ impl Strata {
         let dir = self.before.texel_dir(face, x, y);
         let key = (face, x / TILE_SIZE, y / TILE_SIZE);
         let mean = self.means.get(&key)?;
+        // The rise with no gaps. A gap is not an edge of the mountains, so the
+        // layers do not bend around it.
+        let gaps = self.stamp.map_or(1.0, |s| gap_part(dir, &s, &self.before));
+        let whole = up / gaps.max(0.05);
         let (lift, part) = match self.shape {
+            StrataShape::Table => (whole, smoothstep(DOME_EDGE_M[0], DOME_EDGE_M[1], whole)),
             StrataShape::Dome(full) => {
                 let gain = (DOME_M / full.max(1.0)).max(1.0);
                 let size = 0.45 * self.radius * FRAC_PI_2 / self.before.face_size() as f64;
@@ -386,7 +397,7 @@ impl Strata {
                 let alpine = alpine(full);
                 if alpine > 0.0 {
                     // About the distance from the edge of the brush, in radii.
-                    let part = (up / (1.2 * full.max(1.0))).min(1.0);
+                    let part = (whole / (1.2 * full.max(1.0))).min(1.0);
                     let inside = (1.0 - 2.0 * part).acos() / PI;
                     // The noise changes fast away from the edge and slowly
                     // along it, so the folds are long and follow the edge of
@@ -401,7 +412,7 @@ impl Strata {
                         + smoothstep(0.1, 0.45, inside) * FOLD_M * fold;
                     lift += alpine * (high.max(0.0) - lift);
                 }
-                (lift, smoothstep(DOME_EDGE_M[0], DOME_EDGE_M[1], up))
+                (lift, smoothstep(DOME_EDGE_M[0], DOME_EDGE_M[1], whole))
             }
             StrataShape::Belt => {
                 let (lift, part) = self.belt(plans.get(&key)?, dir)?;

@@ -48,13 +48,13 @@ use noise::{
 };
 pub(crate) use noise::{
     UpliftRate, brush_rect, coast_gain, coast_noise, coast_step, coast_target, falloff, floor,
-    fractal, hash, inlet_curves, mode_octaves, noise_relief, noise3, noise3x, shape_level,
-    terrace_level,
+    fractal, gap_part, hash, inlet_curves, mode_octaves, noise_relief, noise3, noise3x,
+    shape_level, terrace_level, uplift_is_plain,
 };
 #[cfg(test)]
 use noise::{WARP_MARGIN, noise_octaves};
 #[cfg(feature = "gpu")]
-pub(crate) use noise::{grain_axis, inlet_ring, irregularity_of};
+pub(crate) use noise::{grain_axis, inlet_ring, irregularity_of, openness, uplift_side};
 #[cfg(feature = "gpu")]
 pub(crate) use shore::ShoreTile;
 pub(crate) use shore::{Shore, ShoreField};
@@ -249,6 +249,22 @@ impl Limits {
     }
 }
 
+/// The shape of the ground that the uplift mode raises.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UpliftShape {
+    /// The brush circle, with an even edge.
+    #[default]
+    Round,
+    /// A long range along the stroke, with pointed ends.
+    Range,
+    /// A flat top with a steep edge.
+    Plateau,
+    /// A low, wide rise.
+    Swell,
+    /// Blocks with flat ground between them.
+    Hills,
+}
+
 /// One touch of the brush on the sphere.
 #[derive(Clone, Copy, Debug)]
 pub struct Stamp {
@@ -303,6 +319,8 @@ pub struct Stamp {
     /// How far the outline of the uplift mode goes in from the brush circle,
     /// from 0 to 1. At 0, the outline is the circle.
     pub irregularity: f64,
+    /// The shape of the uplift mode.
+    pub shape: UpliftShape,
     /// The grain of the noise mode. The features of the noise are `1 + grain`
     /// times longer along the great circle of `motion` than across it. With
     /// zero grain or zero motion, the noise has no direction.

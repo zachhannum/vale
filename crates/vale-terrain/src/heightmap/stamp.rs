@@ -305,7 +305,7 @@ impl Heightmap {
                         let old_level = texels.get(offset, base);
                         let old = f64::from(old_level);
                         let new = match stamp.mode {
-                            Mode::Uplift if stamp.relief > 0.0 || stamp.irregularity > 0.0 => {
+                            Mode::Uplift if !uplift_is_plain(stamp) => {
                                 let p = face_dir(face, fu, fv);
                                 let rate = UpliftRate::new(p, stamp, octaves).at(p, stamp);
                                 old + amount * stamp.strength * rate

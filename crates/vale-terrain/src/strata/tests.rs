@@ -64,6 +64,7 @@ fn stamps(map: &Heightmap) -> Vec<Stamp> {
         channel: Default::default(),
         inlet: Default::default(),
         irregularity: 0.0,
+        shape: Default::default(),
         profile: None,
         limits: Default::default(),
     };
@@ -308,4 +309,25 @@ fn equal_strokes_give_equal_rock() {
     for (a, b) in both(&map, true).iter().zip(both(&map, true)) {
         assert!(a.rock() == b.rock());
     }
+}
+
+#[test]
+fn the_layers_of_a_plateau_go_up_with_the_ground_and_do_not_fold() {
+    let map = plain();
+    let mut strata = Strata::new(map.snapshot(), StrataShape::Table, RADIUS, 4, true).unwrap();
+    strata.uplift(&stamps(&map));
+    let plans = HashMap::new();
+    let mut seen = 0;
+    for y in (0..N).step_by(3) {
+        for x in (0..N).step_by(3) {
+            let Some(place) = strata.place(&plans, 0, x, y) else {
+                continue;
+            };
+            let dir = map.texel_dir(0, x, y);
+            let mean = strata.means[&(0, x / TILE_SIZE, y / TILE_SIZE)].at(dir) as f32;
+            assert!((place.top - mean - place.up).abs() < 0.5);
+            seen += 1;
+        }
+    }
+    assert!(seen > 20, "{seen}");
 }

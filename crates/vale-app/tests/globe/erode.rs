@@ -611,6 +611,23 @@ fn with_the_erosion_at_zero_uplift_gives_the_result_of_raise() {
 
 #[test]
 #[ignore = "gpu"]
+fn a_stroke_of_each_uplift_shape_is_its_own_ground_and_one_undo_step() {
+    use vale_terrain::UpliftShape::{Hills, Plateau, Range, Round, Swell};
+    let _gpu = one_gpu_test();
+    let mut h = uplift_harness();
+    let before = all_levels(&h);
+    let mut grounds = Vec::new();
+    for shape in [Round, Range, Plateau, Swell, Hills] {
+        h.state_mut().globe.brush.uplift_shape = shape;
+        let after = pen_stroke_on_the_equator(&mut h);
+        assert!(after != before && !grounds.contains(&after), "{shape:?}");
+        grounds.push(after);
+        undo_stroke(&mut h, &before);
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
 fn painting_does_not_wait_for_an_uplift_erosion_step() {
     const N: usize = 2048;
     let _gpu = one_gpu_test();

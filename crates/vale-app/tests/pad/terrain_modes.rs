@@ -1076,8 +1076,10 @@ fn the_brush_panel_has_the_floor_and_the_ceiling() {
         Some("Warp"),
         Some("Push"),
     ] {
-        // The portrait iPad has the height for all the rows of each mode.
-        let mut h = pad(BOARDS[1]);
+        // The portrait iPad has the height for all the rows of each mode but
+        // Uplift.
+        let tall = if mode == Some("Uplift") { 200.0 } else { 0.0 };
+        let mut h = pad((BOARDS[1].0, BOARDS[1].1 + tall));
         tap(&mut h, "Brush settings");
         if let Some(mode) = mode {
             choose_mode(&mut h, mode);
@@ -1942,6 +1944,16 @@ fn the_brush_panel_has_the_irregularity_of_the_uplift_mode() {
         slide_to_end(&mut h, "Brush irregularity", right);
         assert_eq!(h.state().globe.brush.uplift_irregularity, value);
     }
+    assert_eq!(
+        h.state().globe.brush.uplift_shape,
+        vale_terrain::UpliftShape::Round
+    );
+    tap(&mut h, "Plateau");
+    assert_eq!(
+        h.state().globe.brush.uplift_shape,
+        vale_terrain::UpliftShape::Plateau
+    );
+    screenshot::save(&mut h, "uplift-shape-pad");
     check_controls(&h, "the Uplift mode");
 }
 

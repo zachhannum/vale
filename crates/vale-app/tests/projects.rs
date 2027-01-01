@@ -189,6 +189,7 @@ fn paint(map: &mut Heightmap) {
         invert: false,
         inlet: vale_terrain::Inlet::default(),
         irregularity: 0.0,
+        shape: Default::default(),
         profile: None,
         limits: Limits::default(),
     });

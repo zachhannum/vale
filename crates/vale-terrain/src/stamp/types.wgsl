@@ -53,8 +53,21 @@ struct Stamp {
     // The level of 0 m for the relief of the noise mode. It can be out of
     // the range.
     relief_base: f32,
-    // The `outline_bend` of the uplift mode.
+    // The irregularity of the uplift mode, and the numbers of its shape, as in
+    // `FaceStamp`.
     irregularity: f32,
+    uplift_long: f32,
+    uplift_bend: f32,
+    uplift_edge: f32,
+    uplift_rise: f32,
+    uplift_flat: f32,
+    uplift_floor: f32,
+    uplift_piece: f32,
+    uplift_depth: f32,
+    uplift_open: f32,
+    uplift_plain: u32,
+    uplift_level: u32,
+    pad: u32,
     // `land.wgsl` gives the numbers of the land mode.
 }
 
