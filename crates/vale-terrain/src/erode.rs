@@ -1768,7 +1768,8 @@ impl Erosion {
         if stamp.relief <= 0.0 && stamp.irregularity.amount <= 0.0 {
             return self.raise(brushes, stamp.strength);
         }
-        let octaves = mode_octaves(Mode::Uplift, stamp.scale, self.face_size);
+        let face_size = self.face_size;
+        let octaves = mode_octaves(Mode::Uplift, stamp.scale, face_size);
         let place = |p| UpliftRate::new(p, stamp, octaves);
         self.raise_at(brushes, stamp.strength, place, |place, p, brush| {
             let stamp = Stamp {
@@ -1777,7 +1778,7 @@ impl Erosion {
                 hardness: brush.hardness,
                 ..*stamp
             };
-            place.at(p, &stamp)
+            place.at(p, &stamp, face_size)
         });
     }
 

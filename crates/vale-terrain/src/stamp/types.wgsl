@@ -53,7 +53,7 @@ struct Stamp {
     // The level of 0 m for the relief of the noise mode. It can be out of
     // the range.
     relief_base: f32,
-    // The `Irregularity` of the uplift mode: its amount and its seed.
+    // The `Irregularity` of the outline: its amount and its seed.
     irregularity: f32,
     outline_seed: u32,
     // `land.wgsl` gives the numbers of the land mode.
