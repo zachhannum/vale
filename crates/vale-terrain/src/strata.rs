@@ -17,7 +17,7 @@ use crate::heightmap::{Heightmap, Stamp, TILE_SIZE, hash, noise3, noise3x};
 use crate::line::{LinePlace, smoothstep, unit};
 use crate::math::{V3, angle, scale};
 use crate::range::{RangeLine, RangePlan};
-use crate::rock::{FoldPlace, LayerSet, RockMap, texel_past};
+use crate::rock::{FoldPlace, LayerSet, RockMap, RockSet, RockTypesFull, texel_past};
 
 type Key = (usize, usize, usize);
 
@@ -90,6 +90,38 @@ pub enum StrataShape {
     Belt,
 }
 
+/// What a stroke does to the rock layers.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum StrataRock {
+    /// It raises the layers that are there and lays none.
+    Keep,
+    /// It lays the layers of its shape. The seed changes them.
+    #[default]
+    Automatic,
+    /// It lays this set with no change.
+    Set(RockSet),
+}
+
+impl StrataRock {
+    fn layers(self, shape: StrataShape, seed: u32) -> LayerSet {
+        match self {
+            StrataRock::Keep => LayerSet::none(),
+            StrataRock::Automatic => automatic(shape, seed),
+            StrataRock::Set(set) => LayerSet::of(&set),
+        }
+    }
+
+    /// Makes room for the layers of a stroke, as `RockMap::make_room` does.
+    pub fn make_room(
+        self,
+        rock: &mut RockMap,
+        shape: StrataShape,
+        seed: u32,
+    ) -> Result<(), RockTypesFull> {
+        rock.make_room_for(&self.layers(shape, seed))
+    }
+}
+
 /// The rock of an open stroke.
 pub struct Strata {
     before: Heightmap,
@@ -154,48 +186,56 @@ fn alpine(height: f64) -> f64 {
     smoothstep(ALPINE_M[0], ALPINE_M[1], height)
 }
 
+/// The layers of a shape. High mountains have less contrast than a dome.
+fn automatic(shape: StrataShape, seed: u32) -> LayerSet {
+    let mut set = match shape {
+        StrataShape::Dome(_) => set(
+            &[
+                (420.0, 0.08),
+                (330.0, 0.95),
+                (620.0, 0.05),
+                (420.0, 0.9),
+                (520.0, 0.1),
+                (0.0, 0.48),
+            ],
+            seed,
+        ),
+        StrataShape::Belt => set(
+            &[
+                (380.0, 0.08),
+                (400.0, 0.92),
+                (620.0, 0.08),
+                (420.0, 0.92),
+                (480.0, 0.12),
+                (0.0, 0.62),
+            ],
+            seed,
+        ),
+    };
+    if let StrataShape::Dome(full) = shape {
+        let even = ALPINE_EVEN * alpine(full);
+        for (_, hard) in &mut set.layers {
+            *hard += even * (ALPINE_HARD - *hard);
+            *hard = (*hard * 20.0).round() / 20.0;
+        }
+    }
+    set
+}
+
 impl Strata {
-    /// Starts a stroke on the ground `before`. With `lay` false, the stroke
-    /// lays no layers. `None`: the ground has no rock layers.
+    /// Starts a stroke on the ground `before`. `None`: the ground has no rock
+    /// layers.
     pub fn new(
         before: Heightmap,
         shape: StrataShape,
         radius: f64,
         seed: u32,
-        lay: bool,
+        rock: StrataRock,
     ) -> Option<Strata> {
-        let old = before.rock()?.clone();
-        let mut set = match shape {
-            _ if !lay => LayerSet::none(),
-            StrataShape::Dome(_) => set(
-                &[
-                    (420.0, 0.08),
-                    (330.0, 0.95),
-                    (620.0, 0.05),
-                    (420.0, 0.9),
-                    (520.0, 0.1),
-                    (0.0, 0.48),
-                ],
-                seed,
-            ),
-            StrataShape::Belt => set(
-                &[
-                    (380.0, 0.08),
-                    (400.0, 0.92),
-                    (620.0, 0.08),
-                    (420.0, 0.92),
-                    (480.0, 0.12),
-                    (0.0, 0.62),
-                ],
-                seed,
-            ),
-        };
-        if let StrataShape::Dome(full) = shape {
-            let even = ALPINE_EVEN * alpine(full);
-            for (_, hard) in &mut set.layers {
-                *hard += even * (ALPINE_HARD - *hard);
-                *hard = (*hard * 20.0).round() / 20.0;
-            }
+        let mut old = before.rock()?.clone();
+        let set = rock.layers(shape, seed);
+        if old.make_room_for(&set).is_err() {
+            tracing::warn!("the list of the types of rock is full, so the stroke uses near types");
         }
         let mut raised = before.snapshot();
         raised.clear_changes();

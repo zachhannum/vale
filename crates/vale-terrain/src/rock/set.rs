@@ -146,7 +146,12 @@ impl RockMap {
     /// full, the types that no cell has go away. An undo step holds the types
     /// of its own rock, so it does not need them.
     pub fn make_room(&mut self, set: &RockSet) -> Result<(), RockTypesFull> {
-        let wanted = LayerSet::of(set).hardnesses();
+        self.make_room_for(&LayerSet::of(set))
+    }
+
+    /// Makes room for the types of the layers of a stroke.
+    pub(crate) fn make_room_for(&mut self, set: &LayerSet) -> Result<(), RockTypesFull> {
+        let wanted = set.hardnesses();
         let fits = |types: &BTreeMap<u8, f64>| {
             types.len() + missing_types(types, &wanted) <= usize::from(u8::MAX)
         };

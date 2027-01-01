@@ -28,6 +28,9 @@ impl LayerSet {
 
     /// The hardness of each type that a stroke with the set can use.
     pub fn hardnesses(&self) -> Vec<f64> {
+        if self.layers.is_empty() {
+            return Vec::new();
+        }
         (self.layers.iter().map(|layer| layer.1))
             .chain([WEAK_SOFT, WEAK_HARD])
             .collect()
