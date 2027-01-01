@@ -155,6 +155,11 @@ const GRADED_KM2: f32 = 25.0;
 /// kilometers. The steep heads of the valleys keep the ridges sharp.
 const HEAD_KM2: f32 = 2.0;
 
+/// The fine pass gives back all the height to ground that drains less than the
+/// first area, and none to a valley that drains more than the second one, in
+/// square kilometers.
+const GIVEN_KM2: (f32, f32) = (3.0, 100.0);
+
 /// The deviation of the bell that gives the steepness of the valleys around a
 /// cell, in kilometers.
 const AROUND_KM: f32 = 12.0;
@@ -360,7 +365,7 @@ fn add_rows<'a>(out: &mut [f32], bell: &[f32], row: impl Fn(usize) -> &'a [f32])
 }
 
 /// Blurs `data` with a bell of the standard deviation `sigma`, in cells.
-fn blur(data: &[f32], side: usize, sigma: f32) -> Vec<f32> {
+pub(crate) fn blur(data: &[f32], side: usize, sigma: f32) -> Vec<f32> {
     if sigma <= 0.0 {
         return data.to_vec();
     }
@@ -794,6 +799,25 @@ impl Particles {
         self.erode();
     }
 
+    /// Raises the ground between the valleys by the heights `given`, in
+    /// meters. A valley gets less where more land drains through it. The rivers
+    /// of the last run stay in their valleys.
+    pub(crate) fn give_back(&mut self, given: &[f32]) {
+        self.flood();
+        let tree = self.tree();
+        let most = (GIVEN_KM2.1 / GIVEN_KM2.0).ln();
+        for ((level, given), tree) in self.level.iter_mut().zip(given).zip(tree) {
+            let down = (tree / GIVEN_KM2.0).max(1.0).ln() / most;
+            *level += given * (1.0 - down).max(0.0);
+        }
+    }
+
+    /// One step of the erosion with the water of the last run.
+    pub(crate) fn step_still(&mut self) {
+        self.flood();
+        self.erode();
+    }
+
     /// How much steeper a valley of `GRADED_KM2` is than a valley of the
     /// drained area `area`, for equal steepness.
     fn steeper(area: f32) -> f32 {
@@ -1171,14 +1195,9 @@ impl Particles {
         }
     }
 
-    /// The drained area that cuts each cell, in square kilometers. A valley
-    /// of the drainage tree is one cell wide, and the particles place the
-    /// rivers that are larger than `tree_km2`.
-    fn discharge(&self) -> Vec<f32> {
-        let most = self.settings.tree_km2;
-        if most <= 0.0 {
-            return self.area.clone();
-        }
+    /// The drained area of each cell in the drainage tree of the ground, in
+    /// square kilometers.
+    fn tree(&self) -> Vec<f32> {
         let mut tree = vec![self.cell_km * self.cell_km; self.area.len()];
         for &(cell, area) in &self.inflow {
             tree[cell as usize] += area;
@@ -1189,6 +1208,18 @@ impl Particles {
                 tree[to as usize] += tree[i as usize];
             }
         }
+        tree
+    }
+
+    /// The drained area that cuts each cell, in square kilometers. A valley
+    /// of the drainage tree is one cell wide, and the particles place the
+    /// rivers that are larger than `tree_km2`.
+    fn discharge(&self) -> Vec<f32> {
+        let most = self.settings.tree_km2;
+        if most <= 0.0 {
+            return self.area.clone();
+        }
+        let tree = self.tree();
         let n = self.side;
         let core = self.settings.core;
         par::cells(tree.len(), |i| {

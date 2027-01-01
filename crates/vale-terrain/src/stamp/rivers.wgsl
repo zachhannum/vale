@@ -268,6 +268,12 @@ fn cell_drop(cell: vec2<i32>) -> vec2<f32> {
     return vec2<f32>(f32(change & 0xffffu), f32(change >> 16u));
 }
 
+// The weights of a quadratic B-spline for 3 cells, at the distance `t` from the
+// center of the middle one.
+fn cell_weights(t: f32) -> array<f32, 3> {
+    return array<f32, 3>(0.5 * (0.5 - t) * (0.5 - t), 0.75 - t * t, 0.5 * (0.5 + t) * (0.5 + t));
+}
+
 // The drop and the rise of an erode pass at a texel, in levels, without the
 // channels. The steps are those of `ErodeStep::change_at`.
 fn drop_at(at: vec2<i32>) -> vec2<f32> {
@@ -297,8 +303,8 @@ fn drop_at(at: vec2<i32>) -> vec2<f32> {
     let whole = floor(c + 0.5);
     let t = c - whole;
     let p = vec2<i32>(whole);
-    let wx = array<f32, 3>(0.5 * (0.5 - t.x) * (0.5 - t.x), 0.75 - t.x * t.x, 0.5 * (0.5 + t.x) * (0.5 + t.x));
-    let wy = array<f32, 3>(0.5 * (0.5 - t.y) * (0.5 - t.y), 0.75 - t.y * t.y, 0.5 * (0.5 + t.y) * (0.5 + t.y));
+    let wx = cell_weights(t.x);
+    let wy = cell_weights(t.y);
     var drop = vec2<f32>(0.0);
     for (var j = 0; j < 3; j++) {
         for (var i = 0; i < 3; i++) {
@@ -306,6 +312,48 @@ fn drop_at(at: vec2<i32>) -> vec2<f32> {
         }
     }
     return drop;
+}
+
+// The smooth surface of the cells at a texel after an erode pass. The steps
+// are those of `ErodeStep::surface_at`. The second number is 0 for a texel too
+// far from the window.
+fn surface_at(at: vec2<i32>) -> vec2<f32> {
+    let place = window_place(at);
+    if place.z == 0.0 {
+        return vec2<f32>(0.0);
+    }
+    let whole = floor(place.xy);
+    let t = place.xy - 0.5 - whole;
+    let p = vec2<i32>(whole) - group.drop_rect.xy;
+    let size = group.drop_rect.zw - group.drop_rect.xy;
+    let wx = cell_weights(t.x);
+    let wy = cell_weights(t.y);
+    var surface = 0.0;
+    for (var j = 0; j < 3; j++) {
+        for (var i = 0; i < 3; i++) {
+            let cell = clamp(p + vec2<i32>(i - 1, j - 1), vec2<i32>(0), size - 1);
+            let level = erode_index[size.x * (size.y + cell.y) + cell.x];
+            surface += wx[i] * wy[j] * f32(level);
+        }
+    }
+    return vec2<f32>(surface, 1.0);
+}
+
+// The number of levels that a texel at the level `old` goes down in an erode
+// pass. The steps are those of `ErodeStep::net_at`.
+fn net_at(at: vec2<i32>, old: f32) -> f32 {
+    let change = drop_at(at);
+    let drop = max(change.x, channel_drop(at));
+    var net = drop - change.y;
+    if drop + change.y > 0.0 && group.count != 0u {
+        let after = surface_at(at);
+        if after.y != 0.0 {
+            let above = old - (after.x + net);
+            let left = sign(above) * max(abs(above) - drop - change.y, 0.0);
+            net = old - (after.x + left);
+        }
+    }
+    return floor(net + 0.5);
 }
 
 // The same numbers as in `channel.rs` and `flow.rs`.

@@ -2,16 +2,18 @@
 //! and saves them beside real uplifted land for a comparison by eye.
 //!
 //! ```sh
-//! cargo run --release -p vale-terrain --example uplift_look -- [METHOD] [SEED...]
+//! cargo run --release -p vale-terrain --example uplift_look -- [METHOD] [radius=KM] [SEED...]
 //! ```
 //!
 //! METHOD is `raise` (no erosion), `stream` (the default erosion of Uplift),
 //! or `particles`. The picture of each seed (1, 2, and 3 if none is given) is
 //! `target/uplift-look/METHOD-SEED.png`. The columns have the circle, an
-//! irregularity of 50, 75, and 100 percent, and real land at the same scale. The top row has one tap that holds the brush in place.
-//! The bottom row has one bent stroke. The radius is 90 km in both rows. The
-//! strokes run on the CPU, with no fine pass and no rock layers. The real
-//! heights are the Terrain Tiles of the AWS Open Data program, and `curl`
+//! irregularity of 50, 75, and 100 percent, and real land at the same scale.
+//! The top row has one tap that holds the brush in place. The second row has
+//! one bent stroke. The radius is 90 km. With `particles`, `radius` sets a
+//! larger one, and a third row has a near view of the tap. The strokes run on
+//! the CPU, with no rock layers, and only `particles` has its fine pass. The
+//! real heights are the Terrain Tiles of the AWS Open Data program, and `curl`
 //! fetches the tiles that are not in `target/uplift-look/tiles`.
 
 use std::cell::RefCell;
@@ -32,6 +34,8 @@ const N: usize = 8192;
 const RADIUS_KM: f64 = 90.0;
 /// The half-widths of the views of the tap and of the stroke, in km.
 const HALF_KM: [f64; 2] = [150.0, 290.0];
+/// The half-width of the near view of a large tap, in km.
+const NEAR_KM: f64 = 250.0;
 const PX: usize = 520;
 const ZOOM: u32 = 8;
 const IRREGULARITY: [f64; 4] = [0.0, 0.5, 0.75, 1.0];
@@ -79,23 +83,23 @@ fn tap() -> Vec<V3> {
 }
 
 /// The places of the stamps of a bent stroke.
-fn stroke(seed: u32) -> Vec<V3> {
+fn stroke(seed: u32, size: f64) -> Vec<V3> {
     let turn = f64::from(seed) * 1.9;
     let steps = (380.0 / (SPACING * RADIUS_KM)) as u32;
     (0..=steps)
         .map(|k| {
             let t = 2.0 * f64::from(k) / f64::from(steps) - 1.0;
-            let (x, y) = (180.0 * t, 70.0 * (2.2 * t + turn).sin());
+            let (x, y) = (180.0 * size * t, 70.0 * size * (2.2 * t + turn).sin());
             let (s, c) = (0.5 * turn.cos()).sin_cos();
             dir(x * c - y * s, x * s + y * c)
         })
         .collect()
 }
 
-fn paint(method: Method, places: &[V3], irregularity: f64, seed: u32) -> Heightmap {
+fn paint(method: Method, places: &[V3], size: f64, irregularity: f64, seed: u32) -> Heightmap {
     let e = Elevation::default();
     let mut map = Heightmap::new(N, e.level(150.0));
-    let radius = RADIUS_KM / WORLD_KM;
+    let radius = size * RADIUS_KM / WORLD_KM;
     let erosion = if method == Method::Raise {
         0.0
     } else {
@@ -265,7 +269,12 @@ fn main() {
         Some("particles") => ("particles", Method::Particles),
         _ => ("stream", Method::Stream),
     };
-    let seeds: Vec<u32> = args.filter_map(|a| a.parse().ok()).collect();
+    let args: Vec<String> = args.collect();
+    let radius = args.iter().find_map(|a| a.strip_prefix("radius="));
+    let radius = radius.map_or(RADIUS_KM, |km| km.parse().expect("a radius in km"));
+    // The size of the brush and of the views, as a factor.
+    let size = radius / RADIUS_KM;
+    let seeds: Vec<u32> = args.iter().filter_map(|a| a.parse().ok()).collect();
     let seeds = if seeds.is_empty() {
         vec![1, 2, 3]
     } else {
@@ -279,20 +288,29 @@ fn main() {
     std::fs::create_dir_all(&out).unwrap();
     for seed in seeds {
         let step = PX as u32 + 8;
-        let mut img = RgbImage::from_pixel(8 + 5 * step, 8 + 2 * step, Rgb([60, 60, 60]));
-        for (row, places) in [tap(), stroke(seed)].iter().enumerate() {
-            let (half, y) = (HALF_KM[row], 8 + row as u32 * step);
+        let rows = if size > 1.0 { 3 } else { 2 };
+        let mut img = RgbImage::from_pixel(8 + 5 * step, 8 + rows * step, Rgb([60, 60, 60]));
+        for (row, places) in [tap(), stroke(seed, size)].iter().enumerate() {
+            let half = size * HALF_KM[row];
+            let real_place = REAL[(seed as usize + 2) % 3][row];
+            let mut views = vec![(row as u32, half)];
+            if row == 0 && rows == 3 {
+                views.push((2, NEAR_KM));
+            }
             for (column, irregularity) in IRREGULARITY.into_iter().enumerate() {
-                let map = paint(method, places, irregularity, seed);
-                let origin = (8 + column as u32 * step, y);
-                draw(&mut img, origin, half, &|x, y| {
-                    map.meters_between(dir(x, y))
+                let map = paint(method, places, size, irregularity, seed);
+                for &(row, half) in &views {
+                    let origin = (8 + column as u32 * step, 8 + row * step);
+                    draw(&mut img, origin, half, &|x, y| {
+                        map.meters_between(dir(x, y))
+                    });
+                }
+            }
+            for &(row, half) in &views {
+                draw(&mut img, (8 + 4 * step, 8 + row * step), half, &|x, y| {
+                    real.height(real_place, x, y)
                 });
             }
-            let place = REAL[(seed as usize + 2) % 3][row];
-            draw(&mut img, (8 + 4 * step, y), half, &|x, y| {
-                real.height(place, x, y)
-            });
         }
         let path = out.join(format!("{name}-{seed}.png"));
         img.save(&path).unwrap();

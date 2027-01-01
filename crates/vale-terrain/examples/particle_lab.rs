@@ -4,8 +4,8 @@
 //! cargo run --release -p vale-terrain --example particle_lab -- <folder> <name> [key=value]...
 //! ```
 //!
-//! The keys are `cell` (km), `size` (km), `steps`, `seed`, `ground` (rough or
-//! smooth), `frames`, `momentum` (none, local, shared), `water` (own, river),
+//! The keys are `cell` (km), `size` (km), `steps`, `seed`, `ground` (rough,
+//! smooth, or scarp), `frames`, `momentum` (none, local, shared), `water` (own, river),
 //! `width`, `turn`, `push`, `cut`, `capacity`, `settle`, `tree`, `core`, `grade`, `ease`, `confine`, `creep`, `time`,
 //! `noise` (m),
 //! and `scale` (pixels for each km).
@@ -16,7 +16,7 @@
 //! each place gets in a stroke, and `strokes` is the number of equal strokes.
 //! `method=stream` paints with the stream power of Erode, and
 //! `rate` is its strength. `coarse` is the size of a cell of the particles in
-//! texels, and `near` is the size of the part in the picture, in km.
+//! texels, `fine=no` leaves out the fine pass, and `near` is the size of the part in the picture, in km.
 //!
 //! `look=gradient` colors only the elevation, with a gradient of high contrast.
 //! It has no hillshade, no rivers, and no lakes.
@@ -70,6 +70,14 @@ fn ground(x: f32, y: f32, size: f32, seed: u32, rough: bool) -> f32 {
         z += (40.0 + 0.35 * range) * octaves(x, y, 80.0, 6, seed);
     }
     z
+}
+
+/// A plateau with a steep side above a plain that goes down to the east.
+fn scarp(x: f32, y: f32, size: f32, seed: u32) -> f32 {
+    let foot = 0.5 * size + 30.0 * octaves(0.0, y, 90.0, 3, seed);
+    let up = ((foot - x) / 12.0).clamp(0.0, 1.0);
+    let plateau = 2200.0 + 400.0 * octaves(x, y, 60.0, 4, seed + 9);
+    700.0 - 0.8 * x + up * plateau
 }
 
 /// The elevations and the colors of `look=gradient`, in meters. The low land
@@ -207,7 +215,8 @@ fn dir_at(x: f64, y: f64) -> [f64; 3] {
     face_dir(0, flat(x), flat(y))
 }
 
-/// Paints one stroke the way the app does.
+/// Paints one stroke the way the app does. `cells` is the width of a cell of
+/// the particles in texels, and whether the fine pass runs.
 fn paint(
     map: &mut Heightmap,
     path: &[[f64; 2]],
@@ -215,7 +224,7 @@ fn paint(
     steps: usize,
     stream: Option<f64>,
     particles: &ParticleBrush,
-    coarse: usize,
+    (coarse, refine): (usize, bool),
 ) {
     let radius = radius_km / WORLD_KM;
     let outer = OuterFlow::global(&CoarseHeights::new(map), N);
@@ -235,6 +244,7 @@ fn paint(
     }
     let mut erosion: Option<(Window, Erosion)> = None;
     let mut fine = FineErosion::default();
+    let before = map.snapshot();
     for place in path {
         let center = dir_at(place[0], place[1]);
         let near = |window: &Window| {
@@ -266,9 +276,24 @@ fn paint(
                     fine.push(&brush, rate);
                     work.brush_step(&brush, rate)
                 }
-                None => work.particle_step(&brush, particles),
+                None => {
+                    fine.push(&brush, f64::from(particles.settings.time));
+                    work.particle_step(&brush, particles)
+                }
             };
             map.erode(&step);
+        }
+    }
+    if stream.is_none() && refine {
+        for tile in fine.tiles(cell, N, WORLD_KM) {
+            let heights = WindowHeights::new(map, tile.window());
+            let mut work = Erosion::window_in(&heights, &outer);
+            work.set_branching(1, 0.5);
+            map.erode(&work.fine_tile(
+                &tile,
+                &WindowHeights::new(&before, tile.window()),
+                particles,
+            ));
         }
     }
     if stream.is_some() {
@@ -322,12 +347,16 @@ fn main() {
         number("frames", 1.0) as usize,
     );
     let (seed, scale) = (number("seed", 1.0) as u32, number("scale", 1.6));
-    let rough = find("ground").as_deref() != Some("smooth");
+    let kind = find("ground");
+    let ground = |x: f32, y: f32| match kind.as_deref() {
+        Some("scarp") => scarp(x, y, size, seed),
+        kind => ground(x, y, size, seed, kind != Some("smooth")),
+    };
     let side = (size / cell).round() as usize;
     let level: Vec<f32> = (0..side * side)
         .map(|i| {
             let (x, y) = ((i % side) as f32 + 0.5, (i / side) as f32 + 0.5);
-            ground(x * cell, y * cell, size, seed, rough)
+            ground(x * cell, y * cell)
         })
         .collect();
     if let Some(path) = find("real") {
@@ -349,7 +378,7 @@ fn main() {
         for y in middle - reach..middle + reach {
             for x in middle - reach..middle + reach {
                 let at = |i: usize| ((i as f64 + 0.5 - middle as f64) * TEXEL_KM + half) as f32;
-                let z = ground(at(x), at(y), size, seed, rough);
+                let z = ground(at(x), at(y));
                 map.set(0, x, y, elevation.level(f64::from(z)));
             }
         }
@@ -389,7 +418,10 @@ fn main() {
                 steps,
                 stream,
                 &brush,
-                number("coarse", 1.0) as usize,
+                (
+                    number("coarse", 1.0) as usize,
+                    find("fine").as_deref() != Some("no"),
+                ),
             );
         }
         let spent = start.elapsed().as_secs_f64();

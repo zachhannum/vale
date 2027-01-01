@@ -9,7 +9,7 @@
 use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
 
-use crate::erode::{ErodeBrush, ErodeStep, Erosion, ParticleBrush, Uneven};
+use crate::erode::{ErodeBrush, ErodeStep, Erosion, FineErosion, ParticleBrush, Uneven};
 use crate::flow::{Window, WindowHeights};
 use crate::heightmap::{Heightmap, Limits, Mode, Stamp};
 use crate::math::{V3, dot};
@@ -110,6 +110,19 @@ const LEAST_CELLS: usize = 128;
 const MOST_CELLS: usize = 768;
 
 impl Window {
+    pub(crate) const LEAST_PARTICLE_CELLS: usize = LEAST_CELLS;
+    pub(crate) const MOST_PARTICLE_CELLS: usize = MOST_CELLS;
+
+    /// The width of the cells of a small brush with particles, in texels.
+    pub fn particle_cell(face_size: usize, world_km: f64) -> usize {
+        let texel_km = world_km * FRAC_PI_2 / face_size as f64;
+        let mut cell = 1;
+        while 2 * cell <= face_size / LEAST_CELLS && (2 * cell) as f64 * texel_km <= CELL_KM {
+            cell *= 2;
+        }
+        cell
+    }
+
     /// The window of a stroke with particles around `center`, with the
     /// distance `reach` to its sides, in radians. The size of its cells comes
     /// from the world and not from the brush, so the rivers do not follow the
@@ -117,10 +130,7 @@ impl Window {
     /// cells gets larger ones.
     pub fn of_particles(center: V3, reach: f64, face_size: usize, world_km: f64) -> Window {
         let texel_km = world_km * FRAC_PI_2 / face_size as f64;
-        let mut cell = 1;
-        while 2 * cell <= face_size / LEAST_CELLS && (2 * cell) as f64 * texel_km <= CELL_KM {
-            cell *= 2;
-        }
+        let mut cell = Window::particle_cell(face_size, world_km);
         let texels = 2.0 * reach * world_km / texel_km;
         while texels / cell as f64 > MOST_CELLS as f64 && 2 * cell <= face_size / LEAST_CELLS {
             cell *= 2;
@@ -193,6 +203,10 @@ pub struct RisingStroke {
     count: usize,
     /// The distance along the line up to which the range is done.
     lifted: f64,
+    /// The steps of the particles, for the fine pass, and the largest width of
+    /// their cells in texels.
+    steps: FineErosion,
+    cell: usize,
 }
 
 /// Adds `step` to the sum of steps on the same cells.
@@ -223,6 +237,8 @@ impl RisingStroke {
             weather: Vec::new(),
             count: 0,
             lifted: 0.0,
+            steps: FineErosion::default(),
+            cell: 1,
         }
     }
 
@@ -258,7 +274,7 @@ impl RisingStroke {
             }
         }
         if last {
-            self.end_uplift(each);
+            self.end_uplift(strata.as_deref(), each);
         }
     }
 
@@ -289,11 +305,7 @@ impl RisingStroke {
         }));
         let mut sum: Option<ErodeStep> = None;
         let uneven = self.uneven(UPLIFT_UNEVEN, middle.radius);
-        let soft = Uneven {
-            most: HIDDEN_ROCK.0,
-            size: HIDDEN_ROCK.1 / self.spec.world_km,
-            seed: self.spec.branching.0 ^ SALT_ROCK,
-        };
+        let soft = self.soft();
         let erosion = self.erosion.as_mut().expect("the stroke has a window");
         erosion.hide_rock(&soft);
         for stamp in stamps {
@@ -327,13 +339,15 @@ impl RisingStroke {
     }
 
     /// The last steps of an uplift, and its weather.
-    fn end_uplift(&mut self, mut each: impl FnMut(ErodeStep) -> bool) {
+    fn end_uplift(&mut self, strata: Option<&Strata>, mut each: impl FnMut(ErodeStep) -> bool) {
         if self.erosion.is_none() {
             return;
         }
         let step = self.erode(&UPLIFT_VALLEYS, LAST_RUNS, &self.trail.clone());
         self.ground.erode(&step);
-        each(step);
+        if !each(step) || !self.refine(&UPLIFT_VALLEYS, strata, each) {
+            return;
+        }
         for stamp in std::mem::take(&mut self.weather) {
             self.ground.stamp(&stamp);
         }
@@ -377,6 +391,53 @@ impl RisingStroke {
             }
         }
         self.free();
+        self.refine(&RANGE_VALLEYS, strata.as_deref(), each);
+    }
+
+    /// The fine pass of the stroke. `each` gets the step of each tile, and the
+    /// pass stops if it returns `false`. Returns whether the pass did not stop.
+    fn refine(
+        &mut self,
+        valleys: &Valleys,
+        strata: Option<&Strata>,
+        mut each: impl FnMut(ErodeStep) -> bool,
+    ) -> bool {
+        self.free();
+        let world_km = self.spec.world_km;
+        let tiles = (self.steps).tiles(self.cell, self.ground.face_size(), world_km);
+        let brush = ParticleBrush {
+            settings: self.settings(valleys),
+            world_km,
+            runs: 1,
+        };
+        for tile in &tiles {
+            let heights = |map: &Heightmap| WindowHeights::new(map, tile.window());
+            let mut erosion = Erosion::window_alone(&heights(&self.ground));
+            erosion.set_risen(&heights(&self.before), &heights(&self.raised));
+            let (seed, branching) = self.spec.branching;
+            erosion.set_branching(seed, branching);
+            erosion.set_limits(self.spec.limits);
+            erosion.set_rock(strata.map(|strata| strata.rock().clone()));
+            if valleys.hold > 0.0 {
+                erosion.hide_rock(&self.soft());
+            }
+            erosion.set_water_device(self.device.clone());
+            let step = erosion.fine_tile(tile, &heights(&self.raised), &brush);
+            self.ground.erode(&step);
+            if !each(step) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The places of soft rock of an uplift on a layer without rock.
+    fn soft(&self) -> Uneven {
+        Uneven {
+            most: HIDDEN_ROCK.0,
+            size: HIDDEN_ROCK.1 / self.spec.world_km,
+            seed: self.spec.branching.0 ^ SALT_ROCK,
+        }
     }
 
     fn range_part(
@@ -454,15 +515,26 @@ impl RisingStroke {
         }
     }
 
-    fn erode(&mut self, valleys: &Valleys, runs: usize, brushes: &[ErodeBrush]) -> ErodeStep {
-        let erosion = self.erosion.as_mut().expect("the stroke has a window");
-        erosion.set_water_device(self.device.clone());
+    /// The settings of the particles for these valleys.
+    fn settings(&self, valleys: &Valleys) -> ParticleSettings {
         let mut settings = self.spec.settings;
         settings.cut *= valleys.cut;
         (settings.rise_km, settings.deep) = (valleys.rise_km, valleys.deep);
         settings.hold = valleys.hold;
         settings.time = (STEP_MYR * self.spec.erosion.clamp(0.0, 1.0)) as f32;
+        settings
+    }
+
+    fn erode(&mut self, valleys: &Valleys, runs: usize, brushes: &[ErodeBrush]) -> ErodeStep {
+        let settings = self.settings(valleys);
+        self.steps
+            .push(brushes, runs as f64 * f64::from(settings.time));
         let world_km = self.spec.world_km;
+        let erosion = self.erosion.as_mut().expect("the stroke has a window");
+        if let Some(window) = erosion.window_grid() {
+            self.cell = self.cell.max(window.cell);
+        }
+        erosion.set_water_device(self.device.clone());
         erosion.particle_step(
             brushes,
             &ParticleBrush {

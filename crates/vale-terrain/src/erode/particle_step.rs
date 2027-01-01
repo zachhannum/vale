@@ -183,8 +183,21 @@ impl Erosion {
     /// of the erosion have no effect, except the branching, which gives the
     /// noise that turns the water, the limits, and the rock.
     pub fn particle_step(&mut self, brushes: &[ErodeBrush], brush: &ParticleBrush) -> ErodeStep {
+        self.particles_under(self.weights(brushes), brushes, brush, None)
+    }
+
+    /// The step of `particle_step` with the `weights` of the brushes. With
+    /// `given`, the water does not move after the first runs, and the ground
+    /// between the valleys first rises by these heights, in meters.
+    pub(super) fn particles_under(
+        &mut self,
+        weights: Weights,
+        brushes: &[ErodeBrush],
+        brush: &ParticleBrush,
+        given: Option<&[f32]>,
+    ) -> ErodeStep {
         let mut step = self.empty_step();
-        let Weights { cells, spans, hits } = self.weights(brushes);
+        let Weights { cells, spans, hits } = weights;
         if brush.settings.time <= 0.0 || spans.iter().all(Option::is_none) {
             return step;
         }
@@ -241,6 +254,9 @@ impl Erosion {
             particles.settle(runs);
             water.settled = true;
         }
+        if let Some(given) = given {
+            water.particles.give_back(given);
+        }
         let rock = self.rock.as_ref().filter(|rock| !rock.map().is_empty());
         for _ in 0..brush.runs {
             let level = water.particles.level();
@@ -249,7 +265,11 @@ impl Erosion {
             });
             let hidden = || self.hidden_rock.clone();
             water.particles.set_rock(factors.unwrap_or_else(hidden));
-            water.particles.step();
+            if given.is_some() {
+                water.particles.step_still();
+            } else {
+                water.particles.step();
+            }
         }
         let level = water.particles.level();
         let limits = self.limits;
@@ -262,6 +282,9 @@ impl Erosion {
         if add_changes(&self.heights, &mut self.levels, &spans, side, &mut step) {
             self.stale = true;
             step.rects = self.rects(brushes, &hits);
+            if self.window_grid().is_some_and(|window| window.cell > 1) {
+                step.levels.clone_from(&self.levels);
+            }
         }
         step
     }
@@ -272,7 +295,7 @@ mod tests {
     use super::*;
     use crate::cube::Elevation;
     use crate::flow::Window;
-    use crate::heightmap::{Heightmap, Limits};
+    use crate::heightmap::{Heightmap, Limits, TexelRect};
 
     const N: usize = 8192;
 
@@ -350,6 +373,70 @@ mod tests {
         }
         assert!(changed > 1000, "{changed}");
         assert!(!sum.is_empty());
+    }
+
+    /// A step on a window of 8 by 8 cells of 4 texels. Each cell goes from the
+    /// level 5000 down to 4000.
+    fn even_step(map: &Heightmap) -> ErodeStep {
+        let window = Window::centered([1.0, 0.0, 0.0], map.face_size(), 4, 8);
+        let erosion = Erosion::window_alone(&WindowHeights::new(map, window));
+        let mut step = erosion.empty_step();
+        step.drops = vec![1000; 64];
+        step.levels = vec![4000; 64];
+        let (x0, y0) = (window.x0 as usize, window.y0 as usize);
+        let rect = TexelRect {
+            x0: x0 + 8,
+            y0: y0 + 8,
+            x1: x0 + 24,
+            y1: y0 + 24,
+        };
+        step.set_rects([Some(rect), None, None, None, None, None]);
+        step
+    }
+
+    /// Low ground waits for the cells, so it gets no pit, and high ground
+    /// goes down with them, so it leaves no wall.
+    #[test]
+    fn the_fine_relief_wears_down_with_the_cells() {
+        for (old, new) in [
+            (3500, 3500),
+            (4500, 4000),
+            (5000, 4000),
+            (5500, 4000),
+            (7000, 5000),
+        ] {
+            let mut map = Heightmap::new(1024, old);
+            let step = even_step(&map);
+            let mut parts = map.snapshot();
+            map.erode(&step);
+            assert_eq!(map.get(0, 512, 512), new, "{old}");
+            for k in 0..5 {
+                parts.erode(&step.part(k..k + 1, 5));
+            }
+            assert_eq!(parts.get(0, 512, 512), new, "{old} in parts");
+        }
+    }
+
+    #[test]
+    fn only_cells_wider_than_a_texel_wear_down_the_fine_relief() {
+        let map = Heightmap::new(N, Elevation::default().level(500.0));
+        for cell in [1, 2] {
+            let window = Window::centered([1.0, 0.0, 0.0], N, cell, 128);
+            let mut heights = WindowHeights::new(&map, window);
+            for (i, level) in heights.levels.iter_mut().enumerate() {
+                *level -= (i % 128) as u16;
+            }
+            let mut erosion = Erosion::window_alone(&heights);
+            let brush = ErodeBrush {
+                center: [1.0, 0.0, 0.0],
+                radius: 40.0 * cell as f64 * std::f64::consts::FRAC_PI_2 / N as f64,
+                hardness: 0.5,
+                flow: 1.0,
+            };
+            let step = erosion.particle_step(&[brush], &particles());
+            assert!(!step.is_empty());
+            assert_eq!(!step.levels.is_empty(), cell > 1);
+        }
     }
 
     #[test]

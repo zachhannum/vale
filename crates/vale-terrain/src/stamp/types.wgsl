@@ -68,6 +68,8 @@ struct Group {
     smooth_step: u32,
     reach: i32,
     size: i32,
+    // The number of stamps. In an erode pass, 1 if the step has the levels of
+    // its cells.
     count: u32,
     // The level of the sea.
     sea: u32,
@@ -235,7 +237,7 @@ struct Curve {
 @group(0) @binding(12) var<storage, read> erode_curves: array<Curve>;
 // A step on a window has no lines. Then this has a number for each cell of
 // `drop_rect`, row by row: the drop in the low 16 bits and the rise in the
-// high ones.
+// high ones. If `count` is 1, the levels of these cells come after them.
 @group(0) @binding(13) var<storage, read> erode_index: array<u32>;
 
 // One piece of the line of an ocean ridge. The numbers are those of
