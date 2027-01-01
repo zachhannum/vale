@@ -12,8 +12,8 @@ use vale_terrain::{
     AbyssalStroke, Bands, BasinLine, BasinSpec, ChannelMap, ChannelWindow, Elevation, ErodeBrush,
     ErodeStep, FACES, Heightmap, HotspotLine, IslandLine, Land, LandStroke, LinePlan, MarginPlan,
     MarginStroke, Mode, ParticleSettings, PenPlace, PlateauStroke, Pyramid, Rain, RangeLine, Ridge,
-    RidgeLine, RockMap, RockSet, ScarpStroke, SeamountStroke, Stamp, Strata, TexelRect, Trench,
-    TrenchLine, Window,
+    RidgeLine, RockMap, RockSet, ScarpStroke, SeamountStroke, Stamp, Strata, StrataRock, TexelRect,
+    Trench, TrenchLine, Window,
 };
 
 pub mod area;
@@ -1886,8 +1886,11 @@ pub struct Globe {
     /// The wind and the rain shadow of the world. Set by the canvas each
     /// frame.
     pub world_rain: Rain,
-    /// The layers of the rock set of the brush. Set by the canvas each frame.
-    pub rock_set: RockSet,
+    /// The layers of the folds mode. Set by the canvas each frame.
+    pub folds_rock: RockSet,
+    /// What the uplift and range modes do to the rock. Set by the canvas each
+    /// frame.
+    pub strata_rock: StrataRock,
     pub input: BrushInput,
     pub pen: Pen,
     /// The next press on the globe picks the flatten level.
@@ -2083,7 +2086,8 @@ impl Globe {
             world_km: 6371.0,
             world_seed: 0,
             world_rain: Rain::default(),
-            rock_set: RockSet::default(),
+            folds_rock: RockSet::default(),
+            strata_rock: StrataRock::default(),
             input: BrushInput::default(),
             pen: Pen::default(),
             pick_level: false,

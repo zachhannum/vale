@@ -41,7 +41,7 @@ use crate::globe::preview::RockLook;
 use crate::globe::sweep;
 use crate::globe::{Globe, Tool, WorldView, rivers, snap, stats, stroke_test, zoom_test};
 use crate::projects;
-use crate::rock_sets::{self, RockSetRef};
+use crate::rock_sets::{self, RockChoice, RockSetRef};
 use crate::ui::pad::{DELETE_VERTEX, DESELECT, MOVE_SHARED, SMOOTH_VERTICES, vector_tools};
 use crate::world::{self, three_significant};
 
@@ -556,23 +556,28 @@ fn taper_menu(ui: &mut egui::Ui, brush: &mut BrushSettings) {
 /// The menu of the Rock setting: the sets, and the form of a set of the user.
 /// It stays open while the user works in it.
 fn rock_menu(ui: &mut egui::Ui, globe: &mut Globe, project: &mut vale_store::Project) {
-    let chosen = globe.brush.rock_set.known(project);
+    let Some(chosen) = globe.brush.rock_choice(project) else {
+        return;
+    };
     let stay = egui::containers::menu::MenuConfig::new()
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
     ui.horizontal(|ui| {
         ui.label(ROCK);
-        let name = rock_sets::name(project, chosen).to_owned();
+        let name = chosen.name(project).to_owned();
         let menu = egui::containers::menu::MenuButton::new(name).config(stay);
         menu.ui(ui, |ui| {
-            for set in rock_sets::all(project) {
-                let name = rock_sets::name(project, set);
-                ui.selectable_value(&mut globe.brush.rock_set, set, name);
+            for choice in globe.brush.rock_choices(project) {
+                let on = choice == chosen;
+                if ui.selectable_label(on, choice.name(project)).clicked() {
+                    globe.brush.set_rock_choice(choice);
+                }
             }
             if ui.button(rock_set::NEW_SET).clicked() {
-                let id = rock_sets::copy(project, chosen);
-                globe.brush.rock_set = RockSetRef::User(id);
+                let id = rock_sets::copy(project, chosen.set());
+                let choice = RockChoice::Set(RockSetRef::User(id));
+                globe.brush.set_rock_choice(choice);
             }
-            if let RockSetRef::User(id) = chosen {
+            if let RockChoice::Set(RockSetRef::User(id)) = chosen {
                 ui.separator();
                 rock_form(ui, project, id);
             }
@@ -2014,10 +2019,8 @@ fn coastline_rows(
         .show(ui);
 }
 
-/// The setting of what an uplift or a range stroke does to the rock layers. The
-/// second choice lays layers.
+/// The setting of the rock layers that a stroke lays.
 pub const ROCK: &str = "Rock";
-pub const ROCK_CHOICES: [&str; 2] = ["Keep rock", "Add rock"];
 
 /// The name of the strength slider. In the uplift mode, the strength is the
 /// rate of the uplift, and in the range mode and the basin mode the height
@@ -2533,17 +2536,8 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
         seed(ui, state);
     }
     let globe = &mut state.globe;
-    if globe.brush.lays_set() {
+    if globe.has_rock_setting() {
         rock_menu(ui, globe, &mut state.doc.project);
-    }
-    if globe.lays_rock() {
-        ui.horizontal(|ui| {
-            ui.label(ROCK);
-            for (index, choice) in ROCK_CHOICES.into_iter().enumerate() {
-                let lay = &mut globe.brush.lay_layers;
-                ui.selectable_value(lay, index == 1, choice);
-            }
-        });
     }
     if globe.brush.mode == Mode::Mountains {
         let brush = &mut globe.brush;

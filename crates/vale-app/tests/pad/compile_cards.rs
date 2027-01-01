@@ -304,9 +304,15 @@ fn full_rock(face_size: usize) -> vale_terrain::RockMap {
 
 #[test]
 fn a_full_list_of_rock_types_starts_no_stroke_and_shows_an_error() {
+    for mode in [Mode::Folds, Mode::Uplift, Mode::Range] {
+        full_list_refuses(mode);
+    }
+}
+
+fn full_list_refuses(mode: Mode) {
     let mut h = brush_pad(BOARDS[0]);
     let globe = &mut h.state_mut().globe;
-    globe.brush.mode = Mode::Folds;
+    globe.brush.mode = mode;
     let rock = full_rock(globe.map.face_size());
     globe.map.load_rock(Some(rock.clone()));
     h.run_steps(2);

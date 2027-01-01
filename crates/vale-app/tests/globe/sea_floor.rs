@@ -1903,7 +1903,7 @@ fn a_folds_stroke_lays_the_rock_set_of_the_brush() {
     use vale_app::rock_sets::RockSetRef;
     let _gpu = one_gpu_test();
     let mut h = folds_harness();
-    h.state_mut().globe.brush.rock_set = RockSetRef::Ready("soft-rock");
+    h.state_mut().globe.brush.folds_rock = RockSetRef::Ready("soft-rock");
     h.run_steps(2);
     pen_line(&mut h, |_| {});
     settle(&mut h);

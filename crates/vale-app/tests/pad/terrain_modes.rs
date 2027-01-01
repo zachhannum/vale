@@ -1659,23 +1659,43 @@ fn the_particles_switch_of_the_uplift_and_range_modes_changes_their_settings() {
 }
 
 #[test]
-fn the_uplift_and_range_modes_have_the_rock_choice_on_rock_layers() {
+fn the_uplift_and_range_modes_have_the_rock_setting_on_rock_layers() {
+    use vale_app::rock_sets::{AUTOMATIC_ROCK, KEEP_ROCK, RockChoice, RockSetRef};
+    use vale_app::ui::pad::rock_set::{DELETE_SET, NEW_SET};
+    use vale_terrain::StrataRock;
     for board in [(1133.0, 744.0), BOARDS[0]] {
         for mode in ["Uplift", panels::RANGE] {
             let mut h = pad(board);
             choose_mode(&mut h, mode);
             tap(&mut h, "Brush settings");
-            assert!(row_of(&h, panels::ROCK_CHOICES[0]).is_none());
+            assert!(row_of(&h, panels::ROCK).is_none());
             let id = h.state().selected_raster().unwrap();
             assert_eq!(h.state_mut().set_rock_detail(id, Some(4)), Ok(true));
             h.run_steps(3);
-            assert!(h.state().globe.brush.lay_layers);
-            for (choice, lays) in panels::ROCK_CHOICES.into_iter().zip([false, true]) {
-                scroll_brush_to(&mut h, choice);
-                tap(&mut h, choice);
-                h.run_steps(3);
-                assert_eq!(h.state().globe.brush.lay_layers, lays, "{choice}");
+            let choice = |h: &Pad| h.state().globe.brush.strata_rock;
+            assert_eq!(choice(&h), RockChoice::Automatic);
+            scroll_brush_to(&mut h, panels::ROCK);
+            tap(&mut h, panels::ROCK);
+            tap(&mut h, KEEP_ROCK);
+            assert_eq!(choice(&h), RockChoice::Keep);
+            assert_eq!(h.state().globe.strata_rock, StrataRock::Keep);
+            for ready in &vale_terrain::READY_ROCK_SETS {
+                tap(&mut h, ready.name);
+                assert_eq!(h.state().globe.strata_rock, StrataRock::Set(ready.set));
             }
+            // The Folds mode keeps its own choice.
+            assert_eq!(h.state().globe.brush.folds_rock, RockSetRef::default());
+            screenshot::save(&mut h, &format!("pad-rock-choices-{mode}-{}", board.1));
+
+            // A set that is gone gives the default of the mode.
+            tap(&mut h, NEW_SET);
+            assert!(matches!(choice(&h), RockChoice::Set(RockSetRef::User(_))));
+            scroll_brush_to(&mut h, DELETE_SET);
+            tap(&mut h, DELETE_SET);
+            assert_eq!(h.state().globe.strata_rock, StrataRock::Automatic);
+            tap(&mut h, AUTOMATIC_ROCK);
+            assert_eq!(choice(&h), RockChoice::Automatic);
+            tap(&mut h, "Back to Brush");
             check_controls(&h, "the rock choice");
             screenshot::save(&mut h, &format!("pad-rock-choice-{mode}-{}", board.1));
         }
@@ -1793,9 +1813,9 @@ fn the_rock_setting_of_the_folds_mode_chooses_and_edits_a_set() {
         tap(&mut h, panels::ROCK);
         for ready in &vale_terrain::READY_ROCK_SETS {
             tap(&mut h, ready.name);
-            let set = h.state().globe.brush.rock_set;
+            let set = h.state().globe.brush.folds_rock;
             assert_eq!(set, RockSetRef::Ready(ready.id));
-            assert!(h.state().globe.rock_set == ready.set);
+            assert!(h.state().globe.folds_rock == ready.set);
         }
         tap(&mut h, "Hard cap");
         check_controls(&h, "the rock sets");
@@ -1809,7 +1829,10 @@ fn the_rock_setting_of_the_folds_mode_chooses_and_edits_a_set() {
             let layers = set.layers.iter();
             layers.map(|l| (l.thickness_m, l.hardness)).collect()
         };
-        assert_eq!(h.state().globe.brush.rock_set, RockSetRef::User(own(&h).id));
+        assert_eq!(
+            h.state().globe.brush.folds_rock,
+            RockSetRef::User(own(&h).id)
+        );
         assert_eq!(own(&h).name, "Hard cap 2");
         assert_eq!(layers(&h), [(400.0, 1.0), (1000.0, 0.0)]);
         type_value(&mut h, THICKNESS, "650");
@@ -1833,7 +1856,7 @@ fn the_rock_setting_of_the_folds_mode_chooses_and_edits_a_set() {
         tap(&mut h, DELETE_LAYER);
         assert_eq!(layers(&h), [(650.0, 0.85), (1000.0, 0.0)]);
         // The strokes get the layers of the form.
-        assert_eq!(h.state().globe.rock_set.layers()[0].hardness, 0.85);
+        assert_eq!(h.state().globe.folds_rock.layers()[0].hardness, 0.85);
 
         // The back button goes to the list, and then to the settings.
         tap(&mut h, "Back to Rock");
@@ -1844,7 +1867,7 @@ fn the_rock_setting_of_the_folds_mode_chooses_and_edits_a_set() {
         tap(&mut h, DELETE_SET);
         assert!(h.state().doc.project.rock_sets().is_empty());
         assert!(control(&h, NEW_SET).is_some());
-        assert!(h.state().globe.rock_set == vale_terrain::RockSet::default());
+        assert!(h.state().globe.folds_rock == vale_terrain::RockSet::default());
         tap(&mut h, "Back to Brush");
         assert!(row_of(&h, "Brush skew").is_some());
     }

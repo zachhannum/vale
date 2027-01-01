@@ -2,6 +2,7 @@
 
 use crate::*;
 
+use vale_app::rock_sets::RockChoice;
 use vale_app::session::Session;
 use vale_app::ui::Action;
 use vale_terrain::{Heightmap, RockMap, RockRule};
@@ -121,7 +122,7 @@ fn a_stroke_changes_the_rock_by_the_rule_of_its_mode() {
     ] {
         let mut h = rock_harness(mode);
         h.state_mut().globe.brush.erosion = 0.0;
-        h.state_mut().globe.brush.lay_layers = false;
+        h.state_mut().globe.brush.strata_rock = RockChoice::Keep;
         let before = h.state().globe.map.snapshot();
         pen_stroke_on_the_equator(&mut h);
         let map = &h.state().globe.map;
@@ -174,7 +175,7 @@ fn a_mountain_stroke_that_keeps_plain_rock_has_the_ground_of_no_rock_layers() {
     for mode in [Mode::Uplift, Mode::Range] {
         let [on, off] = [true, false].map(|layers| {
             let mut h = plain_harness(mode, layers);
-            h.state_mut().globe.brush.lay_layers = false;
+            h.state_mut().globe.brush.strata_rock = RockChoice::Keep;
             pen_stroke_on_the_equator(&mut h);
             assert!(!layers || rock(&h).is_empty(), "{mode:?}");
             all_levels(&h)
@@ -196,7 +197,7 @@ fn a_mountain_stroke_lays_its_layers_and_one_undo_puts_back_the_ground_and_the_r
                     plain_harness(mode, true)
                 };
                 let brush = &mut h.state_mut().globe.brush;
-                assert!(brush.lay_layers);
+                assert_eq!(brush.strata_rock, RockChoice::Automatic);
                 brush.erosion = erosion;
                 (brush.uplift_particles, brush.range_particles) = (particles, particles);
                 let (ground, old) = (all_levels(&h), rock(&h));
@@ -522,5 +523,27 @@ fn manual_screenshots_of_the_rock_of_mountains() {
             let image = overlay_image(&mut h);
             save(&image, &format!("mountain-rock-{name}-{overlay}"));
         }
+    }
+}
+
+#[test]
+#[ignore = "gpu"]
+fn an_uplift_and_a_range_lay_the_chosen_rock_set() {
+    use vale_app::rock_sets::RockSetRef;
+    let _gpu = one_gpu_test();
+    for mode in [Mode::Uplift, Mode::Range] {
+        let mut h = plain_harness(mode, true);
+        let set = RockSetRef::Ready("soft-rock");
+        h.state_mut().globe.brush.strata_rock = RockChoice::Set(set);
+        h.run_steps(2);
+        pen_stroke_on_the_equator(&mut h);
+        let rock = rock(&h);
+        let used = (rock.tiles().into_iter()).flat_map(|key| rock.top_types(key).unwrap());
+        let hard: Vec<f64> = used.filter_map(|k| rock.types().get(&k).copied()).collect();
+        // The soft rock of the set, and its weak edge.
+        assert!(
+            !hard.is_empty() && hard.iter().all(|h| *h <= 0.2),
+            "{mode:?}"
+        );
     }
 }

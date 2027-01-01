@@ -604,9 +604,11 @@ impl Globe {
         visible && self.map.rock().is_some()
     }
 
-    /// True if the brush has the setting of its rock layers.
-    pub fn lays_rock(&self) -> bool {
-        self.map.rock().is_some() && self.brush.strata_shape().is_some()
+    /// True if the brush shows its Rock setting. The uplift and range modes
+    /// need a layer with rock layers.
+    pub fn has_rock_setting(&self) -> bool {
+        self.brush.mode == vale_terrain::Mode::Folds
+            || self.brush.strata_shape().is_some() && self.map.rock().is_some()
     }
 
     /// True if the view shows the rock overlay.

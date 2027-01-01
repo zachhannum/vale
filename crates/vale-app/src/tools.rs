@@ -16,7 +16,7 @@ use crate::globe::line::LineSettings;
 use crate::globe::snap::SnapSettings;
 use crate::globe::sweep;
 use crate::pen::PenSwitch;
-use crate::rock_sets::RockSetRef;
+use crate::rock_sets::{RockChoice, RockSetRef};
 use crate::strip::{self, Pins};
 
 /// The file in the state folder that holds the settings.
@@ -235,7 +235,7 @@ const CURVES: [Field<TaperCurve>; 4] = [
     ("folds_taper_height", |b| &mut b.folds_taper_height),
 ];
 
-const BOOLS: [Field<bool>; 22] = [
+const BOOLS: [Field<bool>; 21] = [
     ("coast_profile", |b| &mut b.coast_profile),
     ("coast_scale_lock", |b| &mut b.coast_scale_lock),
     ("folds_taper", |b| &mut b.folds_taper),
@@ -245,7 +245,6 @@ const BOOLS: [Field<bool>; 22] = [
     ("uplift_particles", |b| &mut b.uplift_particles),
     ("range_particles", |b| &mut b.range_particles),
     ("mountains_particles", |b| &mut b.mountains_particles),
-    ("lay_layers", |b| &mut b.lay_layers),
     ("noise_ridged", |b| &mut b.noise_ridged),
     ("noise_inverted", |b| &mut b.noise_inverted),
     ("floor_on", |b| &mut b.floor_on),
@@ -571,7 +570,8 @@ impl Tools {
         if let Some(kind) = name(&INLET_KINDS, brush.inlet_kind) {
             lines.push(format!("inlet_kind {kind}"));
         }
-        lines.push(format!("rock_set {}", brush.rock_set.text()));
+        lines.push(format!("folds_rock {}", brush.folds_rock.text()));
+        lines.push(format!("strata_rock {}", brush.strata_rock.text()));
         if let Some(sides) = name(&COAST_SIDES, brush.coast_sides) {
             lines.push(format!("coast_sides {sides}"));
         }
@@ -686,8 +686,14 @@ impl Tools {
         if let Some(&(kind, _)) = kind {
             brush.inlet_kind = kind;
         }
-        if let Some(set) = value("rock_set").and_then(RockSetRef::parse) {
-            brush.rock_set = set;
+        if let Some(set) = value("folds_rock").and_then(RockSetRef::parse) {
+            brush.folds_rock = set;
+        }
+        // An older file has the key `lay_layers`.
+        if let Some(choice) = value("strata_rock").and_then(RockChoice::parse) {
+            brush.strata_rock = choice;
+        } else if value("lay_layers").is_some_and(|v| v == "false") {
+            brush.strata_rock = RockChoice::Keep;
         }
         let sides = value("coast_sides").and_then(|n| COAST_SIDES.iter().find(|s| s.1 == n));
         if let Some(&(sides, _)) = sides {
@@ -1070,8 +1076,8 @@ mod tests {
         globe.brush.uplift_particles = true;
         globe.brush.range_particles = true;
         globe.brush.mountains_particles = true;
-        globe.brush.lay_layers = false;
-        globe.brush.rock_set = RockSetRef::Ready("hard-cap");
+        globe.brush.strata_rock = RockChoice::Set(RockSetRef::Ready("soft-rock"));
+        globe.brush.folds_rock = RockSetRef::Ready("hard-cap");
         globe.brush.range_uniformity = 0.3;
         globe.brush.mountains_height_m = 4500.0;
         globe.brush.mountains_plateau = 0.4;
@@ -1176,8 +1182,9 @@ mod tests {
         assert_eq!(next.brush.tilt_erosion, 0.8);
         assert!(next.brush.uplift_particles && next.brush.range_particles);
         assert!(next.brush.basin_particles && next.brush.mountains_particles);
-        assert!(next.brush.tilt_particles && !next.brush.lay_layers);
-        assert_eq!(next.brush.rock_set, RockSetRef::Ready("hard-cap"));
+        assert!(next.brush.tilt_particles);
+        assert_eq!(next.brush.folds_rock, RockSetRef::Ready("hard-cap"));
+        assert_eq!(next.brush.strata_rock, globe.brush.strata_rock);
         assert_eq!(next.brush.range_uniformity, 0.3);
         assert_eq!(next.brush.mountains_height_m, 4500.0);
         assert_eq!(next.brush.mountains_plateau, 0.4);
@@ -1300,6 +1307,19 @@ mod tests {
         assert!(next.brush.hotspot_reefs);
         assert!(next.brush.hotspot_age_progression);
         assert_eq!(next.brush.hotspot_height_m, vale_terrain::HOTSPOT_HEIGHT_M);
+    }
+
+    #[test]
+    fn a_file_with_the_old_switch_of_the_rock_keeps_the_rock() {
+        for (lays, choice) in [("false", RockChoice::Keep), ("true", RockChoice::Automatic)] {
+            let mut next = Globe::new();
+            let (brush, line) = (&mut next.brush, &mut next.line);
+            let mut tool = Tool::Pan;
+            let mut snap = SnapSettings::default();
+            let text = format!("brush_mode uplift\nlay_layers {lays}\n");
+            next.tools.load(&text, &mut tool, brush, line, &mut snap);
+            assert_eq!(next.brush.strata_rock, choice);
+        }
     }
 
     #[test]

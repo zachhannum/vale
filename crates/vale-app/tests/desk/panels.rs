@@ -8,7 +8,7 @@ use vale_app::globe::select::FeatureRef;
 use vale_app::ui::desk::docks::{self, PanelId};
 use vale_app::ui::desk::panels;
 use vale_app::ui::pad::LayerRef;
-use vale_app::ui::panels::ROCK_CHOICES;
+use vale_app::ui::panels::ROCK;
 use vale_store::LayerId;
 use vale_terrain::Mode;
 
@@ -195,9 +195,7 @@ fn the_tool_panel_has_the_rock_choice_of_the_mountain_brushes_on_rock_layers() {
         assert!(state.set_rock_detail(id, rock.then_some(4)).is_ok());
         state.globe.brush.mode = mode;
         h.run_steps(3);
-        for choice in ROCK_CHOICES {
-            assert_eq!(control(&h, choice).is_some(), shown, "{mode:?} {choice}");
-        }
+        assert_eq!(control(&h, ROCK).is_some(), shown, "{mode:?}");
         if shown {
             crate::screenshot::save(&mut h, &format!("desk-rock-choice-{mode:?}"));
         }
@@ -212,7 +210,6 @@ fn click(h: &mut Desk, name: &str) {
 #[test]
 fn the_tool_panel_has_the_rock_sets_of_the_folds_brush() {
     use vale_app::ui::pad::rock_set::{ADD_LAYER, NEW_SET};
-    use vale_app::ui::panels::ROCK;
     let mut h = desk();
     h.state_mut().add_height();
     h.state_mut().globe.tool = Tool::Brush;

@@ -2,7 +2,9 @@
 //! and the sets of the user in the project.
 
 use vale_store::{Project, RockSetLayer, Uuid};
-use vale_terrain::{READY_ROCK_SETS, ROCK_SET_LAYERS, ReadyRockSet, RockLayer, RockSet};
+use vale_terrain::{
+    READY_ROCK_SETS, ROCK_SET_LAYERS, ReadyRockSet, RockLayer, RockSet, StrataRock,
+};
 
 /// The set that a brush names. The project of a set of the user can be
 /// closed.
@@ -47,6 +49,74 @@ impl RockSetRef {
                 RockSetRef::default()
             }
             set => set,
+        }
+    }
+}
+
+/// The names of the choices that are not a set.
+pub const KEEP_ROCK: &str = "Keep rock";
+pub const AUTOMATIC_ROCK: &str = "Automatic";
+
+/// The value of the Rock setting of a brush.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RockChoice {
+    /// The stroke lays no layers.
+    Keep,
+    /// The brush makes the layers.
+    #[default]
+    Automatic,
+    Set(RockSetRef),
+}
+
+impl RockChoice {
+    /// The text of the settings file.
+    pub fn text(self) -> String {
+        match self {
+            RockChoice::Keep => "keep".to_owned(),
+            RockChoice::Automatic => "automatic".to_owned(),
+            RockChoice::Set(set) => set.text(),
+        }
+    }
+
+    /// The choice of the text of `text`.
+    pub fn parse(text: &str) -> Option<RockChoice> {
+        match text {
+            "keep" => Some(RockChoice::Keep),
+            "automatic" => Some(RockChoice::Automatic),
+            _ => RockSetRef::parse(text).map(RockChoice::Set),
+        }
+    }
+
+    /// This choice, or `Automatic` if the project does not have its set.
+    pub fn known(self, project: &Project) -> RockChoice {
+        match self {
+            RockChoice::Set(set) if set.known(project) != set => RockChoice::Automatic,
+            choice => choice,
+        }
+    }
+
+    pub fn name(self, project: &Project) -> &str {
+        match self {
+            RockChoice::Keep => KEEP_ROCK,
+            RockChoice::Automatic => AUTOMATIC_ROCK,
+            RockChoice::Set(set) => name(project, set),
+        }
+    }
+
+    /// The set that a new set copies.
+    pub fn set(self) -> RockSetRef {
+        match self {
+            RockChoice::Set(set) => set,
+            _ => RockSetRef::default(),
+        }
+    }
+
+    /// What a stroke of the uplift mode or the range mode does to the rock.
+    pub fn strata(self, project: &Project) -> StrataRock {
+        match self.known(project) {
+            RockChoice::Keep => StrataRock::Keep,
+            RockChoice::Automatic => StrataRock::Automatic,
+            RockChoice::Set(set) => StrataRock::Set(resolve(project, set)),
         }
     }
 }
@@ -101,7 +171,8 @@ pub fn copy(project: &mut Project, set: RockSetRef) -> Uuid {
     };
     let layers = resolve(project, set).layers().iter().map(layer).collect();
     let name = name(project, set).to_owned();
-    let reserved = READY_ROCK_SETS.map(|ready| ready.name);
+    let mut reserved = vec![KEEP_ROCK, AUTOMATIC_ROCK];
+    reserved.extend(READY_ROCK_SETS.map(|ready| ready.name));
     project.add_rock_set(&name, layers, &reserved)
 }
 
@@ -111,7 +182,8 @@ pub fn name_is_free(project: &Project, id: Uuid, name: &str) -> bool {
     let mut others = all(project)
         .into_iter()
         .filter(|&s| s != RockSetRef::User(id));
-    !name.is_empty() && others.all(|set| self::name(project, set) != name)
+    let taken = name.is_empty() || [KEEP_ROCK, AUTOMATIC_ROCK].contains(&name);
+    !taken && others.all(|set| self::name(project, set) != name)
 }
 
 /// Adds a layer below the layer `at`: a soft layer below a hard one, and a
@@ -198,6 +270,20 @@ mod tests {
             add_layer(&mut layers, 0);
         }
         assert_eq!(layers.len(), ROCK_SET_LAYERS);
+    }
+
+    #[test]
+    fn a_choice_of_a_set_that_is_gone_is_automatic() {
+        let mut project = Project::new(World::default());
+        let id = copy(&mut project, RockSetRef::Ready("hard-cap"));
+        let choice = RockChoice::Set(RockSetRef::User(id));
+        let set = resolve(&project, RockSetRef::Ready("hard-cap"));
+        assert_eq!(choice.strata(&project), StrataRock::Set(set));
+        project.remove_rock_set(id);
+        assert_eq!(choice.strata(&project), StrataRock::Automatic);
+        for choice in [RockChoice::Keep, RockChoice::Automatic, choice] {
+            assert_eq!(RockChoice::parse(&choice.text()), Some(choice));
+        }
     }
 
     #[test]

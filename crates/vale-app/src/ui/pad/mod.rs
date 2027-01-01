@@ -3707,18 +3707,8 @@ fn tool_rows(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
         row(ui, controls, state, Slider::Uniformity);
         seed_stepper(ui, controls, &mut state.doc.project.world.seed);
     }
-    if state.globe.lays_rock() {
-        let lay = &mut state.globe.brush.lay_layers;
-        let active = usize::from(*lay);
-        if let Some(index) = widgets::choice_row(
-            ui,
-            controls,
-            panels::ROCK,
-            &panels::ROCK_CHOICES,
-            Some(active),
-        ) {
-            *lay = index == 1;
-        }
+    if mode != Mode::Folds && state.globe.has_rock_setting() {
+        rock_set::open_row(ui, state, controls);
     }
     if mode == Mode::Folds {
         let brush = &mut state.globe.brush;
@@ -4590,10 +4580,10 @@ fn has_brush_page(state: &AppState, page: Page) -> bool {
     let own = match page {
         Page::Taper => brush.mode == Mode::Folds,
         Page::Profile => brush.mode == Mode::Coastline,
-        Page::RockSets => brush.lays_set(),
+        Page::RockSets => state.globe.has_rock_setting(),
         Page::RockSet(id) => {
             let set = RockSetRef::User(id);
-            brush.lays_set() && set.known(&state.doc.project) == set
+            state.globe.has_rock_setting() && set.known(&state.doc.project) == set
         }
         _ => false,
     };

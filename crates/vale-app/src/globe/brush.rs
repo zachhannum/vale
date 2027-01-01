@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::f64::consts::FRAC_PI_2;
 use std::time::Instant;
 
-use crate::rock_sets::RockSetRef;
+use crate::rock_sets::{self, RockChoice, RockSetRef};
 use vale_terrain::{
     AbyssalHills, BASIN_DENSITY_KM, BasinSpec, CHANNEL_WIDTH_KM, CHANNEL_WIDTHS_KM, COMPRESS_CURVE,
     COMPRESS_CURVE_RANGE, COMPRESS_FEATHER_KM, COMPRESS_FEATHER_KM_RANGE, COMPRESS_TARGET_M,
@@ -536,10 +536,10 @@ pub struct BrushSettings {
     pub uplift_particles: bool,
     /// The range mode erodes with particles of water.
     pub range_particles: bool,
-    /// The uplift and range modes lay rock layers. If not, they keep the rock.
-    pub lay_layers: bool,
-    /// The set of layers of the modes of `lays_set`.
-    pub rock_set: RockSetRef,
+    /// The Rock setting of the modes of `strata_shape`.
+    pub strata_rock: RockChoice,
+    /// The Rock setting of the folds mode.
+    pub folds_rock: RockSetRef,
     /// The height of the top of the plateau mode above the floor when the
     /// plateau forms, in meters.
     pub plateau_height_m: f64,
@@ -719,8 +719,8 @@ impl Default for BrushSettings {
             uplift_irregularity: 0.5,
             uplift_particles: false,
             range_particles: false,
-            lay_layers: true,
-            rock_set: RockSetRef::default(),
+            strata_rock: RockChoice::default(),
+            folds_rock: RockSetRef::default(),
             plateau_height_m: PLATEAU_HEIGHT_M,
             plateau_age_myr: PLATEAU_AGE_MYR,
             trench_depth_m: 2000.0,
@@ -1372,10 +1372,30 @@ impl BrushSettings {
         }
     }
 
-    /// Whether a stroke of the mode lays the layers of `rock_set`. Such a mode
-    /// has the Rock setting.
-    pub fn lays_set(&self) -> bool {
-        self.mode == Mode::Folds
+    /// The value of the Rock setting. If the project does not have its set, it
+    /// is the default of the mode. `None`: the mode has no Rock setting.
+    pub fn rock_choice(&self, project: &vale_store::Project) -> Option<RockChoice> {
+        match self.mode {
+            Mode::Folds => Some(RockChoice::Set(self.folds_rock.known(project))),
+            _ => (self.strata_shape()).map(|_| self.strata_rock.known(project)),
+        }
+    }
+
+    /// Changes the Rock setting of the mode.
+    pub fn set_rock_choice(&mut self, choice: RockChoice) {
+        match (self.mode, choice) {
+            (Mode::Folds, RockChoice::Set(set)) => self.folds_rock = set,
+            (Mode::Folds, _) => {}
+            _ => self.strata_rock = choice,
+        }
+    }
+
+    /// The choices of the Rock setting of the mode.
+    pub fn rock_choices(&self, project: &vale_store::Project) -> Vec<RockChoice> {
+        let others = [RockChoice::Keep, RockChoice::Automatic];
+        let others = others.into_iter().filter(|_| self.mode != Mode::Folds);
+        let sets = rock_sets::all(project).into_iter().map(RockChoice::Set);
+        others.chain(sets).collect()
     }
 
     /// Whether the mode erodes with particles of water.
@@ -1435,7 +1455,7 @@ impl BrushSettings {
 
     /// The settings of a folds stroke with this brush radius, in radians.
     /// `world_km` is the radius of the world, and `rock` has the layers of
-    /// `rock_set`.
+    /// `rock`.
     pub fn folds_spec(
         &self,
         radius: f64,

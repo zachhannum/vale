@@ -1,6 +1,6 @@
 //! The Rock setting of the brushes that lay a set of rock layers: the row of
 //! the Brush panel, the page with the sets, and the page that edits a set of
-//! the user. `BrushSettings::lays_set` tells which modes have the setting.
+//! the user. `BrushSettings::rock_choice` tells which modes have the setting.
 
 use eframe::egui::{self, Rect, vec2};
 use vale_store::Uuid;
@@ -11,7 +11,7 @@ use super::number::Number;
 use super::widgets::{self, Controls};
 use super::{Page, theme};
 use crate::globe::rock_tiles::solid_color;
-use crate::rock_sets::{self, RockSetRef};
+use crate::rock_sets::{self, RockChoice, RockSetRef};
 use crate::ui::{AppState, panels};
 
 pub const NEW_SET: &str = "New rock set";
@@ -29,7 +29,7 @@ const SWATCH: f32 = 18.0;
 /// The state of the two pages.
 #[derive(Default)]
 pub struct RockSetState {
-    sets: ListState<RockSetRef>,
+    sets: ListState<RockChoice>,
     layers: ListState<usize>,
     /// The layer that the sliders edit.
     layer: usize,
@@ -44,8 +44,11 @@ pub fn layer_name(index: usize) -> String {
 
 /// The row that opens the page with the sets.
 pub(super) fn open_row(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
-    let set = state.globe.brush.rock_set;
-    let name = rock_sets::name(&state.doc.project, set).to_owned();
+    let project = &state.doc.project;
+    let Some(choice) = state.globe.brush.rock_choice(project) else {
+        return;
+    };
+    let name = choice.name(project).to_owned();
     if widgets::open_row(ui, controls, panels::ROCK, &name).clicked() {
         state.pad.brush_page = Some(Page::RockSets);
     }
@@ -60,19 +63,22 @@ fn open_set(state: &mut AppState, id: Uuid) {
 pub(super) fn sets_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut Controls) {
     ui.spacing_mut().item_spacing.y = 0.0;
     let project = &state.doc.project;
-    let chosen = state.globe.brush.rock_set.known(project);
-    let rows: Vec<list::Row<RockSetRef>> = (rock_sets::all(project).into_iter())
-        .map(|set| {
-            let own = matches!(set, RockSetRef::User(_));
+    let brush = &state.globe.brush;
+    let Some(chosen) = brush.rock_choice(project) else {
+        return;
+    };
+    let rows: Vec<list::Row<RockChoice>> = (brush.rock_choices(project).into_iter())
+        .map(|choice| {
+            let own = matches!(choice, RockChoice::Set(RockSetRef::User(_)));
             let look = list::Look {
                 open: own,
                 ..list::Look::default()
             };
             list::Row {
-                on: set == chosen,
+                on: choice == chosen,
                 delete: own,
                 trailing: look.trailing(),
-                ..list::Row::new(set, rock_sets::name(project, set))
+                ..list::Row::new(choice, choice.name(project))
             }
         })
         .collect();
@@ -98,12 +104,12 @@ pub(super) fn sets_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut 
     );
     for event in events {
         match event {
-            list::Event::Tap(set) => state.globe.brush.rock_set = set,
-            list::Event::Open(RockSetRef::User(id)) => {
-                state.globe.brush.rock_set = RockSetRef::User(id);
+            list::Event::Tap(choice) => state.globe.brush.set_rock_choice(choice),
+            list::Event::Open(RockChoice::Set(set @ RockSetRef::User(id))) => {
+                state.globe.brush.set_rock_choice(RockChoice::Set(set));
                 open_set(state, id);
             }
-            list::Event::Delete(RockSetRef::User(id)) => {
+            list::Event::Delete(RockChoice::Set(RockSetRef::User(id))) => {
                 state.doc.project.remove_rock_set(id);
             }
             _ => {}
@@ -111,8 +117,9 @@ pub(super) fn sets_body(ui: &mut egui::Ui, state: &mut AppState, controls: &mut 
     }
     ui.add_space(12.0);
     if widgets::button_row(ui, controls, NEW_SET, true).clicked() {
-        let id = rock_sets::copy(&mut state.doc.project, chosen);
-        state.globe.brush.rock_set = RockSetRef::User(id);
+        let id = rock_sets::copy(&mut state.doc.project, chosen.set());
+        let choice = RockChoice::Set(RockSetRef::User(id));
+        state.globe.brush.set_rock_choice(choice);
         open_set(state, id);
     }
 }

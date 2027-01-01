@@ -65,14 +65,19 @@ impl Globe {
         full
     }
 
-    /// Whether the brush lays a rock set that has no room in the list of the
+    /// Whether the brush lays rock layers that have no room in the list of the
     /// types of the layer.
     fn rock_is_full(&self) -> bool {
-        let rock = self
-            .map
-            .rock()
-            .filter(|_| self.brushing() && self.brush.lays_set());
-        rock.is_some_and(|rock| rock.clone().make_room(&self.rock_set).is_err())
+        let Some(rock) = self.map.rock().filter(|_| self.brushing()) else {
+            return false;
+        };
+        let mut rock = rock.clone();
+        let room = match self.brush.strata_shape() {
+            Some(shape) => (self.strata_rock).make_room(&mut rock, shape, self.world_seed),
+            None if self.brush.mode == Mode::Folds => rock.make_room(&self.folds_rock),
+            None => Ok(()),
+        };
+        room.is_err()
     }
 
     /// The card that the canvas shows now, and the time after which it can

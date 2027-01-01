@@ -2224,7 +2224,9 @@ pub(super) fn canvas_input(
         wind: world.wind_deg,
         shadow: world.rain_shadow.clamp(0.0, 1.0),
     };
-    globe.rock_set = crate::rock_sets::resolve(&state.doc.project, globe.brush.rock_set);
+    let project = &state.doc.project;
+    globe.folds_rock = crate::rock_sets::resolve(project, globe.brush.folds_rock);
+    globe.strata_rock = globe.brush.strata_rock.strata(project);
     let rect = ui.available_rect_before_wrap();
     let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
     globe.rect = rect;
