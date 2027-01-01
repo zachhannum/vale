@@ -62,6 +62,13 @@ const CORE_SHIFT: f64 = 0.12;
 /// The lift of the layers at the outer edge of a sheet, in meters. At the
 /// inner edge it is 0.
 const SHEET_M: f64 = 1150.0;
+/// The lift of the core for a chosen set, as a part of the depth of its lowest
+/// layer. The lowest layer then comes to the surface only where the erosion is
+/// deep, and the layers above it show too.
+const SET_CORE: f64 = 0.6;
+/// The depth of the lowest automatic layer in meters. A thinner set gets a
+/// smaller lift of its sheets.
+const SHEET_SET_M: f64 = 2300.0;
 /// The change of the lift of a sheet along the range, in meters.
 const WAVE_M: f64 = 260.0;
 /// The sheets fade out if the ridges have less than this distance, in texels.
@@ -111,6 +118,18 @@ impl StrataRock {
         }
     }
 
+    /// The lift of the core of a range in meters, and the part of the lift of
+    /// its sheets.
+    fn belt_lift(self) -> (f64, f64) {
+        let StrataRock::Set(set) = self else {
+            return (CORE_M, 1.0);
+        };
+        let (_, above) = set.layers().split_last().expect("a set has a layer");
+        let depth: f64 = above.iter().map(|layer| layer.thickness_m).sum();
+        let core = (SET_CORE * depth).min(CORE_M);
+        (core, (depth / SHEET_SET_M).min(1.0))
+    }
+
     /// Makes room for the layers of a stroke, as `RockMap::make_room` does.
     pub fn make_room(
         self,
@@ -133,6 +152,8 @@ pub struct Strata {
     line: Option<RangeLine>,
     old: RockMap,
     set: LayerSet,
+    /// The result of `StrataRock::belt_lift`.
+    belt_lift: (f64, f64),
     /// The rock with the uplift so far and with no erosion.
     rock: RockMap,
     means: HashMap<Key, MeanGround>,
@@ -248,6 +269,7 @@ impl Strata {
             before,
             old,
             set,
+            belt_lift: rock.belt_lift(),
             means: HashMap::new(),
             shape,
             seed,
@@ -485,7 +507,8 @@ impl Strata {
         let fine = smoothstep(SHEET_TEXELS[0], SHEET_TEXELS[1], texels);
         let [wave, ..] = noise(1.7 * spacing, 0x1b);
         let sheet = fine * along * SHEET_M * (1.0 - t) + WAVE_M * (0.6 * wave + 0.4 * b);
-        Some((ends * (CORE_M * core + sheet).max(0.0), part))
+        let (high, low) = self.belt_lift;
+        Some((ends * (high * core + low * sheet).max(0.0), part))
     }
 }
 
