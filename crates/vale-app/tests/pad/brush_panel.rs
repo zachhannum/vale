@@ -418,7 +418,7 @@ fn each_slider_of_the_brush_panel_has_a_pin_in_the_order_of_the_strip() {
     use vale_app::strip::{self, Slider};
     use vale_app::ui::pad::{SCULPT_MODES, TERRAIN_MODES, slider_name, strip_name};
     // The panel shows all rows of each mode with no scroll.
-    let mut h = pad((1366.0, 1100.0));
+    let mut h = pad((1366.0, 1200.0));
     tap(&mut h, "Brush settings");
     let modes = SCULPT_MODES.iter().chain(&TERRAIN_MODES).map(|m| m.2);
     for mode in modes {
