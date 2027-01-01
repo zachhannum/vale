@@ -52,8 +52,8 @@ pub enum Icon {
     Mountains,
     /// One island with a peak above the sea.
     Island,
-    /// A low range under an arrow that points down.
-    Compress,
+    /// A rising curve between two axes.
+    Levels,
     /// Tilted layers of rock under two ridges with one steep side.
     Tilt,
     /// A continent seen from above, with waves beside it.
@@ -272,7 +272,7 @@ impl Icon {
                 "M2 19.5c1.7-1 3.3 1 5 0s3.3-1 5 0 3.3 1 5 0 3.3-1 5 0\
                  M3.5 16c2.5-.5 4-3 5.5-6l3-5 2.5 4 1.5-1c1.5 2.5 3 6.5 4.5 8"
             }
-            Icon::Compress => "M2 20l6-7 3 3 4-6 7 10M15 2v6M12.5 5.5l2.5 2.5 2.5-2.5",
+            Icon::Levels => "M4 3v17h17M7.5 16.5c5.5 0 5-10 12-10.5",
             Icon::Tilt => "M2 14l8-7v5l9-8v6h3M2 20l6-5M9 20l7-6M16 20l5-4.5",
             Icon::Continent => {
                 "M8 3l5-1 3 2.5 3.5.5 1.5 4-2.5 3-.5 3.5-3 1.5-2 4-2.5-3-1-4.5-4-1.5-2-4.5 3-1.5z\
@@ -771,7 +771,7 @@ mod tests {
             Icon::Scarp,
             Icon::Mountains,
             Icon::Island,
-            Icon::Compress,
+            Icon::Levels,
             Icon::Tilt,
             Icon::Continent,
             Icon::Coastline,

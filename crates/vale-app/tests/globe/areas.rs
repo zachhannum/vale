@@ -1,5 +1,7 @@
 //! The held areas of the mountains and the island modes.
 
+use vale_terrain::{LevelsPreset, TaperCurve};
+
 use super::rock::{differing, overlay_image};
 use crate::*;
 
@@ -220,40 +222,41 @@ fn discard_or_undo_puts_back_the_ground_of_a_held_mountains_area_with_no_undo_st
     assert!(canvas_image(&mut h).as_raw() == before.1.as_raw());
 }
 
-/// A harness in the Compress mode over applied mountains, with the levels
+/// A harness in the Levels mode over applied mountains, with the levels
 /// after the mountains.
-fn compress_harness() -> (Harness<'static, AppState>, Vec<u16>) {
+fn levels_harness() -> (Harness<'static, AppState>, Vec<u16>) {
     let mut h = mountains_harness(7);
     let raised = applied_mountains(&mut h, 0.0, 20.0);
     let brush = &mut h.state_mut().globe.brush;
-    brush.mode = Mode::Compress;
-    brush.compress_target_m = 300.0;
+    brush.mode = Mode::Levels;
+    brush.set_levels_preset(LevelsPreset::Compress);
+    brush.set_levels_high(300.0, None);
     h.run_steps(2);
     (h, raised)
 }
 
-/// Paints a compress stroke from `from` to `to` degrees of longitude, and
+/// Paints a levels stroke from `from` to `to` degrees of longitude, and
 /// waits until its area is held with its last build.
-fn compress_stroke(h: &mut Harness<'static, AppState>, from: f64, to: f64) {
+fn levels_stroke(h: &mut Harness<'static, AppState>, from: f64, to: f64) {
     pen_line_of(h, mountains_samples(from, to), |_| {});
     wait_held(h);
-    assert_eq!(h.state().globe.holding(), Some(Mode::Compress));
+    assert_eq!(h.state().globe.holding(), Some(Mode::Levels));
 }
 
 #[test]
 #[ignore = "gpu"]
-fn a_held_compress_area_goes_into_the_heightmap_at_apply_as_one_undo_step() {
+fn a_held_levels_area_goes_into_the_heightmap_at_apply_as_one_undo_step() {
     let _gpu = one_gpu_test();
-    let (mut h, raised) = compress_harness();
+    let (mut h, raised) = levels_harness();
     let image = canvas_image(&mut h);
-    compress_stroke(&mut h, 2.0, 12.0);
+    levels_stroke(&mut h, 2.0, 12.0);
     // The held area shows on the GPU only, with its outline.
     let preview = h.state().globe.area_preview().expect("the area");
     assert!(!preview.outline.is_empty() && preview.band.is_empty());
     assert!(all_levels(&h) == raised);
     assert!(canvas_image(&mut h).as_raw() != image.as_raw());
     // A second stroke changes the held area.
-    compress_stroke(&mut h, 10.0, 18.0);
+    levels_stroke(&mut h, 10.0, 18.0);
     assert!(all_levels(&h) == raised);
     let after = apply_mountains(&mut h);
     // The ground inside goes down, and no texel goes up.
@@ -274,12 +277,12 @@ fn a_held_compress_area_goes_into_the_heightmap_at_apply_as_one_undo_step() {
 
 #[test]
 #[ignore = "gpu"]
-fn discard_puts_back_the_ground_of_a_held_compress_area_with_no_undo_step() {
+fn discard_puts_back_the_ground_of_a_held_levels_area_with_no_undo_step() {
     let _gpu = one_gpu_test();
-    let (mut h, raised) = compress_harness();
+    let (mut h, raised) = levels_harness();
     let image = canvas_image(&mut h);
-    compress_stroke(&mut h, 2.0, 12.0);
-    compress_stroke(&mut h, 10.0, 18.0);
+    levels_stroke(&mut h, 2.0, 12.0);
+    levels_stroke(&mut h, 10.0, 18.0);
     h.state_mut().globe.discard_held();
     run_until_idle(&mut h);
     assert!(h.state().globe.holding().is_none());
@@ -294,16 +297,16 @@ fn discard_puts_back_the_ground_of_a_held_compress_area_with_no_undo_step() {
 
 #[test]
 #[ignore = "gpu"]
-fn a_change_of_the_settings_builds_the_held_compress_area_again() {
+fn a_change_of_the_settings_builds_the_held_levels_area_again() {
     let _gpu = one_gpu_test();
     let lower = |h: &mut Harness<'static, AppState>| {
         let brush = &mut h.state_mut().globe.brush;
-        brush.compress_target_m = 100.0;
-        brush.compress_curve = 0.9;
-        brush.compress_feather_km = 120.0;
+        brush.set_levels_high(100.0, None);
+        brush.levels.curve = TaperCurve::new(&[[0.0, 0.0], [0.4, 0.8]]);
+        brush.levels.feather_km = 120.0;
     };
-    let (mut h, raised) = compress_harness();
-    compress_stroke(&mut h, 2.0, 12.0);
+    let (mut h, raised) = levels_harness();
+    levels_stroke(&mut h, 2.0, 12.0);
     lower(&mut h);
     h.step();
     assert!(h.state().globe.held_updating());
@@ -312,15 +315,55 @@ fn a_change_of_the_settings_builds_the_held_compress_area_again() {
     let rebuilt = apply_mountains(&mut h);
     // One build with the new settings gives the same result.
     drop(h);
-    let (mut h, _) = compress_harness();
+    let (mut h, _) = levels_harness();
     lower(&mut h);
-    compress_stroke(&mut h, 2.0, 12.0);
+    levels_stroke(&mut h, 2.0, 12.0);
     let direct = apply_mountains(&mut h);
     assert!(rebuilt == direct);
     drop(h);
-    let (mut h, _) = compress_harness();
-    compress_stroke(&mut h, 2.0, 12.0);
+    let (mut h, _) = levels_harness();
+    levels_stroke(&mut h, 2.0, 12.0);
     assert!(apply_mountains(&mut h) != direct);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn a_levels_area_with_a_straight_curve_stays_held_and_then_follows_the_curve() {
+    let _gpu = one_gpu_test();
+    let (mut h, raised) = levels_harness();
+    h.state_mut().globe.brush.reset_levels();
+    assert!(h.state().globe.levels_ground().is_none());
+    levels_stroke(&mut h, 2.0, 12.0);
+    let ground = h.state().globe.levels_ground().expect("the ground");
+    assert!(ground.range[1] > ground.range[0] + 1000.0);
+    assert!(ground.bins.iter().sum::<u32>() > 100);
+    h.run_steps(5);
+    assert_eq!(h.state().globe.holding(), Some(Mode::Levels));
+    // The presets follow the ground of the area.
+    let brush = &mut h.state_mut().globe.brush;
+    brush.set_levels_preset(LevelsPreset::Expand);
+    let high = brush.levels_high(Some(&ground)).unwrap();
+    assert!(high > ground.range[1]);
+    h.step();
+    wait_held(&mut h);
+    let after = apply_mountains(&mut h);
+    let top = |levels: &[u16]| levels.iter().copied().max();
+    assert!(top(&after) > top(&raised));
+    assert!(h.state().globe.levels_ground().is_none());
+}
+
+#[test]
+#[ignore = "gpu"]
+fn apply_of_a_levels_area_with_a_straight_curve_adds_no_undo_step() {
+    let _gpu = one_gpu_test();
+    let (mut h, raised) = levels_harness();
+    h.state_mut().globe.brush.reset_levels();
+    levels_stroke(&mut h, 2.0, 12.0);
+    assert!(apply_mountains(&mut h) == raised);
+    // The mountains are the one undo step.
+    assert!(h.state_mut().globe.undo());
+    h.run_steps(2);
+    assert!(!h.state().globe.can_undo());
 }
 
 /// A harness in the Tilt mode on a plain with rock layers.
@@ -520,14 +563,14 @@ fn same_as_one_tilt(change: impl Fn(&mut Harness<'static, AppState>)) {
     assert!(rebuilt == direct);
 }
 
-/// Prints the times of a large held Compress area: the frames while the
+/// Prints the times of a large held Levels area: the frames while the
 /// pen paints, the last build of each stroke, a change of the settings,
 /// and Apply. `VALE_FACE` sets the face size, 8192 by default.
 #[test]
 #[ignore = "gpu"]
-fn manual_times_of_a_large_compress_area() {
+fn manual_times_of_a_large_levels_area() {
     let _gpu = one_gpu_test();
-    let mode = Mode::Compress;
+    let mode = Mode::Levels;
     let n: usize = std::env::var("VALE_FACE").map_or(8192, |v| v.parse().unwrap());
     let mut state = state();
     state.globe.set_face_size(n);
@@ -537,7 +580,7 @@ fn manual_times_of_a_large_compress_area() {
     globe.view = GlobeView::centered(0.0, 0.0);
     globe.tool = Tool::Brush;
     globe.brush.mode = mode;
-    globe.brush.compress_target_m = 300.0;
+    globe.brush.set_levels_high(300.0, None);
     // Rolling ground with relief on face 0, from about -25 to 25 degrees.
     let half = (n as f64 * 0.3) as usize;
     let start = std::time::Instant::now();
@@ -591,7 +634,7 @@ fn manual_times_of_a_large_compress_area() {
         );
     }
     let t = std::time::Instant::now();
-    h.state_mut().globe.brush.compress_target_m = 600.0;
+    h.state_mut().globe.brush.set_levels_high(600.0, None);
     h.step();
     wait_held(&mut h);
     eprintln!("SETTINGS {mode:?} {:?}", t.elapsed());

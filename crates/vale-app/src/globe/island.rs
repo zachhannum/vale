@@ -5,7 +5,7 @@
 use std::sync::{Arc, OnceLock};
 
 use vale_terrain::{
-    Compress, CompressArea, FACES, Heightmap, Island, IslandArea, Mountains, RockMap, RunWater,
+    FACES, Heightmap, Island, IslandArea, Levels, LevelsArea, Mountains, RockMap, RunWater,
     TexelRect, Tilt, TiltArea,
 };
 
@@ -52,37 +52,36 @@ impl AreaBrush for Island {
     }
 }
 
-impl AreaBrush for Compress {
-    type Area = CompressArea;
+impl AreaBrush for Levels {
+    type Area = LevelsArea;
 
     fn grow(
-        area: CompressArea,
+        area: LevelsArea,
         ground: &Heightmap,
-        _base: Option<&Compress>,
+        _base: Option<&Levels>,
         stop: Stop,
-    ) -> Option<Compress> {
-        let compress = Compress::new(area, ground);
-        (!stop()).then_some(compress)
+    ) -> Option<Levels> {
+        let levels = Levels::new(area, ground);
+        (!stop()).then_some(levels)
     }
 
-    fn same_settings(a: &CompressArea, b: &CompressArea) -> bool {
-        let values = |c: &CompressArea| [c.target_m, c.curve, c.feather_km, c.world_km];
-        values(a) == values(b) && a.limits == b.limits
+    fn same_settings(a: &LevelsArea, b: &LevelsArea) -> bool {
+        (a.settings, a.world_km, a.limits) == (b.settings, b.world_km, b.limits)
     }
 
-    fn with_rings(settings: &CompressArea, rings: &CompressArea) -> CompressArea {
-        CompressArea {
+    fn with_rings(settings: &LevelsArea, rings: &LevelsArea) -> LevelsArea {
+        LevelsArea {
             rings: rings.rings.clone(),
             anchor: rings.anchor,
             ..settings.clone()
         }
     }
 
-    /// Puts back the ground under the old area, and lowers the ground.
+    /// Puts back the ground under the old area, and lays the new heights.
     fn lay(
         &self,
         work: &mut Heightmap,
-        old: Option<&Compress>,
+        old: Option<&Levels>,
         _fresh: bool,
         ground: &Heightmap,
         stop: Stop,
@@ -96,7 +95,7 @@ impl AreaBrush for Compress {
         }
         Some(joined(
             rects,
-            work.compress_until(self, Some(ground), stop)?,
+            work.lay_levels_until(self, Some(ground), stop)?,
         ))
     }
 }
@@ -166,12 +165,12 @@ impl Range {
 }
 
 /// The relief of a painted area: the mountains of the Mountains mode, the
-/// island of the Island mode, the lowered ground of the Compress mode, or the
+/// island of the Island mode, the new heights of the Levels mode, or the
 /// tilted layers of the Tilt mode.
 pub enum Relief {
     Mountains(Box<Range>),
     Island(Box<Island>),
-    Compress(Box<Compress>),
+    Levels(Box<Levels>),
     Tilt(Box<Tilt>),
 }
 
@@ -180,7 +179,7 @@ pub enum Relief {
 pub enum ReliefArea {
     Mountains(MountainWork),
     Island(IslandArea),
-    Compress(CompressArea),
+    Levels(LevelsArea),
     Tilt(TiltWork),
 }
 
@@ -207,9 +206,9 @@ impl AreaBrush for Relief {
             ReliefArea::Island(area) => Relief::Island(Box::new(<Island as AreaBrush>::grow(
                 area, ground, None, stop,
             )?)),
-            ReliefArea::Compress(area) => Relief::Compress(Box::new(
-                <Compress as AreaBrush>::grow(area, ground, None, stop)?,
-            )),
+            ReliefArea::Levels(area) => Relief::Levels(Box::new(<Levels as AreaBrush>::grow(
+                area, ground, None, stop,
+            )?)),
             ReliefArea::Tilt(area) => Relief::Tilt(Box::new(<Tilt as AreaBrush>::grow(
                 area, ground, None, stop,
             )?)),
@@ -224,8 +223,8 @@ impl AreaBrush for Relief {
             (ReliefArea::Island(a), ReliefArea::Island(b)) => {
                 <Island as AreaBrush>::same_settings(a, b)
             }
-            (ReliefArea::Compress(a), ReliefArea::Compress(b)) => {
-                <Compress as AreaBrush>::same_settings(a, b)
+            (ReliefArea::Levels(a), ReliefArea::Levels(b)) => {
+                <Levels as AreaBrush>::same_settings(a, b)
             }
             (ReliefArea::Tilt(a), ReliefArea::Tilt(b)) => <Tilt as AreaBrush>::same_settings(a, b),
             _ => false,
@@ -240,8 +239,8 @@ impl AreaBrush for Relief {
             (ReliefArea::Island(s), ReliefArea::Island(r)) => {
                 ReliefArea::Island(<Island as AreaBrush>::with_rings(s, r))
             }
-            (ReliefArea::Compress(s), ReliefArea::Compress(r)) => {
-                ReliefArea::Compress(<Compress as AreaBrush>::with_rings(s, r))
+            (ReliefArea::Levels(s), ReliefArea::Levels(r)) => {
+                ReliefArea::Levels(<Levels as AreaBrush>::with_rings(s, r))
             }
             (ReliefArea::Tilt(s), ReliefArea::Tilt(r)) => {
                 ReliefArea::Tilt(<Tilt as AreaBrush>::with_rings(s, r))
@@ -278,9 +277,9 @@ impl AreaBrush for Relief {
                 };
                 i.lay(work, old, fresh, ground, stop)
             }
-            Relief::Compress(c) => {
+            Relief::Levels(c) => {
                 let old = match old {
-                    Some(Relief::Compress(o)) => Some(&**o),
+                    Some(Relief::Levels(o)) => Some(&**o),
                     _ => None,
                 };
                 c.lay(work, old, fresh, ground, stop)

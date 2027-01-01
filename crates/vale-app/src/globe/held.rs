@@ -1,12 +1,13 @@
 //! The erode, the uplift, and the held strokes of the globe.
 
 use std::f64::consts::FRAC_PI_2;
+use std::sync::Arc;
 use std::time::Instant;
 
 use vale_globe::gpu::Op;
 use vale_terrain::{
-    ErodeBrush, Mode, ParticleBrush, RidgeLine, RisingSpec, RisingStroke, Stamp, TexelRect,
-    TrenchLine, WindowHeights,
+    ErodeBrush, LevelsGround, Mode, ParticleBrush, RidgeLine, RisingSpec, RisingStroke, Stamp,
+    TexelRect, TrenchLine, WindowHeights,
 };
 
 use super::draw::union;
@@ -14,6 +15,7 @@ use super::erode::{
     Ground, Lift, Rise, Rising, erode_window, leaves_window, near_side, particle_window,
     stroke_window,
 };
+use super::island::Relief;
 use super::{
     Basining, BrushLine, ERODE_PART_SECONDS, ERODE_PARTS, ERODE_RATE, ERODE_SECONDS,
     ERODE_SYNC_SECONDS, Finish, Globe, HOLD_SETTLE, Held, HeldSpec, IMPORT_TEXELS_PER_FRAME,
@@ -388,13 +390,17 @@ impl Globe {
             return;
         };
         // A line that changes no texel holds nothing. A basin stays held with
-        // no area. The erosion of a held trench waits until the stroke is
+        // no area. An area of the Levels mode stays held with a curve that
+        // changes nothing, because its graph shows the ground of the area. The erosion of a held trench waits until the stroke is
         // applied.
         let sent = active.ridge.as_ref().is_none_or(Ridging::all_sent);
         let done = active.basin.as_ref().is_none_or(Basining::idle)
             && active.mountains.as_ref().is_none_or(|r| r.done);
         let empty = active.touched.iter().all(Option::is_none);
-        if sent && done && active.basin.is_none() && empty {
+        let levels = active.mountains.as_ref().is_some_and(|paint| {
+            paint.mode == Mode::Levels && (!paint.paint.area.is_empty() || !paint.redo.is_empty())
+        });
+        if sent && done && active.basin.is_none() && !levels && empty {
             active.held = None;
             return;
         }
@@ -406,7 +412,7 @@ impl Globe {
         let spec = match held.spec {
             HeldSpec::Mountains(..) => HeldSpec::mountains(&self.brush, km, seed),
             HeldSpec::Island(..) => HeldSpec::area(Mode::Island, &self.brush, km, seed),
-            HeldSpec::Compress(..) => HeldSpec::area(Mode::Compress, &self.brush, km, seed),
+            HeldSpec::Levels(..) => HeldSpec::area(Mode::Levels, &self.brush, km, seed),
             HeldSpec::Tilt(..) => HeldSpec::area(Mode::Tilt, &self.brush, km, seed),
             HeldSpec::Ridge(_) => HeldSpec::Ridge(self.brush.ridge_spec(held.radius, km, seed)),
             HeldSpec::Basin(_) => HeldSpec::Basin(self.brush.basin_spec(km, seed, self.world_rain)),
@@ -426,12 +432,12 @@ impl Globe {
         if !held.apply && !settled {
             return;
         }
-        // A Mountains, Island, Compress, or Tilt area builds again with the new
+        // A Mountains, Island, Levels, or Tilt area builds again with the new
         // settings.
         if let (
             HeldSpec::Mountains(..)
             | HeldSpec::Island(..)
-            | HeldSpec::Compress(..)
+            | HeldSpec::Levels(..)
             | HeldSpec::Tilt(..),
             Some(paint),
         ) = (spec, &mut active.mountains)
@@ -550,6 +556,16 @@ impl Globe {
         (self.holding() == Some(Mode::Mountains))
             .then(|| self.mountaineer.peak())?
             .map(|level| self.range.meters(level))
+    }
+
+    /// The ground of the painted area of the Levels mode, or `None` before its
+    /// first result.
+    pub fn levels_ground(&self) -> Option<Arc<LevelsGround>> {
+        let paint = self.stroke.as_ref()?.mountains.as_ref()?;
+        match self.mountaineer.relief()? {
+            Relief::Levels(levels) if paint.mode == Mode::Levels => levels.ground().cloned(),
+            _ => None,
+        }
     }
 
     /// The mode of the held stroke. After the pen goes up, an ocean ridge, a

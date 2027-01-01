@@ -542,27 +542,28 @@ fn the_terrain_cell_has_the_land_mode_and_its_settings() {
 }
 
 #[test]
-fn the_terrain_cell_has_the_compress_mode_and_its_target_curve_and_feather_sliders() {
+fn the_levels_mode_has_its_graph_its_presets_and_its_sliders() {
     use vale_app::strip::Slider;
     use vale_app::ui::pad::icons::Icon;
-    use vale_app::ui::pad::{COMPRESS_CURVE, COMPRESS_FEATHER, slider_label};
-    let compress = (panels::COMPRESS, Icon::Compress, Mode::Compress);
-    assert!(ModeGroup::Terrain.modes().contains(&compress));
+    use vale_app::ui::pad::{LEVELS_FEATHER, LEVELS_LOCK, LEVELS_LOWEST, slider_label};
+    use vale_app::ui::taper::{LEVELS_GRAPH, LevelsAxes, plot};
+    use vale_terrain::{LevelsPreset, LevelsSettings};
+    let levels = (panels::LEVELS, Icon::Levels, Mode::Levels);
+    assert!(ModeGroup::Terrain.modes().contains(&levels));
     let mut h = pad(BOARDS[0]);
     tap(&mut h, "Brush settings");
-    assert!(row_of(&h, COMPRESS_CURVE).is_none());
-    choose_mode(&mut h, panels::COMPRESS);
+    choose_mode(&mut h, panels::LEVELS);
     let s = h.state();
     assert_eq!(
         (s.globe.tool, s.globe.brush.mode),
-        (Tool::Brush, Mode::Compress)
+        (Tool::Brush, Mode::Levels)
     );
-    assert_eq!(s.pad.brush_faces[1], Some(("Compress", Icon::Compress)));
+    assert_eq!(s.pad.brush_faces[1], Some(("Levels", Icon::Levels)));
     for row in [
         "Brush size",
         "Brush strength",
-        COMPRESS_CURVE,
-        COMPRESS_FEATHER,
+        LEVELS_LOWEST,
+        LEVELS_FEATHER,
     ] {
         assert!(row_of(&h, row).is_some(), "{row}");
     }
@@ -576,26 +577,117 @@ fn the_terrain_cell_has_the_compress_mode_and_its_target_curve_and_feather_slide
     ] {
         assert!(row_of(&h, row).is_none(), "{row}");
     }
-    assert_eq!(slider_label(Mode::Compress, Slider::Strength), "Target");
-    // Each slider sets its setting, from the default to each end of its
-    // range.
-    let brush = |h: &Pad| {
-        let b = &h.state().globe.brush;
-        [b.compress_target_m, b.compress_curve, b.compress_feather_km]
-    };
-    assert_eq!(brush(&h), [2000.0, 0.5, 50.0]);
-    slide_to_end(&mut h, "Brush strength", true);
-    slide_to_end(&mut h, COMPRESS_CURVE, true);
-    slide_to_end(&mut h, COMPRESS_FEATHER, true);
-    assert_eq!(brush(&h), [7000.0, 1.0, 500.0]);
-    slide_to_end(&mut h, "Brush strength", false);
-    slide_to_end(&mut h, COMPRESS_CURVE, false);
-    slide_to_end(&mut h, COMPRESS_FEATHER, false);
-    assert_eq!(brush(&h), [-7000.0, 0.0, 0.0]);
+    assert_eq!(slider_label(Mode::Levels, Slider::Strength), "Highest");
     // Add and Subtract are in the area cell of the tool column.
     assert!(control(&h, vale_app::ui::pad::AREA_PAINT).is_some());
-    check_controls(&h, "the Compress mode");
-    screenshot::save(&mut h, "pad-compress");
+    let brush = |h: &Pad| h.state().globe.brush;
+    assert_eq!(brush(&h).levels, LevelsSettings::default());
+
+    scroll_brush_to(&mut h, LEVELS_GRAPH);
+    tap(&mut h, "Compress");
+    assert!(brush(&h).has_levels_preset(LevelsPreset::Compress));
+    check_controls(&h, "the Levels mode");
+    screenshot::save(&mut h, "pad-levels");
+
+    // A drag moves a point, but not below the point before it.
+    let at = |h: &Pad, point: [f64; 2]| {
+        let change = brush(h).levels_sketch();
+        let axes = LevelsAxes::new(plot(control(h, LEVELS_GRAPH).unwrap()), &change);
+        axes.frames(&change).0.place(point)
+    };
+    let points = |h: &Pad| brush(h).levels.curve.points().to_vec();
+    let (from, to) = (at(&h, points(&h)[2]), at(&h, [0.5, 0.05]));
+    drag(&mut h, from, to, None);
+    let moved = points(&h);
+    assert!((moved[2][0] - 0.5).abs() < 0.06, "{moved:?}");
+    assert_eq!(moved[2][1], moved[1][1]);
+    assert!(!brush(&h).has_levels_preset(LevelsPreset::Compress));
+    // A drag off the graph removes a point, and a tap on the curve adds one.
+    let from = at(&h, points(&h)[2]);
+    let to = Pos2::new(control(&h, LEVELS_GRAPH).unwrap().left() - 40.0, from.y);
+    drag(&mut h, from, to, None);
+    assert_eq!(points(&h).len(), 3);
+    let x = (points(&h)[1][0] + points(&h)[2][0]) / 2.0;
+    let on = at(&h, [x, brush(&h).levels.curve.at(x)]);
+    finger_tap_at(&mut h, on);
+    assert_eq!(points(&h).len(), 4);
+
+    slide_to_end(&mut h, "Brush strength", true);
+    slide_to_end(&mut h, LEVELS_LOWEST, false);
+    slide_to_end(&mut h, LEVELS_FEATHER, true);
+    scroll_brush_to(&mut h, LEVELS_LOCK);
+    tap(&mut h, LEVELS_LOCK);
+    let b = brush(&h);
+    let ends = (b.levels_low(None).unwrap(), b.levels_high(None).unwrap());
+    assert_eq!(ends, b.levels_limits().into_inner());
+    assert_eq!((b.levels.feather_km, b.levels.lock_sea), (500.0, false));
+    // The reset keeps the feather and the lock.
+    scroll_brush_to(&mut h, panels::LEVELS_RESET);
+    tap(&mut h, panels::LEVELS_RESET);
+    let reset = LevelsSettings {
+        feather_km: 500.0,
+        lock_sea: false,
+        ..LevelsSettings::default()
+    };
+    assert_eq!(brush(&h).levels, reset);
+}
+
+#[test]
+#[ignore = "gpu"]
+fn the_graph_of_a_held_levels_area_has_the_heights_of_its_ground() {
+    use vale_app::ui::taper::{LEVELS_GRAPH, LevelsAxes, plot};
+    let _gpu = one_gpu_test();
+    let mut h = gpu_pad(BOARDS[0]);
+    // Hills from the sea floor to high land.
+    let map = &mut h.state_mut().globe.map;
+    let (n, e) = (map.face_size(), map.elevation());
+    for face in 0..vale_terrain::FACES {
+        for y in 0..n {
+            for x in 0..n {
+                let p = map.texel_dir(face, x, y);
+                let hills = (23.0 * p[0]).sin() + (31.0 * p[1]).sin() + (27.0 * p[2]).sin();
+                map.set(face, x, y, e.level(300.0 + 1100.0 * hills));
+            }
+        }
+    }
+    tap(&mut h, "Brush settings");
+    choose_mode(&mut h, panels::LEVELS);
+    let c = h.state().globe.rect.center();
+    drag(&mut h, c - vec2(60.0, 0.0), c + vec2(60.0, 0.0), Some(0.5));
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while h.state().globe.levels_ground().is_none() || h.state().globe.held_updating() {
+        assert!(std::time::Instant::now() < end, "no area");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        h.step();
+    }
+    h.run_steps(5);
+    assert_eq!(h.state().globe.holding(), Some(Mode::Levels));
+    let ground = h.state().globe.levels_ground().unwrap();
+    assert!(ground.range[0] < 0.0 && ground.range[1] > 2000.0);
+    scroll_brush_to(&mut h, LEVELS_GRAPH);
+    tap(&mut h, "Compress");
+    // The sea curve has its own points, and the land keeps its curve.
+    let land = h.state().globe.brush.levels.curve;
+    let at = |h: &Pad, point: [f64; 2]| {
+        let change = h.state().globe.brush.levels_change(&ground);
+        assert!(change.split);
+        let plot = plot(control(h, LEVELS_GRAPH).unwrap());
+        LevelsAxes::new(plot, &change)
+            .frames(&change)
+            .1
+            .unwrap()
+            .place(point)
+    };
+    let on = at(&h, [0.6, 0.6]);
+    finger_tap_at(&mut h, on);
+    let to = at(&h, [0.5, 0.9]);
+    drag(&mut h, on, to, None);
+    let levels = h.state().globe.brush.levels;
+    assert_eq!(levels.curve, land);
+    assert_eq!(levels.sea_curve.points().len(), 2);
+    assert!(levels.sea_curve.points()[1][1] > 0.7);
+    h.run_steps(30);
+    screenshot::save(&mut h, "pad-levels-area");
 }
 
 /// A drag of a finger from `from` along `moves`, one frame for each move.

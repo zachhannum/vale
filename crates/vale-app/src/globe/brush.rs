@@ -5,20 +5,20 @@ use std::f64::consts::FRAC_PI_2;
 use std::time::Instant;
 
 use vale_terrain::{
-    AbyssalHills, BASIN_DENSITY_KM, BasinSpec, CHANNEL_WIDTH_KM, CHANNEL_WIDTHS_KM, COMPRESS_CURVE,
-    COMPRESS_CURVE_RANGE, COMPRESS_FEATHER_KM, COMPRESS_FEATHER_KM_RANGE, COMPRESS_TARGET_M,
-    COMPRESS_TARGET_RANGE, ChannelShape, CoastPreset, CoastProfile, CoastSide, CompressArea,
-    ELEV_LIMIT, Elevation, FLOODPLAIN_KM, FLOODPLAINS_KM, FOLDS_ASYMMETRY, FOLDS_EROSION,
-    FOLDS_FOLD_M, FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH, FOLDS_TAPER_LENGTH, FarSide,
-    FoldsSpec, GROUP_STAMPS, HOTSPOT_CHAIN_AGE_MYR, HOTSPOT_CHAIN_AGE_RANGE, HOTSPOT_HEIGHT_M,
-    HOTSPOT_HEIGHT_RANGE, HOTSPOT_RADIUS_KM, HOTSPOT_SPACING, HOTSPOT_SPACING_RANGE,
-    HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot, ISLAND_FOLLOW, ISLAND_FOLLOW_RANGE,
-    ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND, ISLANDS_RADIUS_KM, ISLANDS_RIDGE, Inlet,
-    InletKind, IslandArea, Islands, LAND_ROUGHNESS, LAND_ROUGHNESS_RANGE, LAND_SHELF_NOISE,
-    LAND_SHELF_NOISE_RANGE, LINE_SPACING, Land, Limits, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS,
-    MOUNTAINS_HEIGHT_M, MOUNTAINS_HEIGHT_RANGE, Margin, Mode, Momentum, MountainArea, MountainRock,
-    MountainWater, PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, ParticleSettings,
-    Plateau, Rain, RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM,
+    AbyssalHills, BASIN_DENSITY_KM, BasinSpec, CHANNEL_WIDTH_KM, CHANNEL_WIDTHS_KM, ChannelShape,
+    CoastPreset, CoastProfile, CoastSide, ELEV_LIMIT, Elevation, FLOODPLAIN_KM, FLOODPLAINS_KM,
+    FOLDS_ASYMMETRY, FOLDS_EROSION, FOLDS_FOLD_M, FOLDS_HEIGHT_M, FOLDS_INTENSITY, FOLDS_LENGTH,
+    FOLDS_TAPER_LENGTH, FarSide, FoldsSpec, GROUP_STAMPS, HOTSPOT_CHAIN_AGE_MYR,
+    HOTSPOT_CHAIN_AGE_RANGE, HOTSPOT_HEIGHT_M, HOTSPOT_HEIGHT_RANGE, HOTSPOT_RADIUS_KM,
+    HOTSPOT_SPACING, HOTSPOT_SPACING_RANGE, HOTSPOT_SPEED_MM, HOTSPOT_SPEED_RANGE, Hotspot,
+    ISLAND_FOLLOW, ISLAND_FOLLOW_RANGE, ISLANDS_HEIGHT_M, ISLANDS_HEIGHT_RANGE, ISLANDS_LAND,
+    ISLANDS_RADIUS_KM, ISLANDS_RIDGE, Inlet, InletKind, IslandArea, Islands, LAND_ROUGHNESS,
+    LAND_ROUGHNESS_RANGE, LAND_SHELF_NOISE, LAND_SHELF_NOISE_RANGE, LEVELS_FEATHER_KM_RANGE,
+    LINE_SPACING, Land, LevelsArea, LevelsChange, LevelsGround, LevelsPreset, LevelsSettings,
+    LevelsTop, Limits, MAX_BRUSH_RADIUS, MAX_RIDGE_RADIUS, MOUNTAINS_HEIGHT_M,
+    MOUNTAINS_HEIGHT_RANGE, Margin, Mode, Momentum, MountainArea, MountainRock, MountainWater,
+    PLATEAU_AGE_MYR, PLATEAU_HEIGHT_M, PLATEAU_HEIGHT_RANGE, ParticleSettings, Plateau, Rain,
+    RangeSpec, Ridge, SCARP_DROP_M, SCARP_DROP_RANGE, SCARP_STEPS, SCARP_WIDTH_KM,
     SCARP_WIDTH_RANGE, SHELF_DEPTH_RANGE, SWELL_REACH, Scarp, Seamounts, Stamp, StampPlan,
     StrataShape, TILT_ANGLE, TILT_ANGLE_RANGE, TILT_DIRECTION, TILT_EROSION, TILT_HEIGHT_M,
     TILT_HEIGHT_RANGE, TRENCH_DIP_DEG, TRENCH_LINE_RADIUS, Taper, TaperCurve, TiltArea, Trench,
@@ -160,14 +160,9 @@ pub const LAND_SHELF_NOISE_LIMITS: std::ops::RangeInclusive<f64> =
 /// meters.
 pub const TILT_ANGLES: std::ops::RangeInclusive<f64> = TILT_ANGLE_RANGE.0..=TILT_ANGLE_RANGE.1;
 pub const TILT_HEIGHT: std::ops::RangeInclusive<f64> = TILT_HEIGHT_RANGE.0..=TILT_HEIGHT_RANGE.1;
-/// The limits of the target of the Compress mode in meters, of its curve,
-/// and of its feather in kilometers.
-pub const COMPRESS_TARGET_LIMITS: std::ops::RangeInclusive<f64> =
-    COMPRESS_TARGET_RANGE.0..=COMPRESS_TARGET_RANGE.1;
-pub const COMPRESS_CURVE_LIMITS: std::ops::RangeInclusive<f64> =
-    COMPRESS_CURVE_RANGE.0..=COMPRESS_CURVE_RANGE.1;
-pub const COMPRESS_FEATHER_LIMITS: std::ops::RangeInclusive<f64> =
-    COMPRESS_FEATHER_KM_RANGE.0..=COMPRESS_FEATHER_KM_RANGE.1;
+/// The limits of the feather of the Levels mode, in kilometers.
+pub const LEVELS_FEATHER_LIMITS: std::ops::RangeInclusive<f64> =
+    LEVELS_FEATHER_KM_RANGE.0..=LEVELS_FEATHER_KM_RANGE.1;
 /// The limits of the height of the plateau mode, in meters.
 pub const PLATEAU_HEIGHT: std::ops::RangeInclusive<f64> = PLATEAU_HEIGHT_RANGE;
 /// The limits of the depth of the trench mode, in meters.
@@ -506,12 +501,8 @@ pub struct BrushSettings {
     /// how closely its coast follows the paint, from 0 to 1.
     pub island_height_m: f64,
     pub island_follow: f64,
-    /// The height of the highest ground of the Compress mode after the
-    /// change, in meters, its curve from 0 to 1, and the width of its blend
-    /// inside the edge, in kilometers.
-    pub compress_target_m: f64,
-    pub compress_curve: f64,
-    pub compress_feather_km: f64,
+    /// The settings of the Levels mode.
+    pub levels: LevelsSettings,
     /// How much the bays and the capes move the shore of the Land mode, from
     /// 0 to 1.
     pub land_roughness: f64,
@@ -703,9 +694,7 @@ impl Default for BrushSettings {
             islands_land: ISLANDS_LAND,
             island_height_m: ISLANDS_HEIGHT_M,
             island_follow: ISLAND_FOLLOW,
-            compress_target_m: COMPRESS_TARGET_M,
-            compress_curve: COMPRESS_CURVE,
-            compress_feather_km: COMPRESS_FEATHER_KM,
+            levels: LevelsSettings::default(),
             land_roughness: LAND_ROUGHNESS,
             land_shelf_noise: LAND_SHELF_NOISE,
             tilt_angle: TILT_ANGLE,
@@ -787,7 +776,7 @@ pub fn needs_height(mode: Mode) -> bool {
             | Scarp
             | Mountains
             | Island
-            | Compress
+            | Levels
             | Tilt
             | Land
             | Coastline
@@ -862,16 +851,103 @@ impl BrushSettings {
         *self.taper_curve(index) = *Self::default().taper_curve(index);
     }
 
+    /// Gives the Levels mode the curve and the ends of a preset.
+    pub fn set_levels_preset(&mut self, preset: LevelsPreset) {
+        self.reset_levels();
+        (self.levels.curve, self.levels.top) = preset.shape();
+    }
+
+    /// The Levels mode has the curve and the ends of this preset.
+    pub fn has_levels_preset(&self, preset: LevelsPreset) -> bool {
+        let mut other = *self;
+        other.set_levels_preset(preset);
+        other.levels == self.levels
+    }
+
+    /// Gives the Levels mode the curve and the ends that change no ground.
+    pub fn reset_levels(&mut self) {
+        self.levels = LevelsSettings {
+            lock_sea: self.levels.lock_sea,
+            feather_km: self.levels.feather_km,
+            ..LevelsSettings::default()
+        };
+    }
+
+    /// The change of the Levels mode on the ground of an area.
+    pub fn levels_change(&self, ground: &LevelsGround) -> LevelsChange {
+        LevelsChange::new(&self.levels, ground.range, self.elevation)
+    }
+
+    /// The change that the graph of the Levels mode shows with no area: the
+    /// curve over a part of the elevation range that leaves room above it for
+    /// the scale of a preset.
+    pub fn levels_sketch(&self) -> LevelsChange {
+        let e = self.elevation;
+        let low = if e.has_land() { e.min.max(0.0) } else { e.min };
+        let top = match self.levels.top {
+            LevelsTop::Meters(_) => LevelsTop::Scale(1.0),
+            scale => scale,
+        };
+        let settings = LevelsSettings {
+            curve: self.levels.curve,
+            top,
+            lock_sea: false,
+            ..LevelsSettings::default()
+        };
+        LevelsChange::new(&settings, [low, (low + e.max) / 2.0], e)
+    }
+
+    /// The limits of the new heights of the Levels mode, in meters.
+    pub fn levels_limits(&self) -> std::ops::RangeInclusive<f64> {
+        self.elevation.min..=self.elevation.max
+    }
+
+    /// The new height of the lowest ground of the Levels mode, in meters.
+    /// `None`: it has no height of its own, and no area gives one.
+    pub fn levels_low(&self, ground: Option<&LevelsGround>) -> Option<f64> {
+        match ground {
+            Some(ground) => Some(self.levels_change(ground).new[0]),
+            None => self.levels.low_m,
+        }
+    }
+
+    /// The new height of the highest ground, as `levels_low` gives the
+    /// lowest.
+    pub fn levels_high(&self, ground: Option<&LevelsGround>) -> Option<f64> {
+        match (ground, self.levels.top) {
+            (Some(ground), _) => Some(self.levels_change(ground).new[1]),
+            (None, LevelsTop::Meters(m)) => Some(m),
+            (None, LevelsTop::Scale(_)) => None,
+        }
+    }
+
+    /// Sets the new height of the lowest ground. The old height follows the
+    /// area again.
+    pub fn set_levels_low(&mut self, m: f64, ground: Option<&LevelsGround>) {
+        let old = ground.is_some_and(|ground| ground.range[0] == m);
+        self.levels.low_m = (!old).then_some(m);
+    }
+
+    /// Sets the new height of the highest ground, as `set_levels_low` sets
+    /// the lowest.
+    pub fn set_levels_high(&mut self, m: f64, ground: Option<&LevelsGround>) {
+        let old = ground.is_some_and(|ground| ground.range[1] == m);
+        self.levels.top = match old {
+            true => LevelsTop::Scale(1.0),
+            false => LevelsTop::Meters(m),
+        };
+    }
+
     /// The band of the area leaves the area.
     pub fn area_subtract(&self) -> bool {
         self.area_paint == AreaPaint::Subtract
     }
 
     /// The stroke paints a band of an area: a stroke of the Mountains,
-    /// Island, Compress, or Tilt mode, or of the Basin mode with no river.
+    /// Island, Levels, or Tilt mode, or of the Basin mode with no river.
     pub fn paints_area(&self) -> bool {
         match self.mode {
-            Mode::Mountains | Mode::Island | Mode::Compress | Mode::Tilt => true,
+            Mode::Mountains | Mode::Island | Mode::Levels | Mode::Tilt => true,
             Mode::Basin => self.area_paint != AreaPaint::River,
             _ => false,
         }
@@ -1504,17 +1580,18 @@ impl BrushSettings {
         }
     }
 
-    /// The settings of the area of the Compress mode. `world_km` is the
+    /// The settings of the area of the Levels mode. `world_km` is the
     /// radius of the world.
-    pub fn compress_area(&self, rings: Vec<Vec<V3>>, anchor: V3, world_km: f64) -> CompressArea {
-        CompressArea {
+    pub fn levels_area(&self, rings: Vec<Vec<V3>>, anchor: V3, world_km: f64) -> LevelsArea {
+        LevelsArea {
             rings,
             anchor,
-            target_m: clamped(self.compress_target_m, COMPRESS_TARGET_LIMITS),
+            settings: LevelsSettings {
+                feather_km: clamped(self.levels.feather_km, LEVELS_FEATHER_LIMITS),
+                ..self.levels
+            },
             world_km,
             limits: self.limits(),
-            curve: clamped(self.compress_curve, COMPRESS_CURVE_LIMITS),
-            feather_km: clamped(self.compress_feather_km, COMPRESS_FEATHER_LIMITS),
         }
     }
 
@@ -1739,7 +1816,7 @@ pub fn max_radius_km(mode: Mode) -> f64 {
         Mode::Terrace | Mode::Shape => 500.0,
         Mode::Carve | Mode::Ridge | Mode::Deposit => 300.0,
         Mode::Coastline => 300.0,
-        Mode::Compress => 1000.0,
+        Mode::Levels => 1000.0,
         Mode::Range | Mode::Folds | Mode::Mountains => 300.0,
         Mode::Island | Mode::Tilt => 500.0,
         Mode::Basin => 400.0,
@@ -1895,7 +1972,7 @@ impl Tip<'_> {
                 | Mode::Hotspot
                 | Mode::IslandChain
                 | Mode::Trench => (input / FIXED_FLOW).min(1.0) * self.brush.flow,
-                Mode::Mountains | Mode::Island | Mode::Compress | Mode::Tilt | Mode::Land => {
+                Mode::Mountains | Mode::Island | Mode::Levels | Mode::Tilt | Mode::Land => {
                     (input / FIXED_FLOW).min(1.0)
                 }
                 // These modes move toward a target, so each stamp does less.
@@ -2179,7 +2256,7 @@ fn stamp_cost(plan: &StampPlan) -> usize {
         | Mode::Coastline
         | Mode::Mountains
         | Mode::Island
-        | Mode::Compress
+        | Mode::Levels
         | Mode::Tilt
         | Mode::Land => 1,
     }
@@ -2904,7 +2981,7 @@ mod tests {
             (Mode::Ridge, 300.0, MAX_BRUSH_RADIUS),
             (Mode::Deposit, 300.0, MAX_BRUSH_RADIUS),
             (Mode::Coastline, 300.0, MAX_BRUSH_RADIUS),
-            (Mode::Compress, 1000.0, MAX_BRUSH_RADIUS),
+            (Mode::Levels, 1000.0, MAX_BRUSH_RADIUS),
             (Mode::Land, EARTH_KM * MAX_BRUSH_RADIUS, MAX_BRUSH_RADIUS),
             (Mode::Range, 300.0, MAX_BRUSH_RADIUS),
             (Mode::Folds, 300.0, MAX_BRUSH_RADIUS),
@@ -3209,40 +3286,57 @@ mod tests {
     }
 
     #[test]
-    fn the_compress_area_has_its_settings_in_their_limits() {
+    fn the_levels_area_has_its_feather_in_its_limits() {
         let mut brush = BrushSettings {
-            mode: Mode::Compress,
+            mode: Mode::Levels,
             ..BrushSettings::default()
         };
         assert!(!brush.size_is_fixed());
         assert!(brush.paints_area());
-        assert!(needs_height(Mode::Compress));
+        assert!(needs_height(Mode::Levels));
         let anchor = lonlat_to_dir(0.0, 0.0);
-        let area = |b: &BrushSettings| b.compress_area(Vec::new(), anchor, 6371.0);
+        let area = |b: &BrushSettings| b.levels_area(Vec::new(), anchor, 6371.0);
         let a = area(&brush);
-        let values = |a: &CompressArea| [a.target_m, a.curve, a.feather_km];
-        assert_eq!(
-            values(&a),
-            [COMPRESS_TARGET_M, COMPRESS_CURVE, COMPRESS_FEATHER_KM]
-        );
+        assert_eq!(a.settings, LevelsSettings::default());
         assert_eq!((a.anchor, a.world_km), (anchor, 6371.0));
         assert_eq!(a.limits, brush.limits());
-        (brush.compress_target_m, brush.compress_curve) = (1e6, 2.0);
-        brush.compress_feather_km = 1e6;
-        let high = [
-            COMPRESS_TARGET_RANGE.1,
-            COMPRESS_CURVE_RANGE.1,
-            COMPRESS_FEATHER_KM_RANGE.1,
-        ];
-        assert_eq!(values(&area(&brush)), high);
-        (brush.compress_target_m, brush.compress_curve) = (-1e6, -1.0);
-        brush.compress_feather_km = -1.0;
-        let low = [
-            COMPRESS_TARGET_RANGE.0,
-            COMPRESS_CURVE_RANGE.0,
-            COMPRESS_FEATHER_KM_RANGE.0,
-        ];
-        assert_eq!(values(&area(&brush)), low);
+        for (feather_km, limited) in [(1e6, LEVELS_FEATHER_KM_RANGE.1), (-1.0, 0.0)] {
+            brush.levels.feather_km = feather_km;
+            assert_eq!(area(&brush).settings.feather_km, limited);
+        }
+    }
+
+    #[test]
+    fn a_preset_of_the_levels_mode_sets_the_curve_and_the_ends() {
+        let mut brush = BrushSettings::default();
+        brush.levels.lock_sea = false;
+        brush.levels.feather_km = 80.0;
+        let start = brush.levels;
+        brush.set_levels_low(-500.0, None);
+        brush.set_levels_preset(LevelsPreset::Expand);
+        assert!(brush.has_levels_preset(LevelsPreset::Expand));
+        assert!(!brush.has_levels_preset(LevelsPreset::Compress));
+        assert_eq!((brush.levels.low_m, brush.levels_high(None)), (None, None));
+        assert!(!brush.levels.lock_sea && brush.levels.feather_km == 80.0);
+        brush.reset_levels();
+        assert_eq!(brush.levels, start);
+    }
+
+    #[test]
+    fn the_old_height_of_an_end_follows_the_area_again() {
+        let mut brush = BrushSettings::default();
+        let ground = LevelsGround {
+            range: [100.0, 3000.0],
+            bins: vec![1],
+        };
+        brush.set_levels_low(50.0, Some(&ground));
+        brush.set_levels_high(2000.0, Some(&ground));
+        assert_eq!(brush.levels_change(&ground).new, [50.0, 2000.0]);
+        assert_eq!(brush.levels_low(Some(&ground)), Some(50.0));
+        assert_eq!(brush.levels_high(None), Some(2000.0));
+        brush.set_levels_low(100.0, Some(&ground));
+        brush.set_levels_high(3000.0, Some(&ground));
+        assert_eq!(brush.levels, LevelsSettings::default());
     }
 
     #[test]

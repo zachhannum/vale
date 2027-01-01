@@ -19,20 +19,21 @@ use super::{
     select, taper,
 };
 use vale_terrain::{
-    CoastPreset, FOLDS_TAPER_LENGTH, FarSide, InletKind, Mode, TRENCH_DIP_DEG, TrenchMargin,
+    CoastPreset, FOLDS_TAPER_LENGTH, FarSide, InletKind, LevelsGround, LevelsPreset, Mode,
+    TRENCH_DIP_DEG, TrenchMargin,
 };
 
 use crate::globe::brush::{
     ABYSSAL_RATE_MM, AreaPaint, BASIN_AGE, BASIN_DENSITY, BASIN_DEPOSITION, BASIN_LAKES,
     BASIN_RIVER_CUT, BRANCHING, BrushSettings, CHANNEL_HELP, CHANNEL_KM, COAST_KM, COAST_WIDTH_KM,
-    COMPRESS_CURVE_LIMITS, COMPRESS_FEATHER_LIMITS, COMPRESS_TARGET_LIMITS, CoastSides, DEPOSITION,
-    EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW, FOLDS_SKEW, FOLDS_UNEVEN,
-    HILL_BEND, HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE, HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED,
-    INLET_WIDTH_KM, IRREGULARITY, LAND_ROUGHNESS_LIMITS, LAND_SHELF_NOISE_LIMITS, NOISE_GRAIN,
-    OPACITY as BRUSH_OPACITY, RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM,
-    RIDGE_SPREAD_MM, RIVER_BENDS, RIVER_SIZE, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH,
-    SEAMOUNT_DENSITY, SEED, SHAPE, TALUS_DEG, TERRACE_STEP_M, TILT_ANGLES, TRENCH_BEND,
-    TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM, range_spacing_limits, shape_text,
+    CoastSides, DEPOSITION, EROSION, FLATTEN_RATE, FLOODPLAIN_WIDTH_KM, FLOOR_AGE_MYR, FLOW,
+    FOLDS_SKEW, FOLDS_UNEVEN, HILL_BEND, HILL_LENGTH, HILL_SCALE, HOTSPOT_CHAIN_AGE,
+    HOTSPOT_SPACING_LIMITS, HOTSPOT_SPEED, INLET_WIDTH_KM, IRREGULARITY, LAND_ROUGHNESS_LIMITS,
+    LAND_SHELF_NOISE_LIMITS, LEVELS_FEATHER_LIMITS, NOISE_GRAIN, OPACITY as BRUSH_OPACITY,
+    RIDGE_HILLS, RIDGE_MAGMA, RIDGE_OFFSET_KM, RIDGE_SEGMENT_KM, RIDGE_SPREAD_MM, RIVER_BENDS,
+    RIVER_SIZE, SCALE_KM, SCARP_DROP, SCARP_STEP_COUNT, SCARP_WIDTH, SEAMOUNT_DENSITY, SEED, SHAPE,
+    TALUS_DEG, TERRACE_STEP_M, TILT_ANGLES, TRENCH_BEND, TRENCH_DEPTH_M, TRENCH_GAP_KM, WARP_KM,
+    range_spacing_limits, shape_text,
 };
 use crate::globe::combine::PolygonMode;
 use crate::globe::preview::RockLook;
@@ -92,7 +93,7 @@ pub const SCARP: &str = "Scarp";
 /// The name of the mountains mode of the brush.
 pub const MOUNTAINS: &str = "Mountains";
 /// The buttons of the tool bar that choose the area paint of the Mountains
-/// mode, the Island mode, the Compress mode, the Tilt mode, the Land mode, and the Basin
+/// mode, the Island mode, the Levels mode, the Tilt mode, the Land mode, and the Basin
 /// mode. All but the Basin mode have the first two.
 pub const AREA_PAINTS: [(AreaPaint, &str); 3] = [
     (AreaPaint::Add, "Add"),
@@ -103,11 +104,22 @@ pub const AREA_PAINTS: [(AreaPaint, &str); 3] = [
 /// closely the coast follows the paint.
 pub const ISLAND: &str = "Island";
 pub const ISLAND_FIDELITY: &str = "Fidelity";
-/// The name of the compress mode of the brush, and of its settings.
-pub const COMPRESS: &str = "Compress";
-pub const COMPRESS_TARGET: &str = "Target";
-pub const COMPRESS_CURVE: &str = "Curve";
-pub const COMPRESS_FEATHER: &str = "Feather";
+/// The name of the levels mode of the brush, and of its settings.
+pub const LEVELS: &str = "Levels";
+pub const LEVELS_HIGHEST: &str = "Highest";
+pub const LEVELS_LOWEST: &str = "Lowest";
+pub const LEVELS_LOCK: &str = "Lock sea level";
+pub const LEVELS_FEATHER: &str = "Feather";
+pub const LEVELS_CURVE: &str = "Curve";
+pub const LEVELS_RESET: &str = "Reset curve";
+/// The text of an end of the Levels mode that keeps its old height, before
+/// an area gives the height.
+pub const LEVELS_AUTO: &str = "Auto";
+pub const LEVELS_PRESETS: [(LevelsPreset, &str); 3] = [
+    (LevelsPreset::Compress, "Compress"),
+    (LevelsPreset::Expand, "Expand"),
+    (LevelsPreset::Plateau, "Plateau"),
+];
 /// The name of the tilt mode of the brush, and of the direction in which its
 /// layers go down.
 pub const TILT: &str = "Tilt";
@@ -218,7 +230,7 @@ pub const SNAP_DISTANCE: &str = "Snap distance";
 fn area_buttons(ui: &mut egui::Ui, globe: &mut Globe) {
     let paints = match globe.brush.mode {
         _ if !globe.brushing() => return,
-        Mode::Mountains | Mode::Island | Mode::Compress | Mode::Tilt | Mode::Land => {
+        Mode::Mountains | Mode::Island | Mode::Levels | Mode::Tilt | Mode::Land => {
             &AREA_PAINTS[..2]
         }
         Mode::Basin => &AREA_PAINTS[..],
@@ -591,6 +603,53 @@ fn profile_menu(ui: &mut egui::Ui, brush: &mut BrushSettings, units: vale_store:
                 .show(ui);
         }
     });
+}
+
+/// The menu of the curve of the Levels mode: the presets, the graph, and the
+/// reset. It stays open while the user works in it.
+fn levels_menu(
+    ui: &mut egui::Ui,
+    brush: &mut BrushSettings,
+    ground: Option<&LevelsGround>,
+    unit: &str,
+) {
+    let stay = egui::containers::menu::MenuConfig::new()
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    let menu = egui::containers::menu::MenuButton::new(LEVELS_CURVE).config(stay);
+    menu.ui(ui, |ui| {
+        ui.horizontal(|ui| {
+            for (preset, name) in LEVELS_PRESETS {
+                let on = brush.has_levels_preset(preset);
+                if ui.selectable_label(on, name).clicked() {
+                    brush.set_levels_preset(preset);
+                }
+            }
+        });
+        levels_graph(ui, None, &taper::DESKTOP, brush, ground, unit);
+        if ui.button(LEVELS_RESET).clicked() {
+            brush.reset_levels();
+        }
+    });
+}
+
+/// The graph of the Levels mode, with heights in the unit of the layer.
+pub fn levels_graph(
+    ui: &mut egui::Ui,
+    controls: Option<&mut pad::widgets::Controls>,
+    metrics: &taper::Metrics,
+    brush: &mut BrushSettings,
+    ground: Option<&LevelsGround>,
+    unit: &str,
+) {
+    let change = match ground {
+        Some(ground) => brush.levels_change(ground),
+        None => brush.levels_sketch(),
+    };
+    let factor = brush.meters_value(1.0);
+    let span = brush.value_range.1 - brush.value_range.0;
+    let text = |m: f64| world::value_text(m * factor, span, unit);
+    let curves = [&mut brush.levels.curve, &mut brush.levels.sea_curve];
+    taper::levels_editor(ui, controls, metrics, &change, ground, curves, text);
 }
 
 /// The Snap check box and the menu of the snap settings: the distance, and
@@ -1754,7 +1813,7 @@ fn brush_modes(ui: &mut egui::Ui, current: &mut Mode, blocks: &super::block::Blo
             (Mode::Uplift, "Uplift"),
             (Mode::Basin, BASIN),
             (Mode::Island, ISLAND),
-            (Mode::Compress, COMPRESS),
+            (Mode::Levels, LEVELS),
             (Mode::Land, LAND),
             (Mode::Coastline, COASTLINE),
             (Mode::Erode, "Erode"),
@@ -1936,7 +1995,7 @@ pub(super) fn strength_name(mode: Mode) -> &'static str {
         | Mode::Island
         | Mode::Tilt => "Height",
         Mode::Mountains => "Relief",
-        Mode::Compress => COMPRESS_TARGET,
+        Mode::Levels => LEVELS_HIGHEST,
         Mode::Trench => "Depth",
         Mode::Scarp => "Drop",
         _ => "Strength",
@@ -1963,6 +2022,7 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
     let units = state.doc.project.world.units;
     let (unit_km, symbol) = world::large_unit(units);
     let globe = &mut state.globe;
+    let levels_ground = globe.levels_ground();
     let globe_radius = globe.radius();
     held_rows(ui, globe);
     // The settings of a trench set its size.
@@ -1993,7 +2053,7 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             | Mode::Trench
             | Mode::Mountains
             | Mode::Island
-            | Mode::Compress
+            | Mode::Levels
             | Mode::Tilt
             | Mode::Land
     ) {
@@ -2005,7 +2065,7 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             | Mode::Basin
             | Mode::Mountains
             | Mode::Island
-            | Mode::Compress
+            | Mode::Levels
             | Mode::Tilt
             | Mode::Land
     ) {
@@ -2334,12 +2394,33 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
                 .factor(scale)
                 .format(text)
                 .show(ui);
-        } else if brush.mode == Mode::Compress {
-            let target = &mut brush.compress_target_m;
-            number::slider(COMPRESS_TARGET, target, COMPRESS_TARGET_LIMITS)
-                .factor(scale)
-                .format(text)
-                .show(ui);
+        } else if brush.mode == Mode::Levels {
+            let ground = levels_ground.as_deref();
+            let limits = brush.levels_limits();
+            for (name, set, end) in [
+                (
+                    LEVELS_HIGHEST,
+                    BrushSettings::set_levels_high as fn(&mut BrushSettings, f64, Option<&_>),
+                    brush.levels_high(ground),
+                ),
+                (
+                    LEVELS_LOWEST,
+                    BrushSettings::set_levels_low,
+                    brush.levels_low(ground),
+                ),
+            ] {
+                let mut m = end.unwrap_or(0.0);
+                let slider = number::slider(name, &mut m, limits.clone())
+                    .factor(scale)
+                    .format(|v| match end {
+                        None if v == 0.0 => LEVELS_AUTO.to_string(),
+                        _ => text(v),
+                    })
+                    .show(ui);
+                if slider.changed() {
+                    set(brush, m, ground);
+                }
+            }
         } else if brush.mode == Mode::Plateau {
             let limits = brush.plateau_height_limits();
             number::slider("Height", &mut brush.plateau_height_m, limits)
@@ -2457,14 +2538,12 @@ fn brush_size(ui: &mut egui::Ui, state: &mut AppState) {
             number::slider(label, value, 0.0..=1.0).percent().show(ui);
         }
     }
-    if globe.brush.mode == Mode::Compress {
+    if globe.brush.mode == Mode::Levels {
         let brush = &mut globe.brush;
-        let curve = &mut brush.compress_curve;
-        number::slider(COMPRESS_CURVE, curve, COMPRESS_CURVE_LIMITS)
-            .percent()
-            .show(ui);
-        let feather = &mut brush.compress_feather_km;
-        number::slider(COMPRESS_FEATHER, feather, COMPRESS_FEATHER_LIMITS)
+        levels_menu(ui, brush, levels_ground.as_deref(), &unit);
+        ui.checkbox(&mut brush.levels.lock_sea, LEVELS_LOCK);
+        let feather = &mut brush.levels.feather_km;
+        number::slider(LEVELS_FEATHER, feather, LEVELS_FEATHER_LIMITS)
             .suffix(" km")
             .show(ui);
     }

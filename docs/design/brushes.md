@@ -16,7 +16,7 @@ Each mode has a largest radius, its cap. The cap is a distance on a world of the
 | Mode | Cap on the Earth | Largest angle |
 | --- | --- | --- |
 | Raise, Lower, Smooth, Flatten, Paint, Noise, Warp, Push, Ocean ridge, Land | 1,911 km | 0.3 rad |
-| Erode, Compress | 1,000 km | 0.3 rad |
+| Erode, Levels | 1,000 km | 0.3 rad |
 | Uplift, Terrace, Shape, Island, Tilt, Abyssal hills, Weather | 500 km | 0.3 rad |
 | Carve, Ridge, Deposit, Coastline, Range, Folds, Mountains, Seamounts, Margin | 300 km | 0.3 rad |
 | Basin | 400 km | 0.3 rad |
@@ -480,13 +480,19 @@ The profile is the height of the ground against the distance to the new shore. A
 - Land width and Sea width set the distance from the shore to the end of each side, from 1 km to 200 km.
 - Land height and Sea depth set the elevation at each end. With the Shelf preset, Sea depth is the depth of the deep floor, and the points of the graph set the edge of the shelf.
 
-#### Compress
+#### Levels
 
-Compress lowers the ground of a painted area and keeps the shape of its relief. It is an area brush and a held stroke. The peak goes to the Target, and ground at or below the base does not change. If the Target is below sea level, the base is the lowest ground of the area. If not, the base is the lowest ground of the area or sea level, whichever is higher. Thus a Target on land keeps the sea floor and the coast. The mode only lowers the ground. If the peak is at or below the Target, the mode changes nothing.
+Levels gives each old height of a painted area a new height from a curve. The curve never goes down, so the order of the heights stays the same. It is an area brush and a held stroke. With the default settings, the curve is straight and the mode changes nothing. The area stays held, so you can paint it first and then change the curve.
 
-- Target is the new height of the peak, from -7,000 m to 7,000 m.
-- Curve. At 0, each height above the base scales by one factor. At 100 percent, low ground keeps almost all its height and high ground drops most.
+The graph has the old heights across and the new heights up, in the unit of the layer. The diagonal line shows the heights that do not change. The mode lowers ground where the curve is below the diagonal, and raises ground where the curve is above it. Behind the curve is a histogram of the ground of the area, on a square root scale. The points work as in the taper graph, but a point does not go below the point before it. The ends of the curve follow Lowest and Highest. Before you paint an area, the graph shows only the shape of the curve.
+
+- Compress, Expand, and Plateau are presets. Compress lowers high ground most, Expand raises high ground most, and Plateau brings the middle heights near to one height. Each one sets the curve and the two ends. Compress and Expand scale the highest ground, so they fit each area.
+- Highest and Lowest are the new heights of the highest and the lowest ground. An end with no height of its own keeps its old height, or gets the height of the preset. Before you paint an area, its slider shows Auto.
+- Lock sea level keeps land as land and sea floor as sea floor. If the area has both, the graph has one curve for the land and one for the sea floor, and they meet at sea level. A side that is too narrow on the graph for a finger shows its curve, but you cannot edit it there. Lock sea level is on by default.
 - Feather is the width of a blend inside the edge of the area.
+- "Reset curve" gives back the straight curve and the old heights of the two ends.
+
+If all the ground of the area has one height, the ground goes to the height of Highest.
 
 #### Tilt
 

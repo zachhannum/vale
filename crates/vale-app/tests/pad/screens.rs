@@ -1095,7 +1095,7 @@ fn the_area_cell_chooses_the_area_paint_of_the_mountains_the_island_and_the_basi
             (Mode::Basin, 3),
             (Mode::Island, 2),
             (Mode::Mountains, 2),
-            (Mode::Compress, 2),
+            (Mode::Levels, 2),
             (Mode::Tilt, 2),
             (Mode::Land, 2),
         ] {

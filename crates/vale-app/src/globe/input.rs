@@ -414,14 +414,14 @@ impl Globe {
         self.line_stroke.as_ref().map(|s| s.screen.as_slice())
     }
 
-    /// The held area of the Mountains, Basin, Island, Compress, or Tilt mode, the
+    /// The held area of the Mountains, Basin, Island, Levels, or Tilt mode, the
     /// band of an Add stroke while the pen is down, and the rivers of a
     /// basin with the river that the pen draws. A Subtract stroke shows only
     /// as the cut in the outline of the area.
     pub fn area_preview(&self) -> Option<AreaPreview> {
         let modes = matches!(
             self.brush.mode,
-            Mode::Mountains | Mode::Basin | Mode::Island | Mode::Compress | Mode::Tilt
+            Mode::Mountains | Mode::Basin | Mode::Island | Mode::Levels | Mode::Tilt
         );
         if self.tool != Tool::Brush || !modes {
             return None;

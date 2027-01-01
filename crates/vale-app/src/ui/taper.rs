@@ -1,10 +1,11 @@
 //! The graphs that edit curves. The graph of the taper of the Folds mode has a
 //! curve for the width of the belt and a curve for its height, from the tip to
 //! the full belt. The graph of the profile of the Coastline mode has a curve
-//! for the land and a curve for the sea floor.
+//! for the land and a curve for the sea floor. The graph of the Levels mode
+//! gives each old height of an area a new height.
 
 use eframe::egui::{self, Align2, Pos2, Rect, Response, Sense, Stroke, Vec2, pos2, vec2};
-use vale_terrain::TaperCurve;
+use vale_terrain::{LevelsChange, LevelsGround, TaperCurve};
 
 use crate::globe::brush::CoastSides;
 
@@ -15,6 +16,7 @@ use super::pad::widgets::{self, Controls};
 /// The name of the graph for a screen reader and for the tests.
 pub const GRAPH: &str = "Taper graph";
 pub const COAST_GRAPH: &str = "Profile graph";
+pub const LEVELS_GRAPH: &str = "Levels graph";
 /// The curves of the graph, in the order of their choices.
 pub const CURVES: [&str; 2] = ["Width", "Height"];
 /// The buttons that reset the curves, in the order of `CURVES`.
@@ -25,7 +27,8 @@ const PULL: f32 = 28.0;
 /// The space around the graph, so that the points at its edges fit.
 const INSET: f32 = 12.0;
 const LABELS: f32 = 18.0;
-/// The height of the graph of a coast, in heights of the graph of the taper.
+/// The height of the graph of a coast and of the graph of the Levels mode, in
+/// heights of the graph of the taper.
 const COAST_HEIGHT: f32 = 1.3;
 
 /// The sizes of the graph.
@@ -126,6 +129,54 @@ pub fn coast_frames(plot: Rect, sides: CoastSides) -> [Frame; 2] {
     }
 }
 
+/// The heights on a graph of the Levels mode, in meters: the old heights
+/// across, and the heights up, which hold the old and the new heights.
+#[derive(Clone, Copy, Debug)]
+pub struct LevelsAxes {
+    across: [f64; 2],
+    up: [f64; 2],
+    plot: Rect,
+}
+
+impl LevelsAxes {
+    pub fn new(plot: Rect, change: &LevelsChange) -> LevelsAxes {
+        let wide = |[low, high]: [f64; 2]| [low, high.max(low + 1.0)];
+        let ([low, high], [new_low, new_high]) = (change.old, change.new);
+        LevelsAxes {
+            across: wide(change.old),
+            up: wide([low.min(new_low), high.max(new_high)]),
+            plot,
+        }
+    }
+
+    /// The screen place of an old height and a new height.
+    pub fn place(&self, old: f64, new: f64) -> Pos2 {
+        let part = |m: f64, [low, high]: [f64; 2]| ((m - low) / (high - low)) as f32;
+        pos2(
+            self.plot.left() + part(old, self.across) * self.plot.width(),
+            self.plot.bottom() - part(new, self.up) * self.plot.height(),
+        )
+    }
+
+    /// The frames of the curve and of the sea curve. The sea curve has a
+    /// frame only if sea level splits the change.
+    pub fn frames(&self, change: &LevelsChange) -> (Frame, Option<Frame>) {
+        let ([low, high], [new_low, new_high]) = (change.old, change.new);
+        let frame = |start: Pos2, end: Pos2| Frame {
+            origin: start,
+            extent: end - start,
+        };
+        let top = self.place(high, new_high);
+        let bottom = self.place(low, new_low);
+        if change.split {
+            let shore = self.place(0.0, 0.0);
+            (frame(shore, top), Some(frame(shore, bottom)))
+        } else {
+            (frame(bottom, top), None)
+        }
+    }
+}
+
 /// The curve that the graph edits, as an index of `CURVES`.
 pub fn active(ctx: &egui::Context) -> usize {
     ctx.data(|data| data.get_temp(active_id())).unwrap_or(0)
@@ -161,20 +212,22 @@ fn add_area(
 }
 
 /// Edits the curves of a graph. A drag moves a point, and a drag off the
-/// graph removes it. A tap on a curve adds a point. Returns the drag of a
-/// point that is off the graph.
+/// graph removes it. A tap on a curve adds a point. A `rising` curve never
+/// goes down, and its start does not move. Returns the drag of a point.
 fn edit(
     ui: &egui::Ui,
     resp: &Response,
     plot: Rect,
     m: &Metrics,
     curves: &mut [(&mut TaperCurve, Frame)],
+    rising: bool,
 ) -> Option<Drag> {
+    let first = usize::from(rising);
     // The points within reach of a place, the nearest first.
     let hits = |curves: &[(&mut TaperCurve, Frame)], at: Pos2| {
         let mut hits: Vec<(f32, usize, usize)> = Vec::new();
         for (c, (curve, frame)) in curves.iter().enumerate() {
-            for (index, &point) in curve.points().iter().enumerate() {
+            for (index, &point) in curve.points().iter().enumerate().skip(first) {
                 let far = frame.place(point).distance(at);
                 if far <= m.reach {
                     hits.push((far, c, index));
@@ -229,7 +282,11 @@ fn edit(
         drag.off = drag.index > 0 && !plot.expand(PULL).contains(at);
         let (curve, frame) = &mut curves[drag.curve];
         let value = frame.value(to).map(|v| v.clamp(0.0, 1.0));
-        curve.move_to(drag.index, value);
+        if rising {
+            curve.move_rising(drag.index, value);
+        } else {
+            curve.move_to(drag.index, value);
+        }
         ui.data_mut(|data| data.insert_temp(drag_id, *drag));
     }
     if resp.drag_stopped() {
@@ -251,7 +308,7 @@ fn edit(
             }
         }
     }
-    drag.filter(|drag| drag.off && resp.dragged())
+    drag.filter(|_| resp.dragged())
 }
 
 /// Paints the grid of a graph.
@@ -277,19 +334,21 @@ fn paint_line(ui: &egui::Ui, curve: &TaperCurve, frame: Frame, stroke: Stroke) {
     ui.painter().line(line, stroke);
 }
 
-/// Paints the curves that the graph edits, with their points. `off`: the
-/// point that goes away on release.
+/// Paints the curves that the graph edits, with their points from `first`.
+/// A point of `drag` that goes away on release is dim.
 fn paint_curves(
     ui: &egui::Ui,
     m: &Metrics,
     curves: &[(&mut TaperCurve, Frame)],
-    off: Option<Drag>,
+    drag: Option<Drag>,
+    first: usize,
 ) {
+    let off = drag.filter(|drag| drag.off);
     for (curve, frame) in curves {
         paint_line(ui, curve, *frame, Stroke::new(2.5, theme::accent()));
     }
     for (c, (curve, frame)) in curves.iter().enumerate() {
-        for (index, &point) in curve.points().iter().enumerate() {
+        for (index, &point) in curve.points().iter().enumerate().skip(first) {
             let alpha = if off.is_some_and(|drag| (drag.curve, drag.index) == (c, index)) {
                 0.3
             } else {
@@ -337,11 +396,11 @@ pub fn editor(
     };
     let frame = taper_frame(plot);
     let mut curves = [(curve, frame)];
-    let off = edit(ui, &resp, plot, m, &mut curves);
+    let drag = edit(ui, &resp, plot, m, &mut curves, false);
     paint_grid(ui, plot);
     let dim = ui.visuals().text_color().gamma_multiply(0.35);
     paint_line(ui, other, frame, Stroke::new(1.5, dim));
-    paint_curves(ui, m, &curves, off);
+    paint_curves(ui, m, &curves, drag, 0);
     paint_ends(ui, area, plot, ["Tip", "Full belt"]);
     resp
 }
@@ -365,14 +424,14 @@ pub fn coast_editor(
     if sides.sea() {
         curves.push((sea, sea_frame));
     }
-    let off = edit(ui, &resp, plot, m, &mut curves);
+    let drag = edit(ui, &resp, plot, m, &mut curves, false);
     paint_grid(ui, plot);
     // The sea level and the shore.
     let axis = Stroke::new(1.5, ui.visuals().text_color().gamma_multiply(0.45));
     let shore = curves[0].1.origin;
     ui.painter().hline(plot.x_range(), shore.y, axis);
     ui.painter().vline(shore.x, plot.y_range(), axis);
-    paint_curves(ui, m, &curves, off);
+    paint_curves(ui, m, &curves, drag, 0);
     let ends = match sides {
         CoastSides::Both => ["Sea", "Land"],
         CoastSides::Land => ["Shore", "Land"],
@@ -380,4 +439,87 @@ pub fn coast_editor(
     };
     paint_ends(ui, area, plot, ends);
     resp
+}
+
+/// The graph of the Levels mode: the old heights of an area across, and the
+/// new heights up. Without `ground`, it has no heights and no histogram.
+/// `text` gives the text of a height in meters.
+pub fn levels_editor(
+    ui: &mut egui::Ui,
+    controls: Option<&mut Controls>,
+    m: &Metrics,
+    change: &LevelsChange,
+    ground: Option<&LevelsGround>,
+    [curve, sea_curve]: [&mut TaperCurve; 2],
+    text: impl Fn(f64) -> String,
+) -> Response {
+    let (resp, area) = add_area(ui, controls, m.height * COAST_HEIGHT, LEVELS_GRAPH);
+    let plot = plot(area);
+    let axes = LevelsAxes::new(plot, change);
+    let (frame, sea_frame) = axes.frames(change);
+    let mut curves = vec![(curve, frame)];
+    if let Some(frame) = sea_frame {
+        curves.push((sea_curve, frame));
+    }
+    // A side with no room for a finger shows its curve and takes no press.
+    let (mut edited, fixed): (Vec<_>, Vec<_>) = curves.into_iter().partition(|(_, frame)| {
+        frame.extent.x.abs() >= 2.0 * m.reach && frame.extent.y.abs() >= 1.0
+    });
+    let drag = edit(ui, &resp, plot, m, &mut edited, true);
+    paint_grid(ui, plot);
+    let text_color = ui.visuals().text_color();
+    if let Some(ground) = ground {
+        paint_histogram(ui, plot, &ground.bins, text_color.gamma_multiply(0.22));
+    }
+    let painter = ui.painter().with_clip_rect(plot.expand(1.0));
+    // The heights that do not change, and sea level.
+    let dim = Stroke::new(1.5, text_color.gamma_multiply(0.35));
+    let [low, high] = axes.across;
+    painter.line_segment([axes.place(low, low), axes.place(high, high)], dim);
+    if change.split {
+        let shore = axes.place(0.0, 0.0);
+        painter.hline(plot.x_range(), shore.y, dim);
+        painter.vline(shore.x, plot.y_range(), dim);
+    }
+    for (curve, frame) in &fixed {
+        paint_line(ui, curve, *frame, Stroke::new(2.5, theme::accent()));
+    }
+    paint_curves(ui, m, &edited, drag, 1);
+    if ground.is_none() {
+        paint_ends(ui, area, plot, ["Lowest", "Highest"]);
+        return resp;
+    }
+    paint_ends(ui, area, plot, [&text(change.old[0]), &text(change.old[1])]);
+    // The heights of the point that moves, or the top of the graph.
+    let corner = match drag.filter(|drag| !drag.off) {
+        Some(drag) => {
+            let (curve, frame) = &edited[drag.curve];
+            let at = frame.place(curve.points()[drag.index]);
+            let part = (at - plot.left_bottom()) / vec2(plot.width(), -plot.height());
+            let height = |part: f32, [low, high]: [f64; 2]| low + f64::from(part) * (high - low);
+            let old = text(height(part.x, axes.across));
+            format!("{old} to {}", text(height(part.y, axes.up)))
+        }
+        None => text(axes.up[1]),
+    };
+    let at = plot.left_top() + vec2(6.0, 4.0);
+    let font = theme::font(12.0);
+    ui.painter()
+        .text(at, Align2::LEFT_TOP, corner, font, text_color);
+    resp
+}
+
+/// Paints a bar for each bin, on a square root scale.
+fn paint_histogram(ui: &egui::Ui, plot: Rect, bins: &[u32], color: egui::Color32) {
+    let most = bins.iter().copied().max().unwrap_or(0).max(1);
+    let wide = plot.width() / bins.len().max(1) as f32;
+    for (k, &count) in bins.iter().enumerate().filter(|(_, count)| **count > 0) {
+        let left = plot.left() + k as f32 * wide;
+        let height = (count as f32 / most as f32).sqrt() * plot.height();
+        let bar = Rect::from_min_max(
+            pos2(left, plot.bottom() - height),
+            pos2(left + wide, plot.bottom()),
+        );
+        ui.painter().rect_filled(bar, 0.0, color);
+    }
 }

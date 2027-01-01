@@ -10,10 +10,10 @@ use eframe::egui_wgpu::wgpu;
 use vale_store::{ImageId, LayerId, LonLat, RasterId, Smoothing, Uuid};
 use vale_terrain::{
     AbyssalStroke, Bands, BasinLine, BasinSpec, ChannelMap, ChannelWindow, Elevation, ErodeBrush,
-    ErodeStep, FACES, Heightmap, HotspotLine, IslandLine, Land, LandStroke, LinePlan, MarginPlan,
-    MarginStroke, Mode, ParticleSettings, PenPlace, PlateauStroke, Pyramid, Rain, RangeLine, Ridge,
-    RidgeLine, RockMap, ScarpStroke, SeamountStroke, Stamp, Strata, TexelRect, Trench, TrenchLine,
-    Window,
+    ErodeStep, FACES, Heightmap, HotspotLine, IslandLine, Land, LandStroke, LevelsSettings,
+    LinePlan, MarginPlan, MarginStroke, Mode, ParticleSettings, PenPlace, PlateauStroke, Pyramid,
+    Rain, RangeLine, Ridge, RidgeLine, RockMap, ScarpStroke, SeamountStroke, Stamp, Strata,
+    TexelRect, Trench, TrenchLine, Window,
 };
 
 pub mod area;
@@ -266,11 +266,11 @@ const FRACTURE_REACH: f64 = 1.5;
 const AREA_GAP: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// True if the brush mode paints a held area that the worker of `area`
-/// builds: Mountains, Island, Compress, or Tilt.
+/// builds: Mountains, Island, Levels, or Tilt.
 fn builds_area(mode: Mode) -> bool {
     matches!(
         mode,
-        Mode::Mountains | Mode::Island | Mode::Compress | Mode::Tilt
+        Mode::Mountains | Mode::Island | Mode::Levels | Mode::Tilt
     )
 }
 
@@ -285,7 +285,7 @@ fn relief_area(
 ) -> ReliefArea {
     match mode {
         Mode::Island => ReliefArea::Island(brush.island_area(rings, anchor, km, seed)),
-        Mode::Compress => ReliefArea::Compress(brush.compress_area(rings, anchor, km)),
+        Mode::Levels => ReliefArea::Levels(brush.levels_area(rings, anchor, km)),
         Mode::Tilt => ReliefArea::Tilt(TiltWork {
             area: brush.tilt_area(rings, anchor, km, seed),
             water: None,
@@ -896,12 +896,12 @@ impl AreaStroke {
     }
 }
 
-/// The held area of the Mountains, Island, Compress, or Tilt mode. While the pen
+/// The held area of the Mountains, Island, Levels, or Tilt mode. While the pen
 /// paints, the area with the band of the stroke so far goes to the worker,
 /// and the texels of each build go to the GPU. Each later stroke changes the
 /// same area, until it is applied or discarded. An applied island erodes.
 struct Mountaining {
-    /// `Mode::Mountains`, `Mode::Island`, `Mode::Compress`, or `Mode::Tilt`.
+    /// `Mode::Mountains`, `Mode::Island`, `Mode::Levels`, or `Mode::Tilt`.
     mode: Mode,
     paint: AreaStroke,
     /// The last area of the stroke went to the worker.
@@ -1659,8 +1659,7 @@ enum HeldSpec {
     Mountains([f64; 7], Option<ParticleSettings>, u32),
     /// The height and the follow setting of the Island mode, and the seed.
     Island([f64; 2], u32),
-    /// The target, the curve, and the feather of the Compress mode.
-    Compress([f64; 3]),
+    Levels(LevelsSettings),
     /// The angle, the direction, the height, and the erosion of the Tilt
     /// mode, and the seed.
     Tilt([f64; 4], Option<ParticleSettings>, u32),
@@ -1697,9 +1696,9 @@ impl HeldSpec {
             Mode::Island => {
                 HeldSpec::island(&brush.island_area(Vec::new(), [0.0, 0.0, 1.0], km, seed))
             }
-            Mode::Compress => {
-                let a = brush.compress_area(Vec::new(), [0.0, 0.0, 1.0], km);
-                HeldSpec::Compress([a.target_m, a.curve, a.feather_km])
+            Mode::Levels => {
+                let area = brush.levels_area(Vec::new(), [0.0, 0.0, 1.0], km);
+                HeldSpec::Levels(area.settings)
             }
             Mode::Tilt => {
                 let a = brush.tilt_area(Vec::new(), [0.0, 0.0, 1.0], km, seed);
@@ -1721,7 +1720,7 @@ impl HeldSpec {
             HeldSpec::Basin(_)
             | HeldSpec::Mountains(..)
             | HeldSpec::Island(..)
-            | HeldSpec::Compress(..)
+            | HeldSpec::Levels(..)
             | HeldSpec::Tilt(..) => None,
         }
     }

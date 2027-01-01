@@ -1005,7 +1005,7 @@ mod tests {
         for (mode, meters) in [
             (Mode::Mountains, 200.0),
             (Mode::Island, -3000.0),
-            (Mode::Compress, 3000.0),
+            (Mode::Levels, 3000.0),
             (Mode::Tilt, 200.0),
         ] {
             let ground = Heightmap::new(128, Elevation::default().level(meters));
