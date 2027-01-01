@@ -529,8 +529,13 @@ pub struct BrushSettings {
     pub tilt_erosion: f64,
     /// The tilt mode erodes with particles of water.
     pub tilt_particles: bool,
-    /// How much the outline of the uplift mode differs from the circle, from
-    /// 0 to 1.
+    /// How much the outline of each of these modes differs from the circle,
+    /// from 0 to 1.
+    pub raise_irregularity: f64,
+    pub lower_irregularity: f64,
+    pub flatten_irregularity: f64,
+    pub terrace_irregularity: f64,
+    pub paint_irregularity: f64,
     pub uplift_irregularity: f64,
     /// How much the edge of the band of each area brush differs from the edge
     /// of the circle, from 0 to 1.
@@ -721,6 +726,11 @@ impl Default for BrushSettings {
             tilt_height_m: TILT_HEIGHT_M,
             tilt_erosion: TILT_EROSION,
             tilt_particles: false,
+            raise_irregularity: 0.0,
+            lower_irregularity: 0.0,
+            flatten_irregularity: 0.0,
+            terrace_irregularity: 0.0,
+            paint_irregularity: 0.0,
             uplift_irregularity: 0.0,
             mountains_irregularity: 0.0,
             island_irregularity: 0.0,
@@ -1397,6 +1407,11 @@ impl BrushSettings {
     /// The irregularity of the mode, in a mode that has it.
     pub fn irregularity_mut(&mut self) -> Option<&mut f64> {
         match self.mode {
+            Mode::Raise => Some(&mut self.raise_irregularity),
+            Mode::Lower => Some(&mut self.lower_irregularity),
+            Mode::Flatten => Some(&mut self.flatten_irregularity),
+            Mode::Terrace => Some(&mut self.terrace_irregularity),
+            Mode::Paint => Some(&mut self.paint_irregularity),
             Mode::Uplift => Some(&mut self.uplift_irregularity),
             Mode::Mountains => Some(&mut self.mountains_irregularity),
             Mode::Island => Some(&mut self.island_irregularity),
@@ -1983,9 +1998,10 @@ impl Tip<'_> {
             },
             channel: ChannelShape::default(),
             inlet: vale_terrain::Inlet::default(),
-            irregularity: match self.brush.mode {
-                Mode::Uplift => self.brush.outline(0),
-                _ => Irregularity::default(),
+            irregularity: if self.brush.mode.has_outline() {
+                self.brush.outline(0)
+            } else {
+                Irregularity::default()
             },
             profile: None,
             limits: self.brush.limits(),

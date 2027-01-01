@@ -1936,7 +1936,19 @@ fn the_brush_panel_has_the_irregularity_of_each_mode() {
     tap(&mut h, "Brush settings");
     choose_mode(&mut h, "Range");
     assert!(row_of(&h, "Brush irregularity").is_none());
-    let modes = ["Uplift", "Mountains", "Island", "Basin", "Tilt", "Compress"];
+    let modes = [
+        "Raise",
+        "Lower",
+        "Flatten",
+        "Terrace",
+        "Paint",
+        "Uplift",
+        "Mountains",
+        "Island",
+        "Basin",
+        "Tilt",
+        "Compress",
+    ];
     for name in modes {
         choose_mode(&mut h, name);
         let value = |h: &mut Pad| *h.state_mut().globe.brush.irregularity_mut().unwrap();

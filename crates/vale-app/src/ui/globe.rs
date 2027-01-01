@@ -2620,9 +2620,9 @@ pub(super) fn paint_canvas(
         let lock = egui::Stroke::new(2.0, crate::ui::pad::theme::WARN);
         let locked = |at: egui::Pos2| globe.unproject(at).is_some_and(|dir| globe.locked(dir));
         let faint = egui::Stroke::new(1.0, egui::Color32::from_white_alpha(70));
-        // An irregular uplift raises only the ground in its outline. Its
-        // erosion works in the full circle, which is faint.
-        let outline = globe.uplift_outline(pos);
+        // A brush with an irregular outline changes only the ground in it. The
+        // full circle, where the erosion of Uplift works, is faint.
+        let outline = globe.brush_outline(pos);
         let (stroke, lock) = match &outline {
             Some(lines) => {
                 for line in lines {

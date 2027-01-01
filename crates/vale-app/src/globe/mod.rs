@@ -19,6 +19,7 @@ use vale_terrain::{
 pub mod area;
 pub mod basin;
 pub mod brush;
+mod brush_outline;
 pub mod combine;
 #[cfg(test)]
 mod detail_tests;
@@ -68,7 +69,6 @@ pub mod symbol;
 mod sync;
 pub mod thumbnail;
 mod tick;
-mod uplift_outline;
 pub mod vector;
 pub mod vertex;
 pub mod vtiles;

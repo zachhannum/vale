@@ -124,12 +124,17 @@ const POLYGON_MODES: [(PolygonMode, &str); 3] = [
 type Field<T> = (&'static str, fn(&mut BrushSettings) -> &mut T);
 
 /// The brush settings that one mode uses and all modes share.
-const FLOATS: [Field<f64>; 105] = [
+const FLOATS: [Field<f64>; 110] = [
     ("noise_raise_m", |b| &mut b.noise_raise_m),
     ("noise_lower_m", |b| &mut b.noise_lower_m),
     ("talus_deg", |b| &mut b.talus_deg),
     ("erosion", |b| &mut b.erosion),
     ("branching", |b| &mut b.branching),
+    ("raise_irregularity", |b| &mut b.raise_irregularity),
+    ("lower_irregularity", |b| &mut b.lower_irregularity),
+    ("flatten_irregularity", |b| &mut b.flatten_irregularity),
+    ("terrace_irregularity", |b| &mut b.terrace_irregularity),
+    ("paint_irregularity", |b| &mut b.paint_irregularity),
     ("uplift_irregularity", |b| &mut b.uplift_irregularity),
     ("mountains_irregularity", |b| &mut b.mountains_irregularity),
     ("island_irregularity", |b| &mut b.island_irregularity),
@@ -1067,6 +1072,11 @@ mod tests {
         globe.brush.tilt_particles = true;
         globe.brush.basin_particles = true;
         globe.brush.uplift_irregularity = 0.85;
+        globe.brush.raise_irregularity = 0.05;
+        globe.brush.lower_irregularity = 0.15;
+        globe.brush.flatten_irregularity = 0.35;
+        globe.brush.terrace_irregularity = 0.45;
+        globe.brush.paint_irregularity = 0.65;
         globe.brush.mountains_irregularity = 0.10;
         globe.brush.island_irregularity = 0.25;
         globe.brush.basin_irregularity = 0.40;
