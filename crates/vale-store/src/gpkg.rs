@@ -6671,6 +6671,11 @@ mod tests {
         let names: Vec<_> = loaded.rock_sets().iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["Ridges", "Ridges 2"]);
         assert_eq!(loaded.rock_sets()[1].layers, layers);
+        assert!(project.move_rock_set(second, 0));
+        file.save(&project).unwrap();
+        drop(file);
+        let (mut file, loaded) = ProjectFile::open(&path(&dir)).unwrap();
+        assert_eq!(loaded.rock_sets()[0].id, second);
         assert!(project.remove_rock_set(first) && project.remove_rock_set(second));
         file.save(&project).unwrap();
         drop(file);

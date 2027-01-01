@@ -1344,6 +1344,17 @@ impl Project {
         self.rock_sets.iter_mut().find(|set| set.id == id)
     }
 
+    /// Moves a set of rock layers to this index of the list. An index past the
+    /// end is the end.
+    pub fn move_rock_set(&mut self, id: Uuid, to: usize) -> bool {
+        let Some(from) = self.rock_sets.iter().position(|set| set.id == id) else {
+            return false;
+        };
+        let set = self.rock_sets.remove(from);
+        self.rock_sets.insert(to.min(self.rock_sets.len()), set);
+        true
+    }
+
     /// Removes a set of rock layers. The rock of the strokes stays.
     pub fn remove_rock_set(&mut self, id: Uuid) -> bool {
         let count = self.rock_sets.len();
