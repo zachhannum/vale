@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use vale_terrain::{FarSide, InletKind, Mode, TaperCurve, TrenchMargin, TrenchSide};
+use vale_terrain::{FarSide, InletKind, LevelsTop, Mode, TaperCurve, TrenchMargin, TrenchSide};
 
 use crate::globe::Tool;
 use crate::globe::brush::{
@@ -53,7 +53,7 @@ const MODES: [(Mode, &str); 34] = [
     (Mode::Scarp, "scarp"),
     (Mode::Mountains, "mountains"),
     (Mode::Island, "island"),
-    (Mode::Compress, "compress"),
+    (Mode::Levels, "levels"),
     (Mode::Tilt, "tilt"),
     (Mode::Land, "land"),
     (Mode::Coastline, "coastline"),
@@ -124,7 +124,7 @@ const POLYGON_MODES: [(PolygonMode, &str); 3] = [
 type Field<T> = (&'static str, fn(&mut BrushSettings) -> &mut T);
 
 /// The brush settings that one mode uses and all modes share.
-const FLOATS: [Field<f64>; 100] = [
+const FLOATS: [Field<f64>; 98] = [
     ("noise_raise_m", |b| &mut b.noise_raise_m),
     ("noise_lower_m", |b| &mut b.noise_lower_m),
     ("talus_deg", |b| &mut b.talus_deg),
@@ -199,9 +199,7 @@ const FLOATS: [Field<f64>; 100] = [
     ("islands_land", |b| &mut b.islands_land),
     ("island_height_m", |b| &mut b.island_height_m),
     ("island_follow", |b| &mut b.island_follow),
-    ("compress_target_m", |b| &mut b.compress_target_m),
-    ("compress_curve", |b| &mut b.compress_curve),
-    ("compress_feather_km", |b| &mut b.compress_feather_km),
+    ("levels_feather_km", |b| &mut b.levels.feather_km),
     ("land_roughness", |b| &mut b.land_roughness),
     ("land_shelf_noise", |b| &mut b.land_shelf_noise),
     ("tilt_angle", |b| &mut b.tilt_angle),
@@ -227,14 +225,17 @@ const FLOATS: [Field<f64>; 100] = [
     ("paint_opacity", |b| &mut b.opacity),
 ];
 
-const CURVES: [Field<TaperCurve>; 4] = [
+const CURVES: [Field<TaperCurve>; 6] = [
+    ("levels_curve", |b| &mut b.levels.curve),
+    ("levels_sea_curve", |b| &mut b.levels.sea_curve),
     ("coast_land_curve", |b| &mut b.coast_land.curve),
     ("coast_sea_curve", |b| &mut b.coast_sea.curve),
     ("folds_taper_width", |b| &mut b.folds_taper_width),
     ("folds_taper_height", |b| &mut b.folds_taper_height),
 ];
 
-const BOOLS: [Field<bool>; 22] = [
+const BOOLS: [Field<bool>; 23] = [
+    ("levels_lock_sea", |b| &mut b.levels.lock_sea),
     ("coast_profile", |b| &mut b.coast_profile),
     ("coast_scale_lock", |b| &mut b.coast_scale_lock),
     ("folds_taper", |b| &mut b.folds_taper),
@@ -477,7 +478,7 @@ impl Tools {
                     Mode::Mountains
                     | Mode::Basin
                     | Mode::Island
-                    | Mode::Compress
+                    | Mode::Levels
                     | Mode::Tilt
                     | Mode::Land,
                 ),
@@ -554,6 +555,15 @@ impl Tools {
             .map_or("none".to_string(), |l| l.to_string());
         lines.push(format!("flatten_level {flatten_level}"));
         lines.push(format!("paint_level {}", brush.paint_level));
+        let low = brush
+            .levels
+            .low_m
+            .map_or("none".to_string(), |m| m.to_string());
+        lines.push(format!("levels_low {low}"));
+        lines.push(match brush.levels.top {
+            LevelsTop::Scale(scale) => format!("levels_high scale {scale}"),
+            LevelsTop::Meters(m) => format!("levels_high {m}"),
+        });
         if let Some(side) = name(&TRENCH_SIDES, brush.trench_side) {
             lines.push(format!("trench_side {side}"));
         }
@@ -672,6 +682,19 @@ impl Tools {
                 }
             }
             None => {}
+        }
+        if value("levels_low") == Some("none") {
+            brush.levels.low_m = None;
+        } else if let Some(m) = float("levels_low") {
+            brush.levels.low_m = Some(m);
+        }
+        let scale = value("levels_high").and_then(|text| text.strip_prefix("scale "));
+        if let Some(scale) = scale.and_then(|text| text.parse::<f64>().ok())
+            && scale.is_finite()
+        {
+            brush.levels.top = LevelsTop::Scale(scale);
+        } else if let Some(m) = float("levels_high") {
+            brush.levels.top = LevelsTop::Meters(m);
         }
         if let Some(level) = value("paint_level").and_then(|v| v.parse::<u16>().ok()) {
             brush.paint_level = level;
@@ -821,7 +844,7 @@ pub fn write(dir: &Path, text: &str) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use vale_terrain::CoastPreset;
+    use vale_terrain::{CoastPreset, LevelsSettings};
 
     use super::*;
     use crate::ui::pad::{SCULPT_MODES, TERRAIN_MODES};
@@ -950,7 +973,7 @@ mod tests {
             Mode::Mountains,
             Mode::Basin,
             Mode::Island,
-            Mode::Compress,
+            Mode::Levels,
             Mode::Tilt,
             Mode::Land,
         ] {
@@ -1050,9 +1073,14 @@ mod tests {
         globe.brush.folds_taper_height = TaperCurve::new(&[[0.0, 0.1]]);
         globe.brush.island_height_m = 3200.0;
         globe.brush.island_follow = 0.8;
-        globe.brush.compress_target_m = 1500.0;
-        globe.brush.compress_curve = 0.2;
-        globe.brush.compress_feather_km = 80.0;
+        globe.brush.levels = LevelsSettings {
+            low_m: Some(-250.0),
+            top: LevelsTop::Meters(1500.0),
+            lock_sea: false,
+            feather_km: 80.0,
+            curve: TaperCurve::new(&[[0.0, 0.0], [0.4, 0.7]]),
+            sea_curve: TaperCurve::new(&[[0.0, 0.0], [0.5, 0.2]]),
+        };
         globe.brush.land_roughness = 0.35;
         globe.brush.land_shelf_noise = 0.65;
         globe.brush.tilt_angle = 1.5;
@@ -1159,9 +1187,7 @@ mod tests {
         );
         assert_eq!(next.brush.island_height_m, 3200.0);
         assert_eq!(next.brush.island_follow, 0.8);
-        assert_eq!(next.brush.compress_target_m, 1500.0);
-        assert_eq!(next.brush.compress_curve, 0.2);
-        assert_eq!(next.brush.compress_feather_km, 80.0);
+        assert_eq!(next.brush.levels, globe.brush.levels);
         assert_eq!(next.brush.land_roughness, 0.35);
         assert_eq!(next.brush.land_shelf_noise, 0.65);
         assert_eq!(next.brush.tilt_angle, 1.5);

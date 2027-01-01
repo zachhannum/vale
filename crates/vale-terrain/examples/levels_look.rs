@@ -1,31 +1,34 @@
-//! Lays the Compress mode over a mountain range at a coast, and saves the
-//! ground from before and after side by side, for a comparison by eye.
+//! Lays the presets of the Levels mode over a mountain range at a coast, and
+//! saves the ground from before and after side by side, for a comparison by
+//! eye.
 //!
 //! ```sh
-//! cargo run --release -p vale-terrain --example compress_look -- [CURVE...]
+//! cargo run --release -p vale-terrain --example levels_look -- [PRESET...]
 //! ```
 //!
-//! The picture is `target/compress-look/compress.png`, with one row for
-//! each curve in percent (0, 50, and 100 if none is given). Each row shows
-//! the ground before, the ground after, and a profile across the middle of
-//! the area: gray before and red after. The area is a disk of 220 km radius.
-//! The variables set the settings: `TARGET` in meters (1500), `FEATHER` in
-//! km (50), and `SEED` for the ground (1). `OUT` sets the path.
+//! A preset is `compress`, `expand`, or `plateau`, and all three are drawn if
+//! none is given. The picture is `target/levels-look/levels.png`, with one
+//! row for each preset. Each row shows the ground before, the ground after,
+//! and a profile across the middle of the area: gray before and red after.
+//! The area is a disk of 220 km radius. The variables set the settings: `LOW`
+//! and `HIGH` in meters, `FEATHER` in km (50), and `SEED` for the ground (1).
+//! `OUT` sets the path.
 //!
 //! With the variable `SEA` set, the ground is the real sea floor of three
-//! GEBCO regions, with a target below sea level for each: the Mid-Atlantic
-//! Ridge, the seamounts near the East Pacific Rise, and the Manihiki
-//! Plateau. The picture is `target/compress-look/sea.png`, with one row for
-//! each region and curve (50 if none is given). The GEBCO regions go to
-//! `target/gebco/look`, and `curl` fetches each region that is not there
-//! yet.
+//! GEBCO regions: the Mid-Atlantic Ridge, the seamounts near the East Pacific
+//! Rise, and the Manihiki Plateau. The picture is
+//! `target/levels-look/sea.png`, with one row for each region and preset. The
+//! GEBCO regions go to `target/gebco/look`, and `curl` fetches each region
+//! that is not there yet.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use image::{Rgb, RgbImage};
 use vale_terrain::math::{V3, dir_to_lonlat, lonlat_to_dir};
-use vale_terrain::{Compress, CompressArea, Elevation, Heightmap, Limits};
+use vale_terrain::{
+    Elevation, Heightmap, Levels, LevelsArea, LevelsPreset, LevelsSettings, LevelsTop, Limits,
+};
 
 const WORLD_KM: f64 = 6371.0;
 const N: usize = 4096;
@@ -33,28 +36,28 @@ const N: usize = 4096;
 const HALF_KM: f64 = 330.0;
 const RADIUS_KM: f64 = 220.0;
 const PX: usize = 440;
-/// The GEBCO regions: the name, the center as a longitude and a latitude,
-/// and the target in meters.
-const REGIONS: [(&str, f64, f64, f64); 3] = [
-    ("mar", -45.0, 26.5, -3000.0),
-    ("epr", -105.35, 11.6, -2500.0),
-    ("manihiki", -161.0, -11.0, -4000.0),
+/// The GEBCO regions: the name, and the center as a longitude and a latitude.
+const REGIONS: [(&str, f64, f64); 3] = [
+    ("mar", -45.0, 26.5),
+    ("epr", -105.35, 11.6),
+    ("manihiki", -161.0, -11.0),
+];
+const PRESETS: [(&str, LevelsPreset); 3] = [
+    ("compress", LevelsPreset::Compress),
+    ("expand", LevelsPreset::Expand),
+    ("plateau", LevelsPreset::Plateau),
 ];
 
-/// The ground of a picture, its target, and the heights at the top and the
-/// bottom of its profile, in meters.
+/// The ground of a picture, and the heights at the top and the bottom of its
+/// profile, in meters.
 struct Scene {
     map: Heightmap,
-    target_m: f64,
     top: f64,
     floor: f64,
 }
 
-fn var(key: &str, default: f64) -> f64 {
-    std::env::var(key)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
+fn var(key: &str) -> Option<f64> {
+    std::env::var(key).ok().and_then(|v| v.parse().ok())
 }
 
 fn deg(km: f64) -> f64 {
@@ -189,10 +192,6 @@ fn profile(img: &mut RgbImage, scene: &Scene, after: &Heightmap, e: &Elevation, 
             img.put_pixel(o.0 + i, o.1 + j, Rgb([220, 220, 220]));
         }
     }
-    let j = y_of(scene.target_m) as u32;
-    for i in (0..PX as u32).step_by(4) {
-        img.put_pixel(o.0 + i, o.1 + j, Rgb([40, 120, 220]));
-    }
     let px_km = 2.0 * HALF_KM / PX as f64;
     for (map, c) in [(&scene.map, [120, 120, 120]), (after, [220, 30, 30])] {
         for i in 0..PX {
@@ -283,34 +282,26 @@ fn fetch(path: &Path, lon: f64, lat: f64, stretch: f64) {
 
 fn main() {
     let sea = std::env::var("SEA").is_ok();
-    let mut curves: Vec<f64> = std::env::args()
-        .skip(1)
-        .filter_map(|a| a.parse().ok())
+    let names: Vec<String> = std::env::args().skip(1).collect();
+    let presets: Vec<LevelsPreset> = (PRESETS.iter())
+        .filter(|(name, _)| names.is_empty() || names.iter().any(|n| n == name))
+        .map(|&(_, preset)| preset)
         .collect();
-    if curves.is_empty() {
-        curves = if sea {
-            vec![50.0]
-        } else {
-            vec![0.0, 50.0, 100.0]
-        };
-    }
     let e = Elevation::default();
     let scenes: Vec<Scene> = if sea {
         REGIONS
             .iter()
-            .map(|&(name, lon, lat, target_m)| Scene {
+            .map(|&(name, lon, lat)| Scene {
                 map: sea_floor(&e, name, lon, lat),
-                target_m: var("TARGET", target_m),
                 top: 0.0,
                 floor: -6000.0,
             })
             .collect()
     } else {
-        let seed = var("SEED", 1.0) as u32;
+        let seed = var("SEED").unwrap_or(1.0) as u32;
         vec![Scene {
             map: ground(&e, |x, y| ground_m(x, y, seed)),
-            target_m: var("TARGET", 1500.0),
-            top: 4500.0,
+            top: 7000.0,
             floor: -500.0,
         }]
     };
@@ -324,28 +315,33 @@ fn main() {
     let px = PX as u32;
     let mut img = RgbImage::from_pixel(
         4 * gap + 3 * px,
-        gap + (scenes.len() * curves.len()) as u32 * (px + gap),
+        gap + (scenes.len() * presets.len()) as u32 * (px + gap),
         Rgb([60, 60, 60]),
     );
     let rows = scenes
         .iter()
-        .flat_map(|s| curves.iter().map(move |c| (s, c)));
-    for (row, (scene, &curve)) in rows.enumerate() {
-        let c = Compress::new(
-            CompressArea {
+        .flat_map(|s| presets.iter().map(move |p| (s, p)));
+    for (row, (scene, &preset)) in rows.enumerate() {
+        let (curve, top) = preset.shape();
+        let c = Levels::new(
+            LevelsArea {
                 rings: vec![ring.clone()],
                 anchor: dir(0.0, 0.0),
-                target_m: scene.target_m,
+                settings: LevelsSettings {
+                    low_m: var("LOW"),
+                    top: var("HIGH").map_or(top, LevelsTop::Meters),
+                    feather_km: var("FEATHER").unwrap_or(50.0),
+                    curve,
+                    ..LevelsSettings::default()
+                },
                 world_km: WORLD_KM,
                 limits: Limits::default(),
-                curve: curve / 100.0,
-                feather_km: var("FEATHER", 50.0),
             },
             &scene.map,
         );
         let mut after = scene.map.snapshot();
         after.begin_stroke();
-        after.compress(&c, None);
+        after.lay_levels(&c, None);
         after.end_stroke();
         let oy = gap + row as u32 * (px + gap);
         draw(&mut img, &scene.map, &e, (gap, oy), sea);
@@ -355,8 +351,8 @@ fn main() {
     let out = std::env::var("OUT").map_or_else(
         |_| {
             Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target/compress-look")
-                .join(if sea { "sea.png" } else { "compress.png" })
+                .join("../../target/levels-look")
+                .join(if sea { "sea.png" } else { "levels.png" })
         },
         PathBuf::from,
     );

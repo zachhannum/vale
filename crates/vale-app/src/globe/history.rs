@@ -69,13 +69,13 @@ impl Globe {
         self.holding().is_some() || (!self.busy() && self.map.can_undo())
     }
 
-    /// Whether the held area of the Mountains, Island, Compress, or Tilt mode, or
+    /// Whether the held area of the Mountains, Island, Levels, or Tilt mode, or
     /// the held basin, can take back a stroke, whether it can paint one again, and its number of
     /// strokes. `None` if no area is held.
     fn area_steps(&self) -> Option<(bool, bool, usize)> {
         let active = self.stroke.as_ref()?;
         match self.holding()? {
-            Mode::Mountains | Mode::Island | Mode::Compress | Mode::Tilt => {
+            Mode::Mountains | Mode::Island | Mode::Levels | Mode::Tilt => {
                 let mountains = active.mountains.as_ref()?;
                 let idle = mountains.done && !mountains.rebuild;
                 let strokes = mountains.history.len();

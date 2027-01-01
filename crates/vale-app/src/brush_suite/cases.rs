@@ -156,8 +156,8 @@ table! {
     Mountains => Case { reach: 1.2, ..plain(Pass::Upload, Ground::Hills) },
     // The rise under an island is wider than the paint.
     Island => Case { reach: 5.0, ..plain(Pass::Upload, Ground::Sea) },
-    Compress => Case {
-        settings: |brush| brush.compress_target_m = 500.0,
+    Levels => Case {
+        settings: |brush| brush.set_levels_high(500.0, None),
         ..plain(Pass::Upload, Ground::Hills)
     },
     // The erosion cuts valleys past the edge of the paint.

@@ -446,16 +446,27 @@ fn a_warp_adds_no_height_and_follows_the_seed() {
 }
 
 #[test]
-fn the_brush_panel_has_the_compress_mode_and_its_sliders() {
+fn the_brush_panel_has_the_levels_mode_and_its_settings() {
+    use vale_app::ui::taper::LEVELS_GRAPH;
+    use vale_terrain::{LevelsPreset, LevelsSettings};
     let mut h = harness();
     h.state_mut().globe.tool = Tool::Brush;
     h.run_steps(2);
     assert!(h.query_all_by_label("Feather").next().is_none());
-    h.get_by_label("Compress").click();
+    h.get_by_label("Levels").click();
     h.run_steps(2);
-    assert_eq!(h.state().globe.brush.mode, Mode::Compress);
+    assert_eq!(h.state().globe.brush.mode, Mode::Levels);
     for name in [
-        "Radius", "Target", "Curve", "Feather", "Add", "Subtract", "Floor", "Ceiling",
+        "Radius",
+        "Highest",
+        "Lowest",
+        "Curve",
+        "Lock sea level",
+        "Feather",
+        "Add",
+        "Subtract",
+        "Floor",
+        "Ceiling",
     ] {
         assert!(h.query_all_by_label(name).next().is_some(), "{name}");
     }
@@ -472,9 +483,28 @@ fn the_brush_panel_has_the_compress_mode_and_its_sliders() {
         assert!(h.query_all_by_label(name).next().is_none(), "{name}");
     }
     set_slider(&mut h, "Feather", 120.0);
-    assert_eq!(h.state().globe.brush.compress_feather_km, 120.0);
-    set_slider(&mut h, "Target", -2500.0);
-    assert_eq!(h.state().globe.brush.compress_target_m, -2500.0);
+    assert_eq!(h.state().globe.brush.levels.feather_km, 120.0);
+    set_slider(&mut h, "Highest", -2500.0);
+    set_slider(&mut h, "Lowest", -3000.0);
+    let brush = |h: &Harness<'static, AppState>| h.state().globe.brush;
+    assert_eq!(brush(&h).levels_high(None), Some(-2500.0));
+    assert_eq!(brush(&h).levels_low(None), Some(-3000.0));
+    // The menu of the curve has the graph, the presets, and the reset.
+    h.get_by_label("Curve").click();
+    h.run_steps(2);
+    assert!(h.query_by_label(LEVELS_GRAPH).is_some());
+    h.get_by_label("Expand").click();
+    h.run_steps(2);
+    assert!(brush(&h).has_levels_preset(LevelsPreset::Expand));
+    h.get_by_label("Reset curve").click();
+    h.run_steps(2);
+    assert_eq!(
+        brush(&h).levels,
+        LevelsSettings {
+            feather_km: 120.0,
+            ..LevelsSettings::default()
+        }
+    );
 }
 
 #[test]

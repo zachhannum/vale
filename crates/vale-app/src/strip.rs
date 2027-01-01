@@ -132,7 +132,7 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
             | Mode::Trench
             | Mode::Mountains
             | Mode::Island
-            | Mode::Compress
+            | Mode::Levels
             | Mode::Tilt
             | Mode::Land
     ) {
@@ -146,7 +146,7 @@ pub fn sliders(mode: Mode, height: bool) -> Vec<Slider> {
             | Mode::Basin
             | Mode::Mountains
             | Mode::Island
-            | Mode::Compress
+            | Mode::Levels
             | Mode::Tilt
             | Mode::Land
     ) {
@@ -359,7 +359,7 @@ mod tests {
             (Mode::Scarp, [Size, Strength]),
             (Mode::Mountains, [Size, Strength]),
             (Mode::Island, [Size, Strength]),
-            (Mode::Compress, [Size, Strength]),
+            (Mode::Levels, [Size, Strength]),
             (Mode::Tilt, [Size, Angle]),
             (Mode::Land, [Size, Roughness]),
             (Mode::Coastline, [Size, Scale]),

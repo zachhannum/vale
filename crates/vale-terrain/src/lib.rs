@@ -16,7 +16,6 @@ mod basin_evolve;
 mod basin_network;
 mod channel;
 mod coast;
-mod compress;
 mod cube;
 mod equirect;
 mod erode;
@@ -31,6 +30,7 @@ mod island;
 mod islands;
 mod lake;
 mod land;
+mod levels;
 mod line;
 mod line_field;
 mod margin;
@@ -79,10 +79,6 @@ pub use channel::{
     ChannelLines, ChannelPlace, ChannelShape, FJORD_STRAIGHT_KM, FLOODPLAIN_KM, FLOODPLAINS_KM,
     PLAIN_AREAS_KM2, PLAIN_SLOPES, REFERENCE_AREA_KM2, WINDOW_BIN_CELLS, channel_size,
 };
-pub use compress::{
-    COMPRESS_CURVE, COMPRESS_CURVE_RANGE, COMPRESS_FEATHER_KM, COMPRESS_FEATHER_KM_RANGE,
-    COMPRESS_TARGET_M, COMPRESS_TARGET_RANGE, Compress, CompressArea,
-};
 pub use cube::{
     DEFAULT_ELEV_MAX, DEFAULT_ELEV_MIN, ELEV_LIMIT, Elevation, FACES, FaceSizeValues, RangeFault,
     face_dir, face_of, face_size_values, unwarp, warp,
@@ -128,6 +124,10 @@ pub use lake::LAKE_MIN_AREA;
 pub use land::{
     LAND_ROUGHNESS, LAND_ROUGHNESS_RANGE, LAND_SHELF_NOISE, LAND_SHELF_NOISE_RANGE, Land,
     LandField, LandPlan, LandStroke,
+};
+pub use levels::{
+    LEVELS_BINS, LEVELS_FEATHER_KM, LEVELS_FEATHER_KM_RANGE, Levels, LevelsArea, LevelsChange,
+    LevelsGround, LevelsPreset, LevelsSettings, LevelsTop,
 };
 pub use line::{LINE_SEGMENTS, LINE_SPACING, LinePlan, LineSegment, PART_TEXELS, StrokeLine};
 pub use margin::{
