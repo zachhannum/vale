@@ -94,7 +94,8 @@ impl LevelsPreset {
                 &[[0.0, 0.0], [0.25, 0.325], [0.5, 0.583], [0.75, 0.804]],
                 0.5,
             ),
-            LevelsPreset::Expand => (&[[0.0, 0.0], [0.25, 0.18], [0.5, 0.42], [0.75, 0.69]], 1.5),
+            // A straight curve never lowers ground, also if the scale meets a limit.
+            LevelsPreset::Expand => (&[[0.0, 0.0]], 1.5),
             LevelsPreset::Plateau => (&[[0.0, 0.0], [0.3, 0.5], [0.7, 0.6]], 1.0),
         };
         (TaperCurve::new(points), LevelsTop::Scale(scale))
@@ -659,6 +660,17 @@ mod tests {
             (inside(&laid).into_iter()).partition(|t| u32::from(t.0) < sea);
         assert!(!floor.is_empty() && floor.iter().all(|t| t.0 == t.1));
         assert!(land.iter().any(|t| t.1 < t.0) && land.iter().all(|t| t.1 <= t.0));
+    }
+
+    #[test]
+    fn expand_lowers_no_ground_if_sea_level_stops_the_top() {
+        // The highest ground is sea floor near sea level.
+        let high = lay(LevelsSettings::default()).0.ground().unwrap().range[1];
+        let settings = preset(LevelsPreset::Expand);
+        for top_m in [-10.0, -500.0] {
+            let laid = lay_on(area(settings), ground(top_m - high));
+            assert!(inside(&laid).iter().all(|(old, new)| new >= old));
+        }
     }
 
     #[test]
