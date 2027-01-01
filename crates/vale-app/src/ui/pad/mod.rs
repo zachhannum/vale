@@ -2639,6 +2639,9 @@ pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
     if panel == Panel::Layers && page != Some(Page::Ramps) {
         state.pad.style.ramp_list = list::ListState::default();
     }
+    if panel == Panel::Brush {
+        rock_set::leave(&mut state.pad.rock_set, page);
+    }
     if panel == Panel::Layers && !matches!(page, Some(Page::Field(_) | Page::NewField)) {
         state.pad.field = None;
     }
@@ -2833,6 +2836,11 @@ pub(super) fn panel_head(state: &mut AppState, panel: Panel) -> Head {
         _ => None,
     };
     let buttons = match (layer, page) {
+        (_, Some(page @ (Page::RockSets | Page::RockSet(_)))) => rock_set::buttons(state, page)
+            .map(|buttons| PageButtons {
+                buttons,
+                act: Box::new(move |state, name| rock_set::group(state, page, name)),
+            }),
         (Some(LayerRef::Vector(id)), None) => {
             let rule_buttons = rules::selection_buttons(state, id, rule_count);
             let rule_buttons = rule_buttons.map(|buttons| PageButtons {

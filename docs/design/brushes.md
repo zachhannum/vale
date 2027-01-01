@@ -60,7 +60,7 @@ The app has five ready sets. A ready set does not change.
 - Hard rock is hard at all depths.
 - Soft rock is soft at all depths.
 
-The Rock row shows the name of the chosen set, and it opens a page with all the sets. "New rock set" copies the chosen set to a set of the user, with a name that is free. The page of a set of the user has its name and its layers. A drag moves a layer, and the sliders set the thickness and the hardness of the selected layer. In the plain layout, a menu has the same controls.
+The Rock row shows the name of the chosen set, and it opens a page with all the sets. "New rock set" copies the chosen set to a set of the user, with a name that is free. The page of a set of the user has its name and its layers. The sliders set the thickness and the hardness of the chosen layer. The two lists have the gestures of each list, which `ipad.md` describes, and Duplicate. Only a set of the user takes Rename, Delete, a selection, and a move, and a ready set takes only Duplicate. In the plain layout, a menu has the same controls.
 
 Uplift and Range show the row on a layer with rock layers, and their page has two more choices above the sets:
 

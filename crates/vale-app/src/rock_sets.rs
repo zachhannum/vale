@@ -203,6 +203,15 @@ pub fn add_layer(layers: &mut Vec<RockSetLayer>, at: usize) -> usize {
     place
 }
 
+/// Adds a copy of a layer below it.
+pub fn duplicate_layer(layers: &mut Vec<RockSetLayer>, at: usize) {
+    if let Some(layer) = layers.get(at).copied()
+        && layers.len() < ROCK_SET_LAYERS
+    {
+        layers.insert(at + 1, layer);
+    }
+}
+
 /// Removes a layer. The only layer stays.
 pub fn remove_layer(layers: &mut Vec<RockSetLayer>, at: usize) {
     if layers.len() > 1 && at < layers.len() {
@@ -266,6 +275,8 @@ mod tests {
         assert_eq!(layers, [layer(400.0, 0.1), layer(200.0, 1.0)]);
         remove_layer(&mut layers, 0);
         assert_eq!(layers, [layer(200.0, 1.0)]);
+        duplicate_layer(&mut layers, 0);
+        assert_eq!(layers, [layer(200.0, 1.0); 2]);
         for _ in 0..2 * ROCK_SET_LAYERS {
             add_layer(&mut layers, 0);
         }

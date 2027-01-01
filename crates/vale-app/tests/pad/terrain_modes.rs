@@ -1873,6 +1873,93 @@ fn the_rock_setting_of_the_folds_mode_chooses_and_edits_a_set() {
     }
 }
 
+/// Swipes a row of a list in the Brush panel.
+fn swipe_row(h: &mut Pad, name: &str, dx: f32) {
+    let row = control(h, name).unwrap_or_else(|| panic!("no row {name}"));
+    let from = row.center() - vec2(dx / 2.0, 0.0);
+    drag(h, from, from + vec2(dx, 0.0), None);
+}
+
+#[test]
+fn the_rock_lists_have_the_options_of_the_other_lists() {
+    use vale_app::ui::pad::list::{DESELECT_ALL, SELECT_ALL};
+    use vale_app::ui::pad::raster::DUPLICATE;
+    use vale_app::ui::pad::rock_set::{DELETE_LAYERS, DELETE_SETS};
+    use vale_app::ui::pad::widgets::RENAME;
+    let mut h = pad(BOARDS[0]);
+    choose_mode(&mut h, "Folds");
+    tap(&mut h, "Brush settings");
+    scroll_brush_to(&mut h, panels::ROCK);
+    tap(&mut h, panels::ROCK);
+    let names = |h: &Pad| -> Vec<String> {
+        let sets = h.state().doc.project.rock_sets().iter();
+        sets.map(|set| set.name.clone()).collect()
+    };
+
+    // A ready set has only Duplicate, and the chosen set stays.
+    swipe_row(&mut h, "Hard cap", -120.0);
+    assert!(control(&h, &format!("{RENAME} Hard cap")).is_none());
+    assert!(control(&h, "Delete Hard cap").is_none());
+    tap(&mut h, &format!("{DUPLICATE} Hard cap"));
+    swipe_row(&mut h, "Soft rock", -120.0);
+    tap(&mut h, &format!("{DUPLICATE} Soft rock"));
+    assert_eq!(names(&h), ["Hard cap 2", "Soft rock 2"]);
+    assert_eq!(h.state().globe.folds_rock, vale_terrain::RockSet::default());
+
+    // A name that another set has changes nothing.
+    for (text, name) in [("Mesa", "Mesa"), ("Ridges", "Mesa")] {
+        let row = names(&h)[0].clone();
+        swipe_row(&mut h, &row, -120.0);
+        screenshot::save(&mut h, "pad-rock-sets-swipe");
+        tap(&mut h, &format!("{RENAME} {row}"));
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(1);
+        h.event(egui::Event::Text(text.to_owned()));
+        h.run_steps(1);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert_eq!(names(&h)[0], name);
+    }
+
+    // A hold moves a set of the user, and not above the ready sets.
+    let [first, second, top] =
+        ["Mesa", "Soft rock 2", "Ridges"].map(|name| control(&h, name).unwrap().center());
+    hold_drag(&mut h, first, second);
+    assert_eq!(names(&h), ["Soft rock 2", "Mesa"]);
+    hold_drag(&mut h, second, top);
+    assert_eq!(names(&h), ["Mesa", "Soft rock 2"]);
+
+    // A ready set takes no selection.
+    swipe_row(&mut h, "Hard core", 120.0);
+    assert!(control(&h, DELETE_SETS).is_none());
+    swipe_row(&mut h, "Mesa", 120.0);
+    for name in [SELECT_ALL, DELETE_SETS, DESELECT_ALL] {
+        assert!(control(&h, name).is_some(), "{name}");
+    }
+    check_controls(&h, "the selected rock sets");
+    screenshot::save(&mut h, "pad-rock-sets-selected");
+    tap(&mut h, DELETE_SETS);
+    assert_eq!(names(&h), ["Soft rock 2"]);
+
+    // The layers of a set have the same options. A set keeps one layer.
+    tap(&mut h, "Open Soft rock 2");
+    let count = |h: &Pad| h.state().doc.project.rock_sets()[0].layers.len();
+    for _ in 0..2 {
+        swipe_row(&mut h, "Rock layer 1", -120.0);
+        tap(&mut h, &format!("{DUPLICATE} Rock layer 1"));
+    }
+    assert_eq!(count(&h), 3);
+    swipe_row(&mut h, "Rock layer 1", 120.0);
+    tap(&mut h, SELECT_ALL);
+    assert!(control(&h, DELETE_LAYERS).is_none());
+    tap(&mut h, DESELECT_ALL);
+    for name in ["Rock layer 1", "Rock layer 3"] {
+        swipe_row(&mut h, name, 120.0);
+    }
+    tap(&mut h, DELETE_LAYERS);
+    assert_eq!(count(&h), 1);
+}
+
 #[test]
 fn the_taper_graph_of_the_folds_mode_edits_its_curves() {
     use vale_app::ui::pad::{TAPER, TAPER_LENGTH, TAPER_PAGE};
